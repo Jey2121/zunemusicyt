@@ -1,6 +1,4 @@
-<img width="242" height="168" alt="Captura de pantalla 2026-12-09 125149" src="https://github.com/user-attachments/assets/a5f67ea0-0461-41e7-a88a-bdc0931d6b94" />
-
-
+<img width="3456" height="1152" alt="watermarked_img_5251563582980737522" src="https://github.com/user-attachments/assets/168393ec-4bbf-4c2f-9dcb-cd79ce9cc6f1" />
 # Zune Music 🎵
 
 **Zune Music** es un reproductor de música para Android diseñado para ofrecer una experiencia híbrida perfecta: combina la reproducción de tus archivos locales con el streaming de música online de YouTube Music.
