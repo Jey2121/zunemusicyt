@@ -1,0 +1,1836 @@
+package com.example.ui.home
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioOutputMonitor
+import com.example.audio.AudioOutputState
+import com.example.audio.AudioSpectrumSnapshot
+import com.example.audio.ZuneFftAudioProcessor
+import com.example.data.local.preferences.AudioQualityPreset
+import com.example.data.local.preferences.FavoriteArtistPreference
+import com.example.data.local.preferences.LyricsAnimationStyle
+import com.example.data.local.preferences.TrackSwipeAction
+import com.example.data.local.preferences.ZunePreferencesDataStore
+import com.example.data.local.preferences.ZuneUserPreferences
+import com.example.data.lyrics.LyricLine
+import com.example.data.lyrics.ZuneLyricsRepository
+import com.example.data.repository.HybridMusicRepository
+import com.example.data.repository.HybridPlaylist
+import com.example.data.repository.LocalArtistGroup
+import com.example.data.repository.LocalHeroSuggestionSeed
+import com.example.data.repository.MoodMoment
+import com.example.data.repository.OfflineLibraryEntry
+import com.example.data.repository.OfflineTrackOrigin
+import com.example.domain.model.Track
+import com.example.playback.ZunePlaybackCache
+import com.example.playback.ZunePlayerController
+import com.example.ui.search.SearchSourceFilter
+import com.example.ui.theme.ZuneAccentColor
+import com.example.ui.theme.ZuneThemeMode
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+/**
+ * Pestañas de categoría principales de la pantalla Home.
+ */
+enum class HomeTab {
+    MUSIC,
+    MOMENTOS,
+    PLAYLISTS,
+    LOCAL
+}
+
+/**
+ * Filtro de origen dentro de la pestaña Local (MediaStore vs Descargas offline de YouTube Music).
+ */
+enum class LocalLibraryFilter {
+    ALL,
+    DEVICE,
+    DOWNLOADS
+}
+
+/**
+ * Tipo de contenido sugerido en los slides del carrusel Hero superior.
+ */
+enum class HeroSuggestionType {
+    PLAYLIST,
+    SONG
+}
+
+/**
+ * Elemento interactivo del muro mosaico animado del Slide 1 ("Carátulas en rotación").
+ * Vincula cada portada (álbum local, artista favorito o sugerencia de YouTube Music) con su
+ * pista o cola reproducible en `ZunePlayerController`.
+ */
+@Immutable
+data class CoverWallTileItem(
+    val id: String,
+    val title: String,
+    val artworkUri: String?,
+    val fallbackStyleIndex: Int = 0,
+    val track: Track? = null,
+    val queue: List<Track> = emptyList(),
+    val artistName: String? = null
+)
+
+/**
+ * Slide individual del carrusel automático superior:
+ * - Slide 1 (índice 0): Muro diagonal de carátulas (4 segundos).
+ * - Slides 2..11 (índices 1..10): Hasta 10 sugerencias personalizadas de canciones o playlists
+ *   de YouTube Music (3 segundos cada una).
+ */
+@Immutable
+sealed interface HeroSlide {
+    val id: String
+    val durationMs: Long
+
+    @Immutable
+    data class CoverWall(
+        override val id: String = "hero_cover_wall",
+        val artworkUris: List<String> = emptyList(),
+        val tiles: List<CoverWallTileItem> = emptyList(),
+        override val durationMs: Long = 4_000L
+    ) : HeroSlide
+
+    @Immutable
+    data class Suggestion(
+        override val id: String,
+        val type: HeroSuggestionType,
+        val badgeMeta: String,
+        val title: String,
+        val subtitle: String,
+        val artworkUri: String?,
+        val accentIndex: Int = 0,
+        val tracks: List<Track> = emptyList(),
+        override val durationMs: Long = 3_000L
+    ) : HeroSlide
+}
+
+/**
+ * Artista mostrado en el carrusel horizontal "Artistas >".
+ */
+@Immutable
+data class HomeArtistItem(
+    val id: String,
+    val name: String,
+    val genre: String,
+    val avatarUrl: String?,
+    val accentHex: Long = 0xFFEC008C
+)
+
+/**
+ * Artistas recomendados de respaldo para garantizar que la sección "Artistas >"
+ * nunca aparezca vacía cuando aún no hay canciones locales escaneadas ni permisos concedidos.
+ */
+val DEFAULT_FALLBACK_HOME_ARTISTS: List<HomeArtistItem> = listOf(
+    HomeArtistItem(
+        id = "fallback_artist_tame_impala",
+        name = "Tame Impala",
+        genre = "Indie Pop",
+        avatarUrl = null,
+        accentHex = 0xFFEC008C
+    ),
+    HomeArtistItem(
+        id = "fallback_artist_daft_punk",
+        name = "Daft Punk",
+        genre = "Electrónica",
+        avatarUrl = null,
+        accentHex = 0xFF3949AB
+    ),
+    HomeArtistItem(
+        id = "fallback_artist_frank_ocean",
+        name = "Frank Ocean",
+        genre = "Neo-Soul",
+        avatarUrl = null,
+        accentHex = 0xFFF7941D
+    ),
+    HomeArtistItem(
+        id = "fallback_artist_radiohead",
+        name = "Radiohead",
+        genre = "Alt-Rock",
+        avatarUrl = null,
+        accentHex = 0xFF00695C
+    ),
+    HomeArtistItem(
+        id = "fallback_artist_soda_stereo",
+        name = "Soda Stereo",
+        genre = "Rock en Español",
+        avatarUrl = null,
+        accentHex = 0xFF5E35B1
+    ),
+    HomeArtistItem(
+        id = "fallback_artist_rosalia",
+        name = "Rosalía",
+        genre = "Pop Experimental",
+        avatarUrl = null,
+        accentHex = 0xFFD81B60
+    )
+)
+
+/**
+ * Modos de repetición de reproducción para el reproductor a pantalla completa.
+ */
+enum class ZuneRepeatMode {
+    OFF,
+    ALL,
+    ONE
+}
+
+/**
+ * Estado de reproducción en vivo para el mini-reproductor flotante, NowPlayingScreen y el ecualizador.
+ */
+@Immutable
+data class PlaybackUiState(
+    val currentTrack: Track? = null,
+    val queue: List<Track> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val isShuffleEnabled: Boolean = false,
+    val repeatMode: ZuneRepeatMode = ZuneRepeatMode.OFF,
+    val playbackError: String? = null
+) {
+    val progress: Float
+        get() = if (durationMs > 0L) {
+            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+}
+
+/**
+ * Estado reactivo de letras sincronizadas para la pista actualmente cargada en el reproductor.
+ */
+@Immutable
+data class LyricsUiState(
+    val trackId: String? = null,
+    val lines: List<LyricLine> = emptyList(),
+    val isSynced: Boolean = false,
+    val isInstrumental: Boolean = false,
+    val isLoading: Boolean = false
+)
+
+/**
+ * Estado unificado de la pantalla principal Zune (`HomeScreen` — Pestañas Music, Momentos, Playlists y Local).
+ */
+@Immutable
+data class HomeUiState(
+    val selectedTab: HomeTab = HomeTab.MUSIC,
+    val heroSlides: List<HeroSlide> = listOf(HeroSlide.CoverWall()),
+    val recentlyPlayed: List<Track> = emptyList(),
+    val localTracks: List<Track> = emptyList(),
+    val downloadedEntries: List<OfflineLibraryEntry> = emptyList(),
+    val localFilter: LocalLibraryFilter = LocalLibraryFilter.ALL,
+    val artists: List<HomeArtistItem> = DEFAULT_FALLBACK_HOME_ARTISTS,
+    val moodMoments: List<MoodMoment> = HybridMusicRepository.DEFAULT_MOOD_MOMENTS,
+    val loadingMoodId: String? = null,
+    val activeMoodTitle: String? = null,
+    val activeMoodTracks: List<Track> = emptyList(),
+    val playlists: List<HybridPlaylist> = emptyList(),
+    val downloadingTrackIds: Set<String> = emptySet(),
+    val isLoadingFeed: Boolean = true,
+    val hasAudioPermission: Boolean = false,
+    val searchQuery: String = "",
+    val searchFilter: SearchSourceFilter = SearchSourceFilter.HYBRID,
+    val isSearching: Boolean = false,
+    val searchResults: List<Track> = emptyList(),
+    val statusMessage: String? = null,
+    val playback: PlaybackUiState = PlaybackUiState()
+) {
+    val allOfflineEntries: List<OfflineLibraryEntry>
+        get() {
+            val deviceEntries = localTracks.map {
+                OfflineLibraryEntry(track = it, origin = OfflineTrackOrigin.MEDIA_STORE)
+            }
+            val downloadedIds = downloadedEntries.map { it.track.id }.toSet()
+            return downloadedEntries + deviceEntries.filterNot { it.track.id in downloadedIds }
+        }
+
+    val filteredOfflineEntries: List<OfflineLibraryEntry>
+        get() = when (localFilter) {
+            LocalLibraryFilter.ALL -> allOfflineEntries
+            LocalLibraryFilter.DEVICE -> allOfflineEntries.filter { it.origin == OfflineTrackOrigin.MEDIA_STORE }
+            LocalLibraryFilter.DOWNLOADS -> downloadedEntries
+        }
+}
+
+/**
+ * ViewModel principal de Zune Music respaldado por [HybridMusicRepository] y Media3 [ExoPlayer].
+ */
+@OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class ZuneViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val preferencesDataStore: ZunePreferencesDataStore,
+    private val repository: HybridMusicRepository,
+    private val fftAudioProcessor: ZuneFftAudioProcessor,
+    private val audioOutputMonitor: AudioOutputMonitor,
+    private val playerController: ZunePlayerController,
+    private val playbackCache: ZunePlaybackCache,
+    private val lyricsRepository: ZuneLyricsRepository
+) : ViewModel() {
+
+    val userPreferences: StateFlow<ZuneUserPreferences> = preferencesDataStore.preferencesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = ZuneUserPreferences()
+        )
+
+    val spectrumState: StateFlow<AudioSpectrumSnapshot> = fftAudioProcessor.spectrumFlow
+
+    val audioOutputState: StateFlow<AudioOutputState> = audioOutputMonitor.observeOutputState()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AudioOutputState()
+        )
+
+    private val _uiState = MutableStateFlow(
+        HomeUiState(hasAudioPermission = checkAudioPermission())
+    )
+    val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    private val _lyricsState = MutableStateFlow(LyricsUiState())
+    val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
+
+    private val searchQueryFlow = MutableStateFlow("")
+    private val searchFilterFlow = MutableStateFlow(SearchSourceFilter.HYBRID)
+    private val roomRecentHistoryFlow = MutableStateFlow<List<Track>>(emptyList())
+    private val onlineRecentFallbackPool = MutableStateFlow<List<Track>>(emptyList())
+    private val offlineShuffledFallbackPool = MutableStateFlow<List<Track>>(emptyList())
+    private val audioPermissionGrantedFlow = MutableStateFlow(checkAudioPermission())
+    private val offlineTracksByArtistKey = MutableStateFlow<Map<String, List<Track>>>(emptyMap())
+    private var lastLoadedSignature: String? = null
+    private var lastRecordedPlaybackTrackId: String? = null
+
+    private fun isLocalOnlyMode(prefs: ZuneUserPreferences = userPreferences.value): Boolean {
+        return prefs.isOfflineMode || !prefs.isSignedIn
+    }
+
+    init {
+        playerController.connect()
+        observeRoomRecentlyPlayed()
+        observeRecentlyPlayedPriority()
+        observePlayerControllerState()
+        observeActiveTrackLyrics()
+        observePreferencesAndBuildFeed()
+        observeRoomPlaylists()
+        observeDownloadedTracks()
+        observeLocalMediaStoreRealtime()
+        observeSearchQueries()
+        if (checkAudioPermission()) {
+            refreshLocalLibrary()
+        }
+    }
+
+    /**
+     * Resuelve silenciosamente las letras sincronizadas cada vez que cambia la pista activa
+     * o el ajuste de letras sincronizadas / modo sin conexión.
+     */
+    private fun observeActiveTrackLyrics() {
+        viewModelScope.launch {
+            combine(
+                playerController.playbackState
+                    .map { it.currentTrack }
+                    .distinctUntilChangedBy { it?.id },
+                preferencesDataStore.preferencesFlow
+                    .map { it.syncedLyricsEnabled to isLocalOnlyMode(it) }
+                    .distinctUntilChanged()
+            ) { track, config ->
+                track to config
+            }.collectLatest { (track, config) ->
+                val (syncedEnabled, localOnly) = config
+                if (track == null || !syncedEnabled) {
+                    _lyricsState.value = LyricsUiState(trackId = track?.id)
+                    return@collectLatest
+                }
+
+                _lyricsState.value = LyricsUiState(
+                    trackId = track.id,
+                    isLoading = true
+                )
+
+                val resolved = lyricsRepository.resolveLyricsForTrack(
+                    track = track,
+                    allowNetwork = !localOnly
+                )
+
+                _lyricsState.value = LyricsUiState(
+                    trackId = track.id,
+                    lines = resolved.lines,
+                    isSynced = resolved.isSynced,
+                    isInstrumental = resolved.isInstrumental,
+                    isLoading = false
+                )
+            }
+        }
+    }
+
+    /**
+     * Prioridad 1 — Observa en tiempo real el historial real de canciones escuchadas en Room
+     * (`historyDao.observeRecentlyPlayed()`).
+     */
+    private fun observeRoomRecentlyPlayed() {
+        viewModelScope.launch {
+            repository.observeRecentlyPlayed(limit = 24).collectLatest { historyTracks ->
+                roomRecentHistoryFlow.value = historyTracks
+                val allOffline = _uiState.value.allOfflineEntries.map { it.track }
+                if (allOffline.isNotEmpty()) {
+                    val refreshedArtists = resolveArtistsForCurrentMode(
+                        allOfflineTracks = allOffline,
+                        prefs = userPreferences.value,
+                        recentHistory = historyTracks
+                    )
+                    _uiState.update { state -> state.copy(artists = refreshedArtists) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Combina en tiempo real:
+     * - Prioridad 1: Historial real del usuario en Room (`roomRecentHistoryFlow`).
+     * - Prioridad 2: Recomendaciones online de YouTube Music (artistas/géneros favoritos o éxitos)
+     *   en modo online, o biblioteca local + descargas mezcladas con `shuffled()` en modo offline/local.
+     */
+    private fun observeRecentlyPlayedPriority() {
+        viewModelScope.launch {
+            combine(
+                roomRecentHistoryFlow,
+                onlineRecentFallbackPool,
+                offlineShuffledFallbackPool,
+                preferencesDataStore.preferencesFlow
+                    .map { isLocalOnlyMode(it) }
+                    .distinctUntilChanged()
+            ) { realHistory, onlineFallback, offlineFallback, localOnly ->
+                val fallbackPool = if (localOnly) {
+                    offlineFallback
+                } else {
+                    (onlineFallback + offlineFallback).distinctBy { it.id }
+                }
+                repository.mergeRecentlyPlayedWithFallback(
+                    realHistory = realHistory,
+                    fallbackPool = fallbackPool,
+                    isOfflineMode = localOnly,
+                    targetSize = 15
+                )
+            }.collectLatest { mergedRecent ->
+                val isStillBootstrapping = mergedRecent.isEmpty() && _uiState.value.isLoadingFeed
+                if (isStillBootstrapping) return@collectLatest
+                if (mergedRecent.isNotEmpty()) {
+                    playbackCache.seedRecentTracksIfEmpty(mergedRecent)
+                    if (_uiState.value.playback.currentTrack == null) {
+                        playerController.seedInitialPreview(mergedRecent.first(), mergedRecent)
+                    }
+                }
+                _uiState.update { state ->
+                    state.copy(recentlyPlayed = mergedRecent)
+                }
+            }
+        }
+    }
+
+    private fun observePlayerControllerState() {
+        viewModelScope.launch {
+            playerController.playbackState.collectLatest { playback ->
+                val activeTrack = playback.currentTrack
+                if (activeTrack != null && playback.isPlaying && activeTrack.id != lastRecordedPlaybackTrackId) {
+                    lastRecordedPlaybackTrackId = activeTrack.id
+                    launch {
+                        repository.recordRecentlyPlayed(activeTrack)
+                    }
+                }
+                _uiState.update { state ->
+                    val updatedRecent = if (activeTrack != null && playback.isPlaying) {
+                        val merged = repository.mergeRecentlyPlayedWithFallback(
+                            realHistory = listOf(activeTrack) + roomRecentHistoryFlow.value.filterNot { it.id == activeTrack.id },
+                            fallbackPool = state.recentlyPlayed,
+                            isOfflineMode = isLocalOnlyMode(),
+                            targetSize = 15
+                        )
+                        merged
+                    } else {
+                        state.recentlyPlayed
+                    }
+                    state.copy(
+                        recentlyPlayed = updatedRecent,
+                        playback = playback
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectTab(tab: HomeTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+        if (tab == HomeTab.LOCAL && checkAudioPermission()) {
+            refreshLocalLibrary()
+        }
+    }
+
+    fun selectLocalFilter(filter: LocalLibraryFilter) {
+        _uiState.update { it.copy(localFilter = filter) }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun onAudioPermissionResult(granted: Boolean) {
+        _uiState.update { it.copy(hasAudioPermission = granted) }
+        audioPermissionGrantedFlow.value = granted
+        if (granted) {
+            refreshLocalLibrary()
+        }
+    }
+
+    fun refreshLocalLibrary() {
+        if (!checkAudioPermission()) return
+        audioPermissionGrantedFlow.value = true
+        viewModelScope.launch {
+            val scanned = repository.scanDeviceTracks()
+            applyScannedLocalTracks(scanned)
+        }
+    }
+
+    private suspend fun applyScannedLocalTracks(scanned: List<Track>) {
+        val downloaded = _uiState.value.downloadedEntries.map { it.track }
+        val allOffline = (scanned + downloaded).distinctBy { it.id }
+        updateOfflineFallbackPool(allOffline)
+
+        val prefs = userPreferences.value
+        if (isLocalOnlyMode(prefs)) {
+            applyOfflineLocalFeed(
+                deviceTracks = scanned,
+                allOfflineTracks = allOffline
+            )
+            return
+        }
+
+        val resolvedArtists = resolveArtistsForCurrentMode(
+            allOfflineTracks = allOffline,
+            prefs = prefs,
+            recentHistory = roomRecentHistoryFlow.value
+        )
+
+        _uiState.update { state ->
+            val mergedRecent = repository.mergeRecentlyPlayedWithFallback(
+                realHistory = roomRecentHistoryFlow.value,
+                fallbackPool = (onlineRecentFallbackPool.value + offlineShuffledFallbackPool.value).distinctBy { it.id },
+                isOfflineMode = false,
+                targetSize = 15
+            ).ifEmpty { state.recentlyPlayed }
+            val mergedWall = buildCoverWallUris(
+                recent = mergedRecent,
+                local = scanned,
+                artists = resolvedArtists
+            )
+            val mergedTiles = buildCoverWallTiles(
+                recent = mergedRecent,
+                local = scanned,
+                suggestionsSource = state.heroSlides
+                    .filterIsInstance<HeroSlide.Suggestion>()
+                    .flatMap { it.tracks }
+                    .distinctBy { it.id },
+                artists = resolvedArtists
+            )
+            val updatedSlides = updateCoverWallInSlides(
+                slides = state.heroSlides,
+                artworkUris = mergedWall,
+                tiles = mergedTiles
+            )
+            val updatedMoods = enrichMoodCovers(state.moodMoments, mergedWall)
+            val updatedPlayback = if (state.playback.currentTrack == null && mergedRecent.isNotEmpty()) {
+                state.playback.copy(
+                    currentTrack = mergedRecent.first(),
+                    queue = mergedRecent,
+                    currentIndex = 0,
+                    durationMs = mergedRecent.first().durationMs
+                )
+            } else {
+                state.playback
+            }
+
+            state.copy(
+                localTracks = scanned,
+                recentlyPlayed = mergedRecent,
+                artists = resolvedArtists,
+                heroSlides = updatedSlides,
+                moodMoments = updatedMoods,
+                playback = updatedPlayback,
+                hasAudioPermission = true
+            )
+        }
+    }
+
+    /**
+     * Observa cambios en tiempo real del MediaStore en cuanto el usuario concede permisos de audio
+     * para actualizar automáticamente los artistas extraídos de canciones locales y la sección Home.
+     */
+    private fun observeLocalMediaStoreRealtime() {
+        viewModelScope.launch {
+            audioPermissionGrantedFlow.collectLatest { granted ->
+                if (!granted) return@collectLatest
+                repository.observeDeviceTracks().collectLatest { scanned ->
+                    applyScannedLocalTracks(scanned)
+                }
+            }
+        }
+    }
+
+    /**
+     * Reintenta cargar el feed personalizado y recomendaciones para "Escuchado recientemente".
+     */
+    fun retryLoadRecentlyPlayed() {
+        viewModelScope.launch {
+            val prefs = userPreferences.value
+            val allOffline = _uiState.value.allOfflineEntries.map { it.track }
+            val artists = resolveArtistsForCurrentMode(
+                allOfflineTracks = allOffline,
+                prefs = prefs,
+                recentHistory = roomRecentHistoryFlow.value
+            )
+            loadPersonalizedFeed(prefs, artists)
+        }
+    }
+
+    private fun updateOfflineFallbackPool(allOfflineTracks: List<Track>) {
+        if (allOfflineTracks.isEmpty()) {
+            offlineShuffledFallbackPool.value = emptyList()
+            return
+        }
+        val existing = offlineShuffledFallbackPool.value
+        val existingIds = existing.map { it.id }.toSet()
+        val incomingIds = allOfflineTracks.map { it.id }.toSet()
+        if (existing.isEmpty() || existingIds != incomingIds) {
+            offlineShuffledFallbackPool.value = allOfflineTracks.shuffled()
+        }
+    }
+
+    /**
+     * Pestaña Momentos: busca y reproduce playlists de ese estado de ánimo en YouTube Music,
+     * o mezcla la biblioteca local sin peticiones de red cuando está en modo sin conexión / local.
+     */
+    fun onMoodClick(mood: MoodMoment) {
+        if (isLocalOnlyMode()) {
+            val offlinePool = _uiState.value.allOfflineEntries.map { it.track }.shuffled()
+            if (offlinePool.isNotEmpty()) {
+                _uiState.update { state ->
+                    state.copy(
+                        loadingMoodId = null,
+                        activeMoodTitle = "${mood.title} (Local)",
+                        activeMoodTracks = offlinePool,
+                        statusMessage = "Modo local · Mezcla aleatoria para ${mood.title}"
+                    )
+                }
+                playTrack(offlinePool.first(), offlinePool)
+            } else {
+                _uiState.update { state ->
+                    state.copy(
+                        loadingMoodId = null,
+                        statusMessage = "No hay pistas locales disponibles para ${mood.title}"
+                    )
+                }
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingMoodId = mood.id) }
+            val result = repository.searchMoodTracks(mood, limit = 18)
+            result.fold(
+                onSuccess = { tracks ->
+                    if (tracks.isNotEmpty()) {
+                        val updatedMoods = _uiState.value.moodMoments.map { item ->
+                            if (item.id == mood.id) {
+                                item.copy(
+                                    primaryArtworkUri = tracks.getOrNull(0)?.artworkUri ?: item.primaryArtworkUri,
+                                    secondaryArtworkUri = tracks.getOrNull(1)?.artworkUri ?: item.secondaryArtworkUri
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                moodMoments = updatedMoods,
+                                loadingMoodId = null,
+                                activeMoodTitle = mood.title,
+                                activeMoodTracks = tracks,
+                                statusMessage = "Reproduciendo momento: ${mood.title}"
+                            )
+                        }
+                        playTrack(tracks.first(), tracks)
+                    } else {
+                        _uiState.update { state ->
+                            state.copy(
+                                loadingMoodId = null,
+                                statusMessage = "Sin resultados en YouTube Music para ${mood.title}"
+                            )
+                        }
+                    }
+                },
+                onFailure = {
+                    val offlineFallback = _uiState.value.allOfflineEntries.map { it.track }
+                    if (offlineFallback.isNotEmpty()) {
+                        _uiState.update { state ->
+                            state.copy(
+                                loadingMoodId = null,
+                                activeMoodTitle = "${mood.title} (Local)",
+                                activeMoodTracks = offlineFallback,
+                                statusMessage = "Sin conexión · Reproduciendo desde tu biblioteca local"
+                            )
+                        }
+                        playTrack(offlineFallback.first(), offlineFallback)
+                    } else {
+                        _uiState.update { state ->
+                            state.copy(
+                                loadingMoodId = null,
+                                statusMessage = "No se pudo conectar con YouTube Music para ${mood.title}"
+                            )
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Pestaña Playlists: crea una playlist híbrida (pistas locales + YouTube Music) en Room.
+     */
+    fun createHybridPlaylist(
+        name: String,
+        description: String,
+        selectedTracks: List<Track>
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+
+        viewModelScope.launch {
+            val prefs = userPreferences.value
+            val accountKey = resolveAccountKey(prefs)
+            repository.createHybridPlaylist(
+                name = cleanName,
+                description = description,
+                accountKey = accountKey,
+                isSignedInAccount = prefs.isSignedIn,
+                initialTracks = selectedTracks
+            )
+            _uiState.update {
+                it.copy(statusMessage = "Playlist \"$cleanName\" guardada en Room")
+            }
+        }
+    }
+
+    fun addTrackToPlaylist(playlist: HybridPlaylist, track: Track) {
+        viewModelScope.launch {
+            repository.addTrackToPlaylist(playlist.id, track)
+            _uiState.update {
+                it.copy(statusMessage = "Añadida a \"${playlist.name}\"")
+            }
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
+        viewModelScope.launch {
+            repository.removeTrackFromPlaylist(playlistId, trackId)
+        }
+    }
+
+    fun deletePlaylist(playlist: HybridPlaylist) {
+        viewModelScope.launch {
+            repository.deletePlaylist(playlist.id)
+            _uiState.update {
+                it.copy(statusMessage = "Playlist \"${playlist.name}\" eliminada")
+            }
+        }
+    }
+
+    fun playPlaylist(playlist: HybridPlaylist) {
+        val first = playlist.tracks.firstOrNull() ?: return
+        playTrack(first, playlist.tracks)
+    }
+
+    /**
+     * Descarga una pista de YouTube Music sin conexión y la registra en Room para la pestaña Local.
+     */
+    fun downloadTrackOffline(track: Track) {
+        if (track.isLocal) return
+        if (track.id in _uiState.value.downloadingTrackIds) return
+
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    downloadingTrackIds = state.downloadingTrackIds + track.id,
+                    statusMessage = "Descargando \"${track.title}\" para uso sin conexión…"
+                )
+            }
+            val result = repository.downloadYouTubeTrackOffline(
+                track = track,
+                preferOpus = userPreferences.value.preferOpusAudio
+            )
+            _uiState.update { state ->
+                state.copy(
+                    downloadingTrackIds = state.downloadingTrackIds - track.id,
+                    statusMessage = result.fold(
+                        onSuccess = { "\"${track.title}\" disponible en Local" },
+                        onFailure = { "No se pudo descargar \"${track.title}\"" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun deleteDownloadedTrack(track: Track) {
+        viewModelScope.launch {
+            repository.deleteDownloadedTrack(track.id)
+            _uiState.update {
+                it.copy(statusMessage = "Descarga eliminada: ${track.title}")
+            }
+        }
+    }
+
+    fun onSearchQueryChanged(query: String) {
+        _uiState.update { state ->
+            state.copy(
+                searchQuery = query,
+                isSearching = query.isNotBlank()
+            )
+        }
+        searchQueryFlow.value = query
+    }
+
+    fun onSearchFilterChanged(filter: SearchSourceFilter) {
+        _uiState.update { state ->
+            state.copy(
+                searchFilter = filter,
+                isSearching = state.searchQuery.isNotBlank()
+            )
+        }
+        searchFilterFlow.value = filter
+    }
+
+    /**
+     * Inicia la reproducción de una pista a través del servicio Media3 ([ZunePlaybackService])
+     * y la registra de inmediato en Room (`historyDao`) para que pase al primer lugar sin perder
+     * el relleno de sugerencias.
+     */
+    fun playTrack(track: Track, queue: List<Track> = emptyList()) {
+        val effectiveQueue = when {
+            queue.isNotEmpty() -> queue
+            _uiState.value.recentlyPlayed.any { it.id == track.id } -> _uiState.value.recentlyPlayed
+            else -> listOf(track) + _uiState.value.recentlyPlayed
+        }
+
+        lastRecordedPlaybackTrackId = track.id
+        viewModelScope.launch {
+            repository.recordRecentlyPlayed(track)
+        }
+
+        val localOnly = isLocalOnlyMode()
+        val activeFallback = if (localOnly) {
+            offlineShuffledFallbackPool.value
+        } else {
+            (onlineRecentFallbackPool.value + offlineShuffledFallbackPool.value).distinctBy { it.id }
+        }
+        val optimisticHistory = listOf(track) + roomRecentHistoryFlow.value.filterNot { it.id == track.id }
+        val updatedRecent = repository.mergeRecentlyPlayedWithFallback(
+            realHistory = optimisticHistory,
+            fallbackPool = (activeFallback + _uiState.value.recentlyPlayed).distinctBy { it.id },
+            isOfflineMode = localOnly,
+            targetSize = 15
+        )
+
+        _uiState.update { state ->
+            state.copy(recentlyPlayed = updatedRecent)
+        }
+        playerController.playTrack(track, effectiveQueue)
+    }
+
+    fun playHeroSuggestion(suggestion: HeroSlide.Suggestion) {
+        val firstTrack = suggestion.tracks.firstOrNull()
+        if (firstTrack != null) {
+            playTrack(firstTrack, suggestion.tracks)
+        } else if (isLocalOnlyMode()) {
+            val offlineQueue = _uiState.value.allOfflineEntries.map { it.track }.shuffled()
+            offlineQueue.firstOrNull()?.let { playTrack(it, offlineQueue) }
+        } else {
+            viewModelScope.launch {
+                val found = repository.searchYouTubeTracks(suggestion.title, limit = 10)
+                    .getOrDefault(emptyList())
+                found.firstOrNull()?.let { playTrack(it, found) }
+            }
+        }
+    }
+
+    fun playArtistTopTracks(artist: HomeArtistItem) {
+        val artistKey = artist.name.trim().lowercase()
+        val metadataMatches = offlineTracksByArtistKey.value[artistKey].orEmpty()
+        val directOfflineMatches = _uiState.value.allOfflineEntries
+            .map { it.track }
+            .filter {
+                it.artist.equals(artist.name, ignoreCase = true) ||
+                    it.artist.contains(artist.name, ignoreCase = true)
+            }
+        val localMatches = (metadataMatches + directOfflineMatches).distinctBy { it.id }
+
+        if (isLocalOnlyMode()) {
+            if (localMatches.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(statusMessage = "Reproduciendo ${artist.name} (${localMatches.size})")
+                }
+                playTrack(localMatches.first(), localMatches)
+            } else {
+                val fallback = _uiState.value.allOfflineEntries.map { it.track }.shuffled()
+                if (fallback.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(statusMessage = "Reproduciendo biblioteca local disponible")
+                    }
+                    playTrack(fallback.first(), fallback)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            selectedTab = HomeTab.LOCAL,
+                            statusMessage = "Sin canciones locales de ${artist.name} todavía"
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val remoteTracks = repository.searchYouTubeTracks(artist.name, limit = 12)
+                .getOrDefault(emptyList())
+            val combined = (localMatches + remoteTracks).distinctBy { it.id }
+            if (combined.isNotEmpty()) {
+                playTrack(combined.first(), combined)
+            } else {
+                _uiState.update {
+                    it.copy(statusMessage = "No se encontraron canciones para ${artist.name}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Reproduce inmediatamente el álbum, pista o artista asociado a una carátula tocada en el
+     * muro mosaico animado del Slide 1 mediante `ZunePlayerController`.
+     */
+    fun playCoverWallTile(tile: CoverWallTileItem) {
+        when {
+            tile.track != null -> {
+                val queue = tile.queue.ifEmpty { listOf(tile.track) }
+                playTrack(tile.track, queue)
+            }
+            tile.queue.isNotEmpty() -> {
+                playTrack(tile.queue.first(), tile.queue)
+            }
+            !tile.artistName.isNullOrBlank() -> {
+                val existingArtist = _uiState.value.artists.firstOrNull {
+                    it.name.equals(tile.artistName, ignoreCase = true)
+                }
+                playArtistTopTracks(
+                    existingArtist ?: HomeArtistItem(
+                        id = tile.id,
+                        name = tile.artistName,
+                        genre = "",
+                        avatarUrl = tile.artworkUri
+                    )
+                )
+            }
+            else -> {
+                val fallbackQueue = _uiState.value.recentlyPlayed.ifEmpty { _uiState.value.localTracks }
+                fallbackQueue.firstOrNull()?.let { playTrack(it, fallbackQueue) }
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        val playback = _uiState.value.playback
+        if (playback.currentTrack == null) {
+            val fallback = _uiState.value.recentlyPlayed.firstOrNull() ?: return
+            playTrack(fallback, _uiState.value.recentlyPlayed)
+            return
+        }
+        playerController.togglePlayPause()
+    }
+
+    fun skipToNext() {
+        playerController.skipToNext()
+    }
+
+    fun skipToPrevious() {
+        playerController.skipToPrevious()
+    }
+
+    fun seekTo(positionMs: Long) {
+        playerController.seekTo(positionMs)
+    }
+
+    fun toggleShuffle() {
+        playerController.toggleShuffle()
+    }
+
+    fun cycleRepeatMode() {
+        playerController.cycleRepeatMode()
+    }
+
+    fun playFromQueue(index: Int) {
+        playerController.playFromQueue(index)
+    }
+
+    fun removeFromQueue(index: Int) {
+        playerController.removeFromQueue(index)
+    }
+
+    fun enqueueTrack(track: Track) {
+        playerController.enqueueTrack(track)
+        _uiState.update { state ->
+            state.copy(statusMessage = "Añadida a la cola: ${track.title}")
+        }
+    }
+
+    fun toggleFavorite(trackId: String) {
+        val nextFav = !(_uiState.value.playback.currentTrack?.takeIf { it.id == trackId }?.isFavorite
+            ?: _uiState.value.recentlyPlayed.firstOrNull { it.id == trackId }?.isFavorite
+            ?: _uiState.value.localTracks.firstOrNull { it.id == trackId }?.isFavorite
+            ?: false)
+
+        playerController.updateTrackFavoriteState(trackId, nextFav)
+        viewModelScope.launch {
+            repository.updateHistoryFavorite(trackId, nextFav)
+        }
+        _uiState.update { state ->
+            state.copy(
+                recentlyPlayed = state.recentlyPlayed.map {
+                    if (it.id == trackId) it.copy(isFavorite = nextFav) else it
+                },
+                localTracks = state.localTracks.map {
+                    if (it.id == trackId) it.copy(isFavorite = nextFav) else it
+                }
+            )
+        }
+    }
+
+    fun setOfflineMode(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setOfflineMode(enabled) }
+    }
+
+    fun setThemeMode(mode: ZuneThemeMode) {
+        viewModelScope.launch { preferencesDataStore.setThemeMode(mode) }
+    }
+
+    fun setAccentColor(accent: ZuneAccentColor) {
+        viewModelScope.launch { preferencesDataStore.setAccentColor(accent) }
+    }
+
+    fun setCoverGradientEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setCoverGradientEnabled(enabled) }
+    }
+
+    fun setReactiveVisualizerEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setReactiveVisualizerEnabled(enabled) }
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        viewModelScope.launch { preferencesDataStore.setCrossfadeSeconds(seconds) }
+    }
+
+    fun setAudioQuality(quality: AudioQualityPreset) {
+        viewModelScope.launch { preferencesDataStore.setAudioQuality(quality) }
+    }
+
+    fun setGaplessPlayback(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setGaplessPlayback(enabled) }
+    }
+
+    fun setSyncedLyricsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setSyncedLyricsEnabled(enabled) }
+    }
+
+    fun setLyricsAnimationStyle(style: LyricsAnimationStyle) {
+        viewModelScope.launch { preferencesDataStore.setLyricsAnimationStyle(style) }
+    }
+
+    fun setFloatingLyricsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setFloatingLyricsEnabled(enabled) }
+    }
+
+    fun setLyricsTranslationEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setLyricsTranslationEnabled(enabled) }
+    }
+
+    fun setLyricsRomanizationEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setLyricsRomanizationEnabled(enabled) }
+    }
+
+    fun setCanvasVisualsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setCanvasVisualsEnabled(enabled) }
+    }
+
+    fun setShowPlayerTopBar(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setShowPlayerTopBar(enabled) }
+    }
+
+    fun setShowPlayerBottomBar(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setShowPlayerBottomBar(enabled) }
+    }
+
+    fun setSwipeRightAction(action: TrackSwipeAction) {
+        viewModelScope.launch { preferencesDataStore.setSwipeRightAction(action) }
+    }
+
+    fun setSwipeLeftAction(action: TrackSwipeAction) {
+        viewModelScope.launch { preferencesDataStore.setSwipeLeftAction(action) }
+    }
+
+    fun setSwipeDownToDismissPlayer(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setSwipeDownToDismissPlayer(enabled) }
+    }
+
+    fun setSwipeUpMiniPlayerToOpen(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setSwipeUpMiniPlayerToOpen(enabled) }
+    }
+
+    fun setAudioPreferences(preferOpus: Boolean, skipSponsorSegments: Boolean) {
+        viewModelScope.launch {
+            preferencesDataStore.setAudioPreferences(preferOpus, skipSponsorSegments)
+        }
+    }
+
+    fun resetSession(onReset: () -> Unit) {
+        viewModelScope.launch {
+            playerController.stopAndClear()
+            preferencesDataStore.clearSession()
+            onReset()
+        }
+    }
+
+    private fun observeRoomPlaylists() {
+        viewModelScope.launch {
+            preferencesDataStore.preferencesFlow
+                .map { resolveAccountKey(it) }
+                .distinctUntilChanged()
+                .flatMapLatest { accountKey ->
+                    repository.observePlaylists(accountKey)
+                }
+                .collectLatest { playlists ->
+                    _uiState.update { it.copy(playlists = playlists) }
+                }
+        }
+    }
+
+    private fun observeDownloadedTracks() {
+        viewModelScope.launch {
+            repository.observeDownloadedYouTubeTracks().collectLatest { downloaded ->
+                _uiState.update { state ->
+                    state.copy(downloadedEntries = downloaded)
+                }
+                val currentLocal = _uiState.value.localTracks
+                val combinedOffline = (currentLocal + downloaded.map { it.track }).distinctBy { it.id }
+                updateOfflineFallbackPool(combinedOffline)
+
+                val prefs = userPreferences.value
+                if (isLocalOnlyMode(prefs)) {
+                    applyOfflineLocalFeed(
+                        deviceTracks = currentLocal,
+                        allOfflineTracks = combinedOffline
+                    )
+                } else {
+                    val combinedArtists = resolveArtistsForCurrentMode(
+                        allOfflineTracks = combinedOffline,
+                        prefs = prefs,
+                        recentHistory = roomRecentHistoryFlow.value
+                    )
+                    _uiState.update { state -> state.copy(artists = combinedArtists) }
+                }
+            }
+        }
+    }
+
+    private fun resolveAccountKey(prefs: ZuneUserPreferences): String {
+        return if (prefs.isSignedIn && prefs.userEmail.isNotBlank()) {
+            prefs.userEmail.lowercase()
+        } else {
+            "local"
+        }
+    }
+
+    private fun observePreferencesAndBuildFeed() {
+        viewModelScope.launch {
+            preferencesDataStore.preferencesFlow.collectLatest { prefs ->
+                val localOnly = isLocalOnlyMode(prefs)
+                val signature = buildString {
+                    append(localOnly)
+                    append("|")
+                    append(prefs.isOfflineMode)
+                    append("|")
+                    append(prefs.isSignedIn)
+                    append("|")
+                    append(prefs.favoriteArtists.joinToString(",") { it.id })
+                    append("|")
+                    append(prefs.favoriteGenres.sorted().joinToString(","))
+                }
+
+                val currentOfflineTracks = _uiState.value.allOfflineEntries.map { it.track }
+                val mappedArtists = resolveArtistsForCurrentMode(
+                    allOfflineTracks = currentOfflineTracks,
+                    prefs = prefs,
+                    recentHistory = roomRecentHistoryFlow.value
+                )
+                _uiState.update { state -> state.copy(artists = mappedArtists) }
+
+                if (signature == lastLoadedSignature) return@collectLatest
+                lastLoadedSignature = signature
+
+                loadPersonalizedFeed(prefs, mappedArtists)
+            }
+        }
+    }
+
+    private suspend fun loadPersonalizedFeed(
+        prefs: ZuneUserPreferences,
+        initialArtists: List<HomeArtistItem>
+    ) {
+        _uiState.update { it.copy(isLoadingFeed = true) }
+
+        val hasPermission = checkAudioPermission()
+        audioPermissionGrantedFlow.value = hasPermission
+        val localTracks = if (hasPermission) {
+            repository.scanDeviceTracks()
+        } else {
+            emptyList()
+        }
+        val allOfflineTracks = repository.getOfflineLibraryTracks(includeMediaStore = hasPermission)
+        updateOfflineFallbackPool(allOfflineTracks)
+
+        // Modo sin conexión o sin sesión online de YouTube Music:
+        // Prioridad 1 = historial real local en Room, Prioridad 2 = canciones locales + descargas con shuffled()
+        // Artistas = metadatos offline (MediaStore + Room) o artistas recomendados de respaldo si aún está vacío.
+        if (isLocalOnlyMode(prefs)) {
+            applyOfflineLocalFeed(
+                deviceTracks = localTracks,
+                allOfflineTracks = allOfflineTracks
+            )
+            return
+        }
+
+        // Modo Online:
+        // Combina los artistas extraídos de los metadatos offline con los artistas favoritos de YouTube Music.
+        val artists = resolveArtistsForCurrentMode(
+            allOfflineTracks = allOfflineTracks,
+            prefs = prefs,
+            recentHistory = roomRecentHistoryFlow.value
+        ).ifEmpty { initialArtists.ifEmpty { DEFAULT_FALLBACK_HOME_ARTISTS } }
+
+        // Prioridad 1 = historial real en Room (`historyDao.observeRecentlyPlayed()`).
+        // Prioridad 2 = recomendaciones de YouTube Music basadas en artistas y géneros favoritos
+        // (o éxitos populares de YouTube Music si no hay artistas/géneros seleccionados).
+        val recommendationBundle = repository.fetchOnlineRecentRecommendations(
+            favoriteArtists = prefs.favoriteArtists,
+            favoriteGenres = prefs.favoriteGenres,
+            targetSize = 15
+        )
+        val onlineRecommendations = recommendationBundle.interleavedTracks
+        onlineRecentFallbackPool.value = onlineRecommendations
+
+        val mergedRecentlyPlayed = repository.mergeRecentlyPlayedWithFallback(
+            realHistory = roomRecentHistoryFlow.value,
+            fallbackPool = (onlineRecommendations + offlineShuffledFallbackPool.value).distinctBy { it.id },
+            isOfflineMode = false,
+            targetSize = 15
+        )
+
+        val allRemoteTracks = recommendationBundle.groupedBySeed
+            .flatMap { it.second }
+            .distinctBy { it.id }
+
+        val slides = buildSlidesFromTracks(
+            recent = mergedRecentlyPlayed,
+            local = localTracks,
+            suggestionsSource = allRemoteTracks.ifEmpty { mergedRecentlyPlayed.ifEmpty { localTracks } },
+            artists = artists,
+            favoriteGenres = prefs.favoriteGenres,
+            groupedBySeed = recommendationBundle.groupedBySeed
+        )
+
+        applyLoadedFeed(
+            localTracks = localTracks,
+            recentTracks = mergedRecentlyPlayed,
+            slides = slides,
+            artists = artists
+        )
+    }
+
+    /**
+     * Construye el feed completo de `HomeScreen` en Modo sin conexión / Local:
+     * 1. "Escuchado recientemente": Prioridad 1 (historial real local en Room) + Prioridad 2
+     *    (relleno automático con canciones locales + descargas offline mezcladas con `shuffled()`).
+     * 2. Carrusel Hero: Slide 1 mosaico animado (4 s) + 10 sugerencias aleatorias locales (3 s c/u).
+     * 3. "Artistas": artistas extraídos de metadatos offline/locales (MediaStore + Room) o
+     *    artistas recomendados de respaldo si aún no hay canciones escaneadas.
+     */
+    private suspend fun applyOfflineLocalFeed(
+        deviceTracks: List<Track>,
+        allOfflineTracks: List<Track>
+    ) {
+        updateOfflineFallbackPool(allOfflineTracks)
+        val localRecentFilled = repository.mergeRecentlyPlayedWithFallback(
+            realHistory = roomRecentHistoryFlow.value,
+            fallbackPool = offlineShuffledFallbackPool.value.ifEmpty { allOfflineTracks.shuffled() },
+            isOfflineMode = true,
+            targetSize = 15
+        )
+        val mappedLocalArtists = resolveArtistsForCurrentMode(
+            allOfflineTracks = allOfflineTracks,
+            prefs = userPreferences.value.copy(isOfflineMode = true),
+            recentHistory = roomRecentHistoryFlow.value
+        )
+        val randomHeroSeeds = repository.buildRandomLocalHeroSuggestions(
+            recentLocal = localRecentFilled,
+            allLocalTracks = allOfflineTracks,
+            maxCount = 10
+        )
+
+        val offlineSlides = buildOfflineHeroSlides(
+            recentLocal = localRecentFilled,
+            allOfflineTracks = allOfflineTracks,
+            localArtists = mappedLocalArtists,
+            suggestionSeeds = randomHeroSeeds
+        )
+
+        applyLoadedFeed(
+            localTracks = deviceTracks,
+            recentTracks = localRecentFilled,
+            slides = offlineSlides,
+            artists = mappedLocalArtists
+        )
+    }
+
+    /**
+     * Resuelve los artistas visibles en la sección "Artistas >" aplicando la prioridad según conexión:
+     * - Modo sin conexión (`isOfflineMode == true` o sin sesión online): muestra los artistas
+     *   extraídos directamente de metadatos offline (MediaStore + Room) ordenados por cantidad
+     *   de pistas y reproducción reciente.
+     * - Modo Online: combina los artistas extraídos de metadatos offline con los artistas
+     *   favoritos seleccionados en YouTube Music.
+     * - Regla "Nunca mostrar vacío": si aún no hay canciones escaneadas ni favoritos, rellena con
+     *   [DEFAULT_FALLBACK_HOME_ARTISTS] y actualiza en tiempo real al detectarse pistas offline.
+     */
+    private suspend fun resolveArtistsForCurrentMode(
+        allOfflineTracks: List<Track>,
+        prefs: ZuneUserPreferences,
+        recentHistory: List<Track>
+    ): List<HomeArtistItem> {
+        val localArtistGroups = repository.extractOfflineArtists(
+            allOfflineTracks = allOfflineTracks,
+            recentHistory = recentHistory
+        )
+        offlineTracksByArtistKey.value = localArtistGroups.associate { group ->
+            group.name.trim().lowercase() to group.tracks
+        }
+        val mappedOfflineArtists = mapLocalArtistGroups(localArtistGroups)
+
+        if (isLocalOnlyMode(prefs)) {
+            return mappedOfflineArtists.ifEmpty { DEFAULT_FALLBACK_HOME_ARTISTS }
+        }
+
+        val onlineFavorites = buildFavoriteArtistItems(prefs.favoriteArtists)
+        val mergedByKey = LinkedHashMap<String, HomeArtistItem>()
+
+        // Combinamos artistas extraídos de metadatos offline + favoritos de YouTube Music sin duplicados
+        mappedOfflineArtists.forEach { localArtist ->
+            val key = localArtist.name.trim().lowercase()
+            mergedByKey[key] = localArtist
+        }
+        onlineFavorites.forEach { onlineArtist ->
+            val key = onlineArtist.name.trim().lowercase()
+            val existing = mergedByKey[key]
+            if (existing == null) {
+                mergedByKey[key] = onlineArtist
+            } else {
+                mergedByKey[key] = existing.copy(
+                    avatarUrl = existing.avatarUrl ?: onlineArtist.avatarUrl,
+                    genre = if (existing.genre.contains("pista", ignoreCase = true) && onlineArtist.genre.isNotBlank()) {
+                        onlineArtist.genre
+                    } else {
+                        existing.genre
+                    }
+                )
+            }
+        }
+
+        return mergedByKey.values.toList().ifEmpty { DEFAULT_FALLBACK_HOME_ARTISTS }
+    }
+
+    private fun mapLocalArtistGroups(groups: List<LocalArtistGroup>): List<HomeArtistItem> {
+        val accents = listOf(0xFFEC008C, 0xFF3949AB, 0xFFF7941D, 0xFF00695C, 0xFF5E35B1, 0xFFD81B60)
+        return groups.mapIndexed { index, group ->
+            HomeArtistItem(
+                id = group.id,
+                name = group.name,
+                genre = group.genre,
+                avatarUrl = group.artworkUri,
+                accentHex = accents[index % accents.size]
+            )
+        }
+    }
+
+    private fun buildOfflineHeroSlides(
+        recentLocal: List<Track>,
+        allOfflineTracks: List<Track>,
+        localArtists: List<HomeArtistItem>,
+        suggestionSeeds: List<LocalHeroSuggestionSeed>
+    ): List<HeroSlide> {
+        val wallArtworks = buildCoverWallUris(recentLocal, allOfflineTracks, localArtists)
+        val wallTiles = buildCoverWallTiles(
+            recent = recentLocal,
+            local = allOfflineTracks,
+            suggestionsSource = allOfflineTracks.shuffled(),
+            artists = localArtists
+        )
+        val coverWall = HeroSlide.CoverWall(
+            artworkUris = wallArtworks,
+            tiles = wallTiles,
+            durationMs = 4_000L
+        )
+
+        val suggestionSlides = suggestionSeeds.take(10).mapIndexed { index, seed ->
+            HeroSlide.Suggestion(
+                id = seed.id,
+                type = if (seed.isPlaylist) HeroSuggestionType.PLAYLIST else HeroSuggestionType.SONG,
+                badgeMeta = seed.badgeMeta,
+                title = seed.title,
+                subtitle = seed.subtitle,
+                artworkUri = seed.artworkUri,
+                accentIndex = index,
+                tracks = seed.tracks,
+                durationMs = 3_000L
+            )
+        }
+
+        return listOf(coverWall) + suggestionSlides
+    }
+
+    private fun applyLoadedFeed(
+        localTracks: List<Track>,
+        recentTracks: List<Track>,
+        slides: List<HeroSlide>,
+        artists: List<HomeArtistItem>
+    ) {
+        playbackCache.seedRecentTracksIfEmpty(recentTracks.ifEmpty { localTracks })
+        val initialTrack = recentTracks.firstOrNull() ?: localTracks.firstOrNull()
+        if (initialTrack != null) {
+            playerController.seedInitialPreview(initialTrack, recentTracks.ifEmpty { localTracks })
+        }
+
+        _uiState.update { state ->
+            val availableCovers = buildCoverWallUris(recentTracks, localTracks, artists)
+            val updatedMoods = enrichMoodCovers(state.moodMoments, availableCovers)
+
+            state.copy(
+                localTracks = localTracks,
+                recentlyPlayed = recentTracks,
+                heroSlides = slides,
+                artists = artists,
+                moodMoments = updatedMoods,
+                isLoadingFeed = false
+            )
+        }
+    }
+
+    private fun observeSearchQueries() {
+        viewModelScope.launch {
+            combine(
+                searchQueryFlow.debounce(320L),
+                searchFilterFlow
+            ) { rawQuery, filter ->
+                rawQuery.trim() to filter
+            }
+                .distinctUntilChanged()
+                .collectLatest { (query, filter) ->
+                    if (query.isEmpty()) {
+                        _uiState.update { it.copy(isSearching = false, searchResults = emptyList()) }
+                        return@collectLatest
+                    }
+
+                    val includeLocal = filter == SearchSourceFilter.HYBRID || filter == SearchSourceFilter.LOCAL
+                    val includeRemote = (filter == SearchSourceFilter.HYBRID || filter == SearchSourceFilter.YOUTUBE_MUSIC) &&
+                        !isLocalOnlyMode(userPreferences.value)
+
+                    val localMatches = if (includeLocal) {
+                        _uiState.value.allOfflineEntries
+                            .map { it.track }
+                            .filter { track ->
+                                track.title.contains(query, ignoreCase = true) ||
+                                    track.artist.contains(query, ignoreCase = true) ||
+                                    track.album.contains(query, ignoreCase = true)
+                            }
+                    } else {
+                        emptyList()
+                    }
+
+                    val remoteMatches = if (includeRemote) {
+                        repository.searchYouTubeTracks(query = query, limit = 18)
+                            .getOrDefault(emptyList())
+                    } else {
+                        emptyList()
+                    }
+
+                    _uiState.update { state ->
+                        state.copy(
+                            isSearching = false,
+                            searchResults = (localMatches + remoteMatches).distinctBy { it.id }
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun buildFavoriteArtistItems(favorites: List<FavoriteArtistPreference>): List<HomeArtistItem> {
+        if (favorites.isEmpty()) return emptyList()
+        val accents = listOf(0xFFEC008C, 0xFF3949AB, 0xFFF7941D, 0xFF00695C, 0xFF5E35B1, 0xFFD81B60)
+        return favorites.mapIndexed { index, fav ->
+            HomeArtistItem(
+                id = fav.id,
+                name = fav.name,
+                genre = fav.genre,
+                avatarUrl = fav.avatarUrl,
+                accentHex = accents[index % accents.size]
+            )
+        }
+    }
+
+    private fun buildSlidesFromTracks(
+        recent: List<Track>,
+        local: List<Track> = emptyList(),
+        suggestionsSource: List<Track>,
+        artists: List<HomeArtistItem>,
+        favoriteGenres: Set<String>,
+        groupedBySeed: List<Pair<String, List<Track>>> = emptyList()
+    ): List<HeroSlide> {
+        val wallArtworks = buildCoverWallUris(recent, local.ifEmpty { suggestionsSource }, artists)
+        val wallTiles = buildCoverWallTiles(
+            recent = recent,
+            local = local,
+            suggestionsSource = suggestionsSource,
+            artists = artists
+        )
+        val coverWall = HeroSlide.CoverWall(
+            artworkUris = wallArtworks,
+            tiles = wallTiles,
+            durationMs = 4_000L
+        )
+
+        val primaryGenre = favoriteGenres.firstOrNull() ?: artists.firstOrNull()?.genre ?: "Editorial"
+        val suggestions = mutableListOf<HeroSlide.Suggestion>()
+        val usedTrackIds = mutableSetOf<String>()
+
+        // 1. Playlist editorial principal basada en géneros y artistas favoritos
+        val primaryMixTracks = suggestionsSource.take(18)
+        if (primaryMixTracks.isNotEmpty()) {
+            val lead = primaryMixTracks.first()
+            usedTrackIds += lead.id
+            suggestions += HeroSlide.Suggestion(
+                id = "hero_mix_genre",
+                type = HeroSuggestionType.PLAYLIST,
+                badgeMeta = "${primaryMixTracks.size} pistas",
+                title = "Mix $primaryGenre",
+                subtitle = "Playlist · ${primaryMixTracks.size} pistas en rotación",
+                artworkUri = lead.artworkUri,
+                accentIndex = 0,
+                tracks = primaryMixTracks,
+                durationMs = 3_000L
+            )
+        }
+
+        // 2. Alternancia de canciones y playlists por cada artista semilla
+        groupedBySeed.forEachIndexed { index, (seedArtist, seedTracks) ->
+            if (seedTracks.isEmpty()) return@forEachIndexed
+            val leadTrack = seedTracks.firstOrNull { it.id !in usedTrackIds } ?: seedTracks.first()
+            usedTrackIds += leadTrack.id
+
+            if (index % 2 == 0) {
+                suggestions += HeroSlide.Suggestion(
+                    id = "hero_song_${leadTrack.id}",
+                    type = HeroSuggestionType.SONG,
+                    badgeMeta = leadTrack.formattedDuration,
+                    title = leadTrack.title,
+                    subtitle = "${leadTrack.artist} · Sugerencia para ti",
+                    artworkUri = leadTrack.artworkUri,
+                    accentIndex = suggestions.size,
+                    tracks = listOf(leadTrack) + seedTracks.filterNot { it.id == leadTrack.id },
+                    durationMs = 3_000L
+                )
+            } else {
+                suggestions += HeroSlide.Suggestion(
+                    id = "hero_playlist_${index}_$seedArtist",
+                    type = HeroSuggestionType.PLAYLIST,
+                    badgeMeta = "${seedTracks.size} pistas",
+                    title = "Esenciales: $seedArtist",
+                    subtitle = "Playlist · ${seedTracks.size} pistas en rotación",
+                    artworkUri = leadTrack.artworkUri,
+                    accentIndex = suggestions.size,
+                    tracks = seedTracks,
+                    durationMs = 3_000L
+                )
+            }
+        }
+
+        // 3. Playlist secundaria de descubrimiento / historial reciente si hay suficientes pistas
+        val discoveryTracks = (recent + suggestionsSource).distinctBy { it.id }.drop(2).take(14)
+        if (discoveryTracks.size >= 4 && suggestions.size < 10) {
+            val lead = discoveryTracks.firstOrNull { it.id !in usedTrackIds } ?: discoveryTracks.first()
+            usedTrackIds += lead.id
+            val secondaryGenre = favoriteGenres.drop(1).firstOrNull()
+                ?: artists.getOrNull(1)?.genre
+                ?: "En rotación"
+            suggestions += HeroSlide.Suggestion(
+                id = "hero_playlist_discovery",
+                type = HeroSuggestionType.PLAYLIST,
+                badgeMeta = "${discoveryTracks.size} pistas",
+                title = "Selección $secondaryGenre",
+                subtitle = "Playlist · ${discoveryTracks.size} pistas en rotación",
+                artworkUri = lead.artworkUri,
+                accentIndex = suggestions.size,
+                tracks = discoveryTracks,
+                durationMs = 3_000L
+            )
+        }
+
+        // 4. Completar exactamente hasta 10 sugerencias con pistas recomendadas y playlists por género/artista
+        val candidateTracks = (suggestionsSource + recent).distinctBy { it.id }
+        var extraIndex = 0
+        for (track in candidateTracks) {
+            if (suggestions.size >= 10) break
+            if (track.id in usedTrackIds) continue
+            usedTrackIds += track.id
+
+            val shouldBePlaylist = extraIndex % 3 == 2 && candidateTracks.size >= 6
+            if (shouldBePlaylist) {
+                val slice = candidateTracks
+                    .drop(extraIndex % candidateTracks.size)
+                    .take(10)
+                    .ifEmpty { candidateTracks.take(10) }
+                suggestions += HeroSlide.Suggestion(
+                    id = "hero_mix_extra_${track.id}",
+                    type = HeroSuggestionType.PLAYLIST,
+                    badgeMeta = "${slice.size} pistas",
+                    title = "Radio ${track.artist}",
+                    subtitle = "Playlist · ${slice.size} pistas en rotación",
+                    artworkUri = track.artworkUri,
+                    accentIndex = suggestions.size,
+                    tracks = slice,
+                    durationMs = 3_000L
+                )
+            } else {
+                val queueTail = candidateTracks.filterNot { it.id == track.id }.take(12)
+                suggestions += HeroSlide.Suggestion(
+                    id = "hero_track_extra_${track.id}",
+                    type = HeroSuggestionType.SONG,
+                    badgeMeta = track.formattedDuration,
+                    title = track.title,
+                    subtitle = "${track.artist} · Sugerencia para ti",
+                    artworkUri = track.artworkUri,
+                    accentIndex = suggestions.size,
+                    tracks = listOf(track) + queueTail,
+                    durationMs = 3_000L
+                )
+            }
+            extraIndex++
+        }
+
+        // Respaldo editorial si aún no hay pistas locales ni remotas disponibles
+        if (suggestions.isEmpty() && recent.isNotEmpty()) {
+            val lead = recent.first()
+            suggestions += HeroSlide.Suggestion(
+                id = "hero_local_mix",
+                type = HeroSuggestionType.PLAYLIST,
+                badgeMeta = "${recent.size} pistas",
+                title = "Tu Mix Local",
+                subtitle = "Playlist · ${recent.size} pistas en rotación",
+                artworkUri = lead.artworkUri,
+                accentIndex = 0,
+                tracks = recent,
+                durationMs = 3_000L
+            )
+        } else if (suggestions.isEmpty()) {
+            suggestions += HeroSlide.Suggestion(
+                id = "hero_editorial_fallback",
+                type = HeroSuggestionType.PLAYLIST,
+                badgeMeta = "En rotación",
+                title = "Mix $primaryGenre",
+                subtitle = "Sugerencias basadas en tus artistas",
+                artworkUri = artists.firstOrNull()?.avatarUrl,
+                accentIndex = 0,
+                tracks = emptyList(),
+                durationMs = 3_000L
+            )
+        }
+
+        return listOf(coverWall) + suggestions.take(10)
+    }
+
+    private fun enrichMoodCovers(
+        moods: List<MoodMoment>,
+        availableCovers: List<String>
+    ): List<MoodMoment> {
+        if (availableCovers.isEmpty()) return moods
+        return moods.mapIndexed { idx, mood ->
+            mood.copy(
+                primaryArtworkUri = mood.primaryArtworkUri ?: availableCovers[idx % availableCovers.size],
+                secondaryArtworkUri = mood.secondaryArtworkUri
+                    ?: availableCovers[(idx + 3) % availableCovers.size]
+            )
+        }
+    }
+
+    private fun buildInterleavedTracks(groups: List<Pair<String, List<Track>>>): List<Track> {
+        val result = mutableListOf<Track>()
+        val maxLen = groups.maxOfOrNull { it.second.size } ?: 0
+        for (i in 0 until maxLen) {
+            groups.forEach { (_, tracks) ->
+                tracks.getOrNull(i)?.let { result += it }
+            }
+        }
+        return result.distinctBy { it.id }
+    }
+
+    private fun buildCoverWallUris(
+        recent: List<Track>,
+        local: List<Track>,
+        artists: List<HomeArtistItem>
+    ): List<String> {
+        return (recent.mapNotNull { it.artworkUri } +
+            local.mapNotNull { it.artworkUri } +
+            artists.mapNotNull { it.avatarUrl })
+            .distinct()
+            .take(24)
+    }
+
+    private fun buildCoverWallTiles(
+        recent: List<Track>,
+        local: List<Track>,
+        suggestionsSource: List<Track>,
+        artists: List<HomeArtistItem>
+    ): List<CoverWallTileItem> {
+        val tiles = mutableListOf<CoverWallTileItem>()
+        val seenKeys = mutableSetOf<String>()
+
+        // 1. Álbumes locales (tocar reproduce el álbum local completo)
+        val localAlbums = local.groupBy { track ->
+            track.album.takeIf { it.isNotBlank() } ?: track.title
+        }
+        localAlbums.forEach { (albumName, albumTracks) ->
+            val lead = albumTracks.firstOrNull() ?: return@forEach
+            val dedupKey = lead.artworkUri?.takeIf { it.isNotBlank() } ?: "local_album_${lead.id}"
+            if (seenKeys.add(dedupKey)) {
+                tiles += CoverWallTileItem(
+                    id = "wall_local_${lead.id}",
+                    title = albumName,
+                    artworkUri = lead.artworkUri,
+                    fallbackStyleIndex = tiles.size,
+                    track = lead,
+                    queue = albumTracks,
+                    artistName = lead.artist
+                )
+            }
+        }
+
+        // 2. Sugerencias de YouTube Music e historial reciente
+        val remoteAndRecent = (suggestionsSource + recent).distinctBy { it.id }
+        remoteAndRecent.forEach { track ->
+            val dedupKey = track.artworkUri?.takeIf { it.isNotBlank() } ?: "track_${track.id}"
+            if (seenKeys.add(dedupKey)) {
+                val contextQueue = listOf(track) + remoteAndRecent
+                    .filterNot { it.id == track.id }
+                    .take(15)
+                tiles += CoverWallTileItem(
+                    id = "wall_track_${track.id}",
+                    title = track.title,
+                    artworkUri = track.artworkUri,
+                    fallbackStyleIndex = tiles.size,
+                    track = track,
+                    queue = contextQueue,
+                    artistName = track.artist
+                )
+            }
+        }
+
+        // 3. Artistas favoritos del usuario
+        artists.forEach { artist ->
+            val matchingTracks = remoteAndRecent.filter {
+                it.artist.contains(artist.name, ignoreCase = true)
+            }
+            val dedupKey = artist.avatarUrl?.takeIf { it.isNotBlank() } ?: "artist_${artist.id}"
+            if (seenKeys.add(dedupKey)) {
+                tiles += CoverWallTileItem(
+                    id = "wall_artist_${artist.id}",
+                    title = artist.name,
+                    artworkUri = artist.avatarUrl ?: matchingTracks.firstOrNull()?.artworkUri,
+                    fallbackStyleIndex = tiles.size,
+                    track = matchingTracks.firstOrNull(),
+                    queue = matchingTracks,
+                    artistName = artist.name
+                )
+            }
+        }
+
+        return tiles.take(24)
+    }
+
+    private fun updateCoverWallInSlides(
+        slides: List<HeroSlide>,
+        artworkUris: List<String>,
+        tiles: List<CoverWallTileItem>
+    ): List<HeroSlide> {
+        if (slides.isEmpty()) {
+            return listOf(HeroSlide.CoverWall(artworkUris = artworkUris, tiles = tiles))
+        }
+        return slides.map { slide ->
+            if (slide is HeroSlide.CoverWall) {
+                slide.copy(artworkUris = artworkUris, tiles = tiles)
+            } else {
+                slide
+            }
+        }
+    }
+
+    private fun checkAudioPermission(): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+}

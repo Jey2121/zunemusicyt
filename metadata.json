@@ -1,0 +1,8 @@
+{
+  "name": "Zune Music",
+  "description": "Reproductor de música híbrido (YouTube Music sin anuncios y biblioteca local offline) con soporte para Android Auto y estética editorial Zune.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

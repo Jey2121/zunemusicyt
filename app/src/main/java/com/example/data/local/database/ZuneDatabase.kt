@@ -1,0 +1,226 @@
+package com.example.data.local.database
+
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Embedded
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Relation
+import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Entidad Room para playlists híbridas creadas por el usuario y sincronizadas por cuenta.
+ */
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val description: String = "",
+    val accountKey: String = "local",
+    val coverArtworkUri: String? = null,
+    val isSyncedWithAccount: Boolean = false,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Pista perteneciente a una playlist híbrida (puede provenir de MediaStore local o YouTube Music).
+ */
+@Entity(
+    tableName = "playlist_tracks",
+    foreignKeys = [
+        ForeignKey(
+            entity = PlaylistEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["playlistId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["playlistId"]),
+        Index(value = ["playlistId", "trackId"], unique = true)
+    ]
+)
+data class PlaylistTrackEntity(
+    @PrimaryKey(autoGenerate = true) val entryId: Long = 0L,
+    val playlistId: Long,
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val source: String,
+    val mediaUri: String,
+    val artworkUri: String? = null,
+    val videoId: String? = null,
+    val mimeType: String? = null,
+    val audioFormat: String = "UNKNOWN",
+    val bitrateKbps: Int? = null,
+    val positionIndex: Int = 0,
+    val addedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Relación 1-a-N entre una playlist y sus pistas ordenadas.
+ */
+data class PlaylistWithTracks(
+    @Embedded val playlist: PlaylistEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "playlistId"
+    )
+    val tracks: List<PlaylistTrackEntity>
+)
+
+/**
+ * Entidad Room para pistas descargadas offline desde YouTube Music, visibles en la pestaña Local.
+ */
+@Entity(tableName = "downloaded_tracks")
+data class DownloadedTrackEntity(
+    @PrimaryKey val trackId: String,
+    val videoId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val localFilePath: String,
+    val artworkUri: String? = null,
+    val mimeType: String? = null,
+    val audioFormat: String = "OPUS",
+    val bitrateKbps: Int? = null,
+    val sizeBytes: Long? = null,
+    val downloadedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface PlaylistDao {
+    @Transaction
+    @Query("SELECT * FROM playlists WHERE accountKey = :accountKey OR accountKey = 'shared' ORDER BY updatedAtEpochMs DESC")
+    fun observePlaylistsForAccount(accountKey: String): Flow<List<PlaylistWithTracks>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Query("UPDATE playlists SET coverArtworkUri = :coverUri, updatedAtEpochMs = :updatedAt WHERE id = :playlistId")
+    suspend fun updatePlaylistMeta(playlistId: Long, coverUri: String?, updatedAt: Long)
+
+    @Query("DELETE FROM playlists WHERE id = :playlistId")
+    suspend fun deletePlaylistById(playlistId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPlaylistTrack(entry: PlaylistTrackEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPlaylistTracks(entries: List<PlaylistTrackEntity>)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: String)
+
+    @Query("SELECT COALESCE(MAX(positionIndex), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun getNextPositionIndex(playlistId: Long): Int
+}
+
+/**
+ * Entidad Room para el historial real de canciones escuchadas recientemente por el usuario.
+ */
+@Entity(tableName = "recently_played_history")
+data class RecentlyPlayedEntity(
+    @PrimaryKey val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val source: String,
+    val mediaUri: String,
+    val artworkUri: String? = null,
+    val videoId: String? = null,
+    val mimeType: String? = null,
+    val audioFormat: String = "UNKNOWN",
+    val bitrateKbps: Int? = null,
+    val sizeBytes: Long? = null,
+    val isFavorite: Boolean = false,
+    val playedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface HistoryDao {
+    @Query("SELECT * FROM recently_played_history ORDER BY playedAtEpochMs DESC LIMIT :limit")
+    fun observeRecentlyPlayed(limit: Int = 30): Flow<List<RecentlyPlayedEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRecentlyPlayed(entity: RecentlyPlayedEntity)
+
+    @Query("UPDATE recently_played_history SET isFavorite = :isFavorite WHERE trackId = :trackId")
+    suspend fun updateFavorite(trackId: String, isFavorite: Boolean)
+
+    @Query(
+        "DELETE FROM recently_played_history WHERE trackId NOT IN (" +
+            "SELECT trackId FROM recently_played_history ORDER BY playedAtEpochMs DESC LIMIT :keepCount" +
+            ")"
+    )
+    suspend fun trimHistory(keepCount: Int = 60)
+}
+
+/**
+ * Caché local en Room para letras sincronizadas o planas resueltas por el motor interno de letras.
+ */
+@Entity(tableName = "lyrics_cache")
+data class LyricsCacheEntity(
+    @PrimaryKey val trackKey: String,
+    val linesJson: String,
+    val isSynced: Boolean,
+    val isInstrumental: Boolean = false,
+    val cachedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface LyricsCacheDao {
+    @Query("SELECT * FROM lyrics_cache WHERE trackKey = :trackKey LIMIT 1")
+    suspend fun getByTrackKey(trackKey: String): LyricsCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: LyricsCacheEntity)
+
+    @Query("DELETE FROM lyrics_cache WHERE trackKey = :trackKey")
+    suspend fun deleteByTrackKey(trackKey: String)
+}
+
+@Dao
+interface DownloadedTrackDao {
+    @Query("SELECT * FROM downloaded_tracks ORDER BY downloadedAtEpochMs DESC")
+    fun observeDownloadedTracks(): Flow<List<DownloadedTrackEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDownloadedTrack(entity: DownloadedTrackEntity)
+
+    @Query("SELECT * FROM downloaded_tracks WHERE trackId = :trackId LIMIT 1")
+    suspend fun getById(trackId: String): DownloadedTrackEntity?
+
+    @Query("DELETE FROM downloaded_tracks WHERE trackId = :trackId")
+    suspend fun deleteById(trackId: String)
+}
+
+@Database(
+    entities = [
+        PlaylistEntity::class,
+        PlaylistTrackEntity::class,
+        DownloadedTrackEntity::class,
+        RecentlyPlayedEntity::class,
+        LyricsCacheEntity::class
+    ],
+    version = 3,
+    exportSchema = false
+)
+abstract class ZuneDatabase : RoomDatabase() {
+    abstract fun playlistDao(): PlaylistDao
+    abstract fun downloadedTrackDao(): DownloadedTrackDao
+    abstract fun historyDao(): HistoryDao
+    abstract fun lyricsCacheDao(): LyricsCacheDao
+}

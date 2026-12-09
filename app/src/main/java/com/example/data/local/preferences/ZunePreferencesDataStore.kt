@@ -1,0 +1,446 @@
+package com.example.data.local.preferences
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.compose.runtime.Immutable
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.ZuneAccentColor
+import com.example.ui.theme.ZuneThemeMode
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.IOException
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private val Context.zuneDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "zune_music_preferences"
+)
+
+/**
+ * Calidad de audio para streaming y descargas de YouTube Music.
+ */
+enum class AudioQualityPreset {
+    LOW,
+    NORMAL,
+    HIGH
+}
+
+/**
+ * Estilo de animación de letras sincronizadas.
+ */
+enum class LyricsAnimationStyle {
+    SIMPLE,
+    FADE,
+    FLUID
+}
+
+/**
+ * Acción configurable para gestos de deslizado lateral sobre pistas.
+ */
+enum class TrackSwipeAction {
+    LIBRARY_TOGGLE,
+    ADD_TO_QUEUE,
+    PLAY_NEXT,
+    TOGGLE_FAVORITE,
+    NONE
+}
+
+/**
+ * Artista favorito persistido tras el flujo de bienvenida para personalización de recomendaciones.
+ */
+@Immutable
+@Serializable
+data class FavoriteArtistPreference(
+    val id: String,
+    val name: String,
+    val genre: String,
+    val avatarUrl: String? = null
+)
+
+/**
+ * Estado inmutable de preferencias de usuario, sesión autenticada, apariencia, reproducción y gestos.
+ */
+@Immutable
+data class ZuneUserPreferences(
+    val isSignedIn: Boolean = false,
+    val isOfflineMode: Boolean = false,
+    val onboardingCompleted: Boolean = false,
+    val userName: String = "",
+    val userEmail: String = "",
+    val userAvatarUrl: String = "",
+    val sapisid: String = "",
+    val rawCookies: String = "",
+    val favoriteArtists: List<FavoriteArtistPreference> = emptyList(),
+    val favoriteArtistNames: Set<String> = emptySet(),
+    val favoriteGenres: Set<String> = emptySet(),
+    // Personalización y apariencia
+    val themeMode: ZuneThemeMode = ZuneThemeMode.LIGHT,
+    val accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
+    val coverGradientEnabled: Boolean = true,
+    val reactiveVisualizerEnabled: Boolean = true,
+    // Reproducción
+    val preferOpusAudio: Boolean = true,
+    val skipSponsorSegments: Boolean = true,
+    val crossfadeSeconds: Int = 6,
+    val audioQuality: AudioQualityPreset = AudioQualityPreset.HIGH,
+    val gaplessPlayback: Boolean = true,
+    val syncedLyricsEnabled: Boolean = true,
+    // Estilo y animación de letras
+    val lyricsAnimationStyle: LyricsAnimationStyle = LyricsAnimationStyle.SIMPLE,
+    val floatingLyricsEnabled: Boolean = true,
+    val lyricsTranslationEnabled: Boolean = false,
+    val lyricsRomanizationEnabled: Boolean = false,
+    val canvasVisualsEnabled: Boolean = true,
+    // Diseño del reproductor
+    val showPlayerTopBar: Boolean = true,
+    val showPlayerBottomBar: Boolean = false,
+    // Gestos
+    val swipeRightAction: TrackSwipeAction = TrackSwipeAction.LIBRARY_TOGGLE,
+    val swipeLeftAction: TrackSwipeAction = TrackSwipeAction.ADD_TO_QUEUE,
+    val swipeDownToDismissPlayer: Boolean = true,
+    val swipeUpMiniPlayerToOpen: Boolean = true
+) {
+    val hasActiveEntry: Boolean
+        get() = isSignedIn || isOfflineMode
+}
+
+/**
+ * Almacén reactivo de preferencias basado en Jetpack DataStore.
+ * Cifra en reposo las credenciales de sesión web (SAPISID y cookies) mediante Android Keystore AES-256-GCM.
+ */
+@Singleton
+class ZunePreferencesDataStore @Inject constructor(
+    @ApplicationContext private val context: Context
+) {
+    private val dataStore: DataStore<Preferences> = context.zuneDataStore
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    val preferencesFlow: Flow<ZuneUserPreferences> = dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs ->
+            val savedArtistsJson = prefs[Keys.FAVORITE_ARTISTS_JSON].orEmpty()
+            val parsedArtists = if (savedArtistsJson.isNotBlank()) {
+                runCatching {
+                    json.decodeFromString<List<FavoriteArtistPreference>>(savedArtistsJson)
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+
+            val themeMode = parseEnum(prefs[Keys.THEME_MODE], ZuneThemeMode.LIGHT)
+            val accentColor = parseEnum(prefs[Keys.ACCENT_COLOR], ZuneAccentColor.MAGENTA)
+            val audioQuality = parseEnum(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.HIGH)
+            val lyricsStyle = parseEnum(prefs[Keys.LYRICS_ANIMATION_STYLE], LyricsAnimationStyle.SIMPLE)
+            val swipeRight = parseEnum(prefs[Keys.SWIPE_RIGHT_ACTION], TrackSwipeAction.LIBRARY_TOGGLE)
+            val swipeLeft = parseEnum(prefs[Keys.SWIPE_LEFT_ACTION], TrackSwipeAction.ADD_TO_QUEUE)
+
+            ZuneUserPreferences(
+                isSignedIn = prefs[Keys.IS_SIGNED_IN] ?: false,
+                isOfflineMode = prefs[Keys.IS_OFFLINE_MODE] ?: false,
+                onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+                userName = prefs[Keys.USER_NAME].orEmpty(),
+                userEmail = prefs[Keys.USER_EMAIL].orEmpty(),
+                userAvatarUrl = prefs[Keys.USER_AVATAR_URL].orEmpty(),
+                sapisid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_SAPISID].orEmpty()),
+                rawCookies = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_RAW_COOKIES].orEmpty()),
+                favoriteArtists = parsedArtists,
+                favoriteArtistNames = prefs[Keys.FAVORITE_ARTIST_NAMES] ?: emptySet(),
+                favoriteGenres = prefs[Keys.FAVORITE_GENRES] ?: emptySet(),
+                themeMode = themeMode,
+                accentColor = accentColor,
+                coverGradientEnabled = prefs[Keys.COVER_GRADIENT_ENABLED] ?: true,
+                reactiveVisualizerEnabled = prefs[Keys.REACTIVE_VISUALIZER_ENABLED] ?: true,
+                preferOpusAudio = prefs[Keys.PREFER_OPUS_AUDIO] ?: true,
+                skipSponsorSegments = prefs[Keys.SKIP_SPONSOR_SEGMENTS] ?: true,
+                crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 6).coerceIn(0, 12),
+                audioQuality = audioQuality,
+                gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
+                syncedLyricsEnabled = prefs[Keys.SYNCED_LYRICS_ENABLED] ?: true,
+                lyricsAnimationStyle = lyricsStyle,
+                floatingLyricsEnabled = prefs[Keys.FLOATING_LYRICS_ENABLED] ?: true,
+                lyricsTranslationEnabled = prefs[Keys.LYRICS_TRANSLATION_ENABLED] ?: false,
+                lyricsRomanizationEnabled = prefs[Keys.LYRICS_ROMANIZATION_ENABLED] ?: false,
+                canvasVisualsEnabled = prefs[Keys.CANVAS_VISUALS_ENABLED] ?: true,
+                showPlayerTopBar = prefs[Keys.SHOW_PLAYER_TOP_BAR] ?: true,
+                showPlayerBottomBar = prefs[Keys.SHOW_PLAYER_BOTTOM_BAR] ?: false,
+                swipeRightAction = swipeRight,
+                swipeLeftAction = swipeLeft,
+                swipeDownToDismissPlayer = prefs[Keys.SWIPE_DOWN_DISMISS] ?: true,
+                swipeUpMiniPlayerToOpen = prefs[Keys.SWIPE_UP_OPEN] ?: true
+            )
+        }
+
+    suspend fun saveGoogleSession(
+        sapisid: String,
+        rawCookies: String,
+        userName: String,
+        userEmail: String,
+        userAvatarUrl: String
+    ) {
+        val safeAvatar = userAvatarUrl.trim().takeIf { it.startsWith("https://") }.orEmpty()
+        dataStore.edit { prefs ->
+            prefs[Keys.IS_SIGNED_IN] = true
+            prefs[Keys.IS_OFFLINE_MODE] = false
+            prefs[Keys.USER_NAME] = userName.trim()
+            prefs[Keys.USER_EMAIL] = userEmail.trim()
+            prefs[Keys.USER_AVATAR_URL] = safeAvatar
+            prefs[Keys.ENCRYPTED_SAPISID] = SessionCrypto.encrypt(sapisid.trim())
+            prefs[Keys.ENCRYPTED_RAW_COOKIES] = SessionCrypto.encrypt(rawCookies.trim())
+        }
+    }
+
+    suspend fun enterOfflineMode() {
+        dataStore.edit { prefs ->
+            prefs[Keys.IS_OFFLINE_MODE] = true
+            prefs[Keys.IS_SIGNED_IN] = false
+            prefs[Keys.USER_NAME] = "Modo Local"
+            prefs[Keys.USER_EMAIL] = ""
+            prefs[Keys.USER_AVATAR_URL] = ""
+            prefs.remove(Keys.ENCRYPTED_SAPISID)
+            prefs.remove(Keys.ENCRYPTED_RAW_COOKIES)
+        }
+    }
+
+    suspend fun setOfflineMode(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.IS_OFFLINE_MODE] = enabled
+        }
+    }
+
+    suspend fun saveFavoriteArtistsAndGenres(
+        artists: List<FavoriteArtistPreference>,
+        genres: Set<String>
+    ) {
+        val cleanArtists = artists.distinctBy { it.id }
+        val cleanGenres = genres.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        dataStore.edit { prefs ->
+            prefs[Keys.FAVORITE_ARTISTS_JSON] = json.encodeToString(cleanArtists)
+            prefs[Keys.FAVORITE_ARTIST_NAMES] = cleanArtists.map { it.name }.toSet()
+            prefs[Keys.FAVORITE_GENRES] = cleanGenres
+            prefs[Keys.ONBOARDING_COMPLETED] = true
+        }
+    }
+
+    suspend fun setThemeMode(mode: ZuneThemeMode) {
+        dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAccentColor(accent: ZuneAccentColor) {
+        dataStore.edit { it[Keys.ACCENT_COLOR] = accent.name }
+    }
+
+    suspend fun setCoverGradientEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.COVER_GRADIENT_ENABLED] = enabled }
+    }
+
+    suspend fun setReactiveVisualizerEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.REACTIVE_VISUALIZER_ENABLED] = enabled }
+    }
+
+    suspend fun setAudioPreferences(preferOpus: Boolean, skipSponsorSegments: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PREFER_OPUS_AUDIO] = preferOpus
+            prefs[Keys.SKIP_SPONSOR_SEGMENTS] = skipSponsorSegments
+        }
+    }
+
+    suspend fun setCrossfadeSeconds(seconds: Int) {
+        dataStore.edit { it[Keys.CROSSFADE_SECONDS] = seconds.coerceIn(0, 12) }
+    }
+
+    suspend fun setAudioQuality(quality: AudioQualityPreset) {
+        dataStore.edit { prefs ->
+            prefs[Keys.AUDIO_QUALITY] = quality.name
+            prefs[Keys.PREFER_OPUS_AUDIO] = quality != AudioQualityPreset.LOW
+        }
+    }
+
+    suspend fun setGaplessPlayback(enabled: Boolean) {
+        dataStore.edit { it[Keys.GAPLESS_PLAYBACK] = enabled }
+    }
+
+    suspend fun setSyncedLyricsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.SYNCED_LYRICS_ENABLED] = enabled }
+    }
+
+    suspend fun setLyricsAnimationStyle(style: LyricsAnimationStyle) {
+        dataStore.edit { it[Keys.LYRICS_ANIMATION_STYLE] = style.name }
+    }
+
+    suspend fun setFloatingLyricsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.FLOATING_LYRICS_ENABLED] = enabled }
+    }
+
+    suspend fun setLyricsTranslationEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.LYRICS_TRANSLATION_ENABLED] = enabled }
+    }
+
+    suspend fun setLyricsRomanizationEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.LYRICS_ROMANIZATION_ENABLED] = enabled }
+    }
+
+    suspend fun setCanvasVisualsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.CANVAS_VISUALS_ENABLED] = enabled }
+    }
+
+    suspend fun setShowPlayerTopBar(enabled: Boolean) {
+        dataStore.edit { it[Keys.SHOW_PLAYER_TOP_BAR] = enabled }
+    }
+
+    suspend fun setShowPlayerBottomBar(enabled: Boolean) {
+        dataStore.edit { it[Keys.SHOW_PLAYER_BOTTOM_BAR] = enabled }
+    }
+
+    suspend fun setSwipeRightAction(action: TrackSwipeAction) {
+        dataStore.edit { it[Keys.SWIPE_RIGHT_ACTION] = action.name }
+    }
+
+    suspend fun setSwipeLeftAction(action: TrackSwipeAction) {
+        dataStore.edit { it[Keys.SWIPE_LEFT_ACTION] = action.name }
+    }
+
+    suspend fun setSwipeDownToDismissPlayer(enabled: Boolean) {
+        dataStore.edit { it[Keys.SWIPE_DOWN_DISMISS] = enabled }
+    }
+
+    suspend fun setSwipeUpMiniPlayerToOpen(enabled: Boolean) {
+        dataStore.edit { it[Keys.SWIPE_UP_OPEN] = enabled }
+    }
+
+    suspend fun clearSession() {
+        dataStore.edit { prefs ->
+            prefs[Keys.IS_SIGNED_IN] = false
+            prefs[Keys.IS_OFFLINE_MODE] = false
+            prefs[Keys.ONBOARDING_COMPLETED] = false
+            prefs.remove(Keys.USER_NAME)
+            prefs.remove(Keys.USER_EMAIL)
+            prefs.remove(Keys.USER_AVATAR_URL)
+            prefs.remove(Keys.ENCRYPTED_SAPISID)
+            prefs.remove(Keys.ENCRYPTED_RAW_COOKIES)
+            prefs.remove(Keys.FAVORITE_ARTISTS_JSON)
+            prefs.remove(Keys.FAVORITE_ARTIST_NAMES)
+            prefs.remove(Keys.FAVORITE_GENRES)
+        }
+    }
+
+    private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T {
+        if (raw.isNullOrBlank()) return fallback
+        return runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
+    }
+
+    private object Keys {
+        val IS_SIGNED_IN = booleanPreferencesKey("is_signed_in")
+        val IS_OFFLINE_MODE = booleanPreferencesKey("is_offline_mode")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val USER_NAME = stringPreferencesKey("user_name")
+        val USER_EMAIL = stringPreferencesKey("user_email")
+        val USER_AVATAR_URL = stringPreferencesKey("user_avatar_url")
+        val ENCRYPTED_SAPISID = stringPreferencesKey("encrypted_sapisid")
+        val ENCRYPTED_RAW_COOKIES = stringPreferencesKey("encrypted_raw_cookies")
+        val FAVORITE_ARTISTS_JSON = stringPreferencesKey("favorite_artists_json")
+        val FAVORITE_ARTIST_NAMES = stringSetPreferencesKey("favorite_artist_names")
+        val FAVORITE_GENRES = stringSetPreferencesKey("favorite_genres")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT_COLOR = stringPreferencesKey("accent_color")
+        val COVER_GRADIENT_ENABLED = booleanPreferencesKey("cover_gradient_enabled")
+        val REACTIVE_VISUALIZER_ENABLED = booleanPreferencesKey("reactive_visualizer_enabled")
+        val PREFER_OPUS_AUDIO = booleanPreferencesKey("prefer_opus_audio")
+        val SKIP_SPONSOR_SEGMENTS = booleanPreferencesKey("skip_sponsor_segments")
+        val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
+        val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
+        val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
+        val SYNCED_LYRICS_ENABLED = booleanPreferencesKey("synced_lyrics_enabled")
+        val LYRICS_ANIMATION_STYLE = stringPreferencesKey("lyrics_animation_style")
+        val FLOATING_LYRICS_ENABLED = booleanPreferencesKey("floating_lyrics_enabled")
+        val LYRICS_TRANSLATION_ENABLED = booleanPreferencesKey("lyrics_translation_enabled")
+        val LYRICS_ROMANIZATION_ENABLED = booleanPreferencesKey("lyrics_romanization_enabled")
+        val CANVAS_VISUALS_ENABLED = booleanPreferencesKey("canvas_visuals_enabled")
+        val SHOW_PLAYER_TOP_BAR = booleanPreferencesKey("show_player_top_bar")
+        val SHOW_PLAYER_BOTTOM_BAR = booleanPreferencesKey("show_player_bottom_bar")
+        val SWIPE_RIGHT_ACTION = stringPreferencesKey("swipe_right_action")
+        val SWIPE_LEFT_ACTION = stringPreferencesKey("swipe_left_action")
+        val SWIPE_DOWN_DISMISS = booleanPreferencesKey("swipe_down_dismiss")
+        val SWIPE_UP_OPEN = booleanPreferencesKey("swipe_up_open")
+    }
+
+    private object SessionCrypto {
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEY_ALIAS = "zune_music_session_aes_key"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+        private const val IV_DELIMITER = ":"
+
+        private fun getOrCreateSecretKey(): SecretKey {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existingKey = (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+            if (existingKey != null) return existingKey
+
+            val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGenerator.init(spec)
+            return keyGenerator.generateKey()
+        }
+
+        fun encrypt(plainText: String): String {
+            if (plainText.isEmpty()) return ""
+            return runCatching {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+                val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+                val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+                val payload = Base64.encodeToString(cipherBytes, Base64.NO_WRAP)
+                "$iv$IV_DELIMITER$payload"
+            }.getOrDefault("")
+        }
+
+        fun decrypt(encoded: String): String {
+            if (encoded.isEmpty() || !encoded.contains(IV_DELIMITER)) return ""
+            return runCatching {
+                val parts = encoded.split(IV_DELIMITER, limit = 2)
+                if (parts.size != 2) return ""
+                val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+                val cipherBytes = Base64.decode(parts[1], Base64.NO_WRAP)
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+                String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+            }.getOrDefault("")
+        }
+    }
+}

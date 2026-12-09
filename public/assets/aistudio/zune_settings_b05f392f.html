@@ -1,0 +1,703 @@
+<!DOCTYPE html><html lang="es"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Zune — Settings</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'zune-magenta': '#EC008C',
+        'zune-coral': '#F15A59',
+        'zune-orange': '#F7941D',
+        'zune-green': '#7FBA00',
+        'zune-gray': '#939598',
+        'light-primary': '#B30069',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#E00085',
+        'light-on-primary-container': '#FFFBFF',
+        'light-secondary': '#8C4F00',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FD9923',
+        'light-on-secondary-container': '#663800',
+        'light-tertiary': '#AD282D',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#CF4243',
+        'light-on-tertiary-container': '#FFFBFF',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FFFFFF',
+        'light-on-background': '#191C1E',
+        'light-surface': '#FFFFFF',
+        'light-surface-dim': '#E6E7EA',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F6F7F9',
+        'light-surface-container': '#EDEEF1',
+        'light-surface-container-high': '#E7E8EB',
+        'light-surface-container-highest': '#E1E2E6',
+        'light-on-surface': '#191C1E',
+        'light-surface-variant': '#FFECF0',
+        'light-on-surface-variant': '#5A3F49',
+        'light-outline': '#8E6F79',
+        'light-outline-variant': '#E2BDC8',
+        'light-inverse-surface': '#2E3133',
+        'light-inverse-on-surface': '#EFF1F4',
+        'light-inverse-primary': '#FFB0CC',
+        'dark-primary': '#FF45A1',
+        'dark-on-primary': '#000000',
+        'dark-primary-container': '#EC008C',
+        'dark-on-primary-container': '#0F0F0F',
+        'dark-secondary': '#FFB874',
+        'dark-on-secondary': '#000000',
+        'dark-secondary-container': '#E38401',
+        'dark-on-secondary-container': '#333333',
+        'dark-tertiary': '#FFB3AF',
+        'dark-on-tertiary': '#000000',
+        'dark-tertiary-container': '#F55D5C',
+        'dark-on-tertiary-container': '#2A2A2A',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#000000',
+        'dark-on-background': '#FFFFFF',
+        'dark-surface': '#000000',
+        'dark-surface-dim': '#000000',
+        'dark-surface-bright': '#1C1C1F',
+        'dark-surface-container-lowest': '#000000',
+        'dark-surface-container-low': '#0C0C0E',
+        'dark-surface-container': '#141417',
+        'dark-surface-container-high': '#1C1C20',
+        'dark-surface-container-highest': '#242429',
+        'dark-on-surface': '#FFFFFF',
+        'dark-surface-variant': '#26101B',
+        'dark-on-surface-variant': '#A1A3A8',
+        'dark-outline': '#6E7075',
+        'dark-outline-variant': '#26262B',
+        'dark-inverse-surface': '#FFFFFF',
+        'dark-inverse-on-surface': '#000000',
+        'dark-inverse-primary': '#B8006C',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '28px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '20px',
+        'gutter-xl': '28px',
+        'section': '32px',
+        'page-margin': '20px',
+      },
+      fontFamily: {
+        'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '46px', letterSpacing: '-0.5px', fontWeight: '300' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.4px', fontWeight: '300' }],
+        'headline-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'headline-lg-mobile': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '280ms',
+        'surface-exit': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Plus+Jakarta+Sans:wght@300;400;500;600;700&amp;family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body antialiased">
+  <div class="min-h-[884px] max-w-md mx-auto bg-light-surface flex flex-col pb-gutter-xl" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Contextual Top Header -->
+    <header class="sticky top-0 z-20 bg-light-surface px-page-margin pt-gutter-md pb-gutter-sm flex flex-col gap-gutter-sm">
+      <div class="flex items-center gap-gutter-sm">
+        <a href="../zune-library/ZuneLibrary.html" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" aria-label="Volver a la biblioteca" class="inline-flex items-center justify-center w-9 h-9 rounded-full bg-light-surface-container-low text-light-on-surface transition-colors duration-state-change hover:bg-light-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">arrow_back</span>
+        </a>
+        <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="display-lg-mobile" class="font-display font-bold text-display-lg-mobile text-light-on-surface tracking-tight leading-none">Settings</h1>
+      </div>
+      <div class="w-full h-0.5 rounded-full bg-gradient-to-r from-zune-magenta via-zune-coral to-zune-orange"></div>
+    </header>
+
+    <!-- Compact Grouped Settings Sections -->
+    <main class="flex-1 px-page-margin flex flex-col gap-gutter-sm">
+
+      <!-- Section 1: Account & YouTube Music -->
+      <section class="flex flex-col gap-gutter-xs" aria-labelledby="heading-account">
+        <h2 id="heading-account" data-design-text-token="label-lg" class="font-headline font-bold text-label-lg uppercase tracking-wider text-light-on-surface-variant px-gutter-xs">Cuenta y YouTube Music</h2>
+
+        <div class="rounded-lg bg-light-surface-container-low px-gutter-md py-gutter-sm flex flex-col">
+          <!-- Profile Row -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <div class="w-9 h-9 rounded-full bg-light-surface-container ring-2 ring-zune-magenta flex items-center justify-center shrink-0 text-light-on-surface">
+                <span data-design-text-token="title-md" class="font-headline font-bold text-title-md">MR</span>
+              </div>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Mateo Ríos</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">mateo.rios@zune.fm</p>
+              </div>
+            </div>
+            <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-light-surface-variant text-light-primary shrink-0">
+              <span class="w-1.5 h-1.5 rounded-full bg-zune-magenta"></span>
+              <span data-design-text-token="label-lg" class="font-headline font-bold text-label-lg">YT Music</span>
+            </span>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Offline Mode Toggle -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">wifi_off</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Modo sin conexión</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Solo álbumes descargados</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="false" aria-label="Modo sin conexión" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-surface-container-highest transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-on-surface-variant transition-transform duration-state-change translate-x-0"></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Personalization & Appearance -->
+      <section class="flex flex-col gap-gutter-xs" aria-labelledby="heading-personalization">
+        <h2 id="heading-personalization" data-design-text-token="label-lg" class="font-headline font-bold text-label-lg uppercase tracking-wider text-light-on-surface-variant px-gutter-xs">Personalización y Apariencia</h2>
+
+        <div class="rounded-lg bg-light-surface-container-low px-gutter-md py-gutter-sm flex flex-col">
+          <!-- Accent Color Swatches -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">palette</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Color de acento</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Magenta Zune</p>
+              </div>
+            </div>
+            <div class="flex items-center gap-gutter-sm shrink-0" role="group" aria-label="Opciones de color de acento">
+              <button type="button" aria-label="Magenta Zune" aria-pressed="true" class="accent-swatch w-6 h-6 rounded-full bg-zune-magenta ring-2 ring-light-on-surface ring-offset-2 ring-offset-light-surface-container-low"></button>
+              <button type="button" aria-label="Coral Zune" aria-pressed="false" class="accent-swatch w-6 h-6 rounded-full bg-zune-coral"></button>
+              <button type="button" aria-label="Naranja Zune" aria-pressed="false" class="accent-swatch w-6 h-6 rounded-full bg-zune-orange"></button>
+              <button type="button" aria-label="Gris Zune" aria-pressed="false" class="accent-swatch w-6 h-6 rounded-full bg-zune-gray"></button>
+            </div>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Interface Theme Selector -->
+          <div class="flex flex-col gap-gutter-xs py-gutter-xs">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <div class="flex items-center gap-gutter-sm min-w-0">
+                <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">light_mode</span>
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface">Tema de interfaz</p>
+              </div>
+              <span data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Blanco nítido</span>
+            </div>
+            <div class="grid grid-cols-3 gap-gutter-xs" role="group" aria-label="Opciones de tema de interfaz">
+              <button type="button" aria-pressed="false" class="theme-pill py-gutter-xs rounded-full bg-light-surface-container text-light-on-surface-variant font-headline font-bold text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-sm">AMOLED</span>
+              </button>
+              <button type="button" aria-pressed="false" class="theme-pill py-gutter-xs rounded-full bg-light-surface-container text-light-on-surface-variant font-headline font-bold text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-sm">Pizarra</span>
+              </button>
+              <button type="button" aria-pressed="true" class="theme-pill py-gutter-xs rounded-full bg-light-primary text-light-on-primary font-headline font-bold text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-sm">Claro</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Dynamic Cover Gradient Toggle -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">gradient</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Degradado de portada</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Mezclar 70% de portada en reproductor</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="true" aria-label="Degradado de portada" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-primary transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-surface transition-transform duration-state-change translate-x-4"></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Playback -->
+      <section class="flex flex-col gap-gutter-xs" aria-labelledby="heading-playback">
+        <h2 id="heading-playback" data-design-text-token="label-lg" class="font-headline font-bold text-label-lg uppercase tracking-wider text-light-on-surface-variant px-gutter-xs">Reproducción</h2>
+
+        <div class="rounded-lg bg-light-surface-container-low px-gutter-md py-gutter-sm flex flex-col">
+          <!-- Crossfade Control -->
+          <div class="flex flex-col gap-gutter-xs py-gutter-xs">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <div class="flex items-center gap-gutter-sm min-w-0">
+                <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">graphic_eq</span>
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface">Fundido cruzado</p>
+              </div>
+              <span id="crossfade-value" data-design-text-token="body-md" class="font-mono font-bold text-body-md text-light-primary tabular-nums">6 s</span>
+            </div>
+            <div class="relative w-full h-1.5 rounded-full bg-light-surface-container flex items-center">
+              <div class="w-1/2 h-full rounded-full bg-gradient-to-r from-zune-magenta via-zune-coral to-zune-orange relative">
+                <span class="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 w-3 h-3 rounded-full bg-light-surface border-2 border-zune-magenta"></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Audio Quality Selector -->
+          <div class="flex flex-col gap-gutter-xs py-gutter-xs">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <div class="flex items-center gap-gutter-sm min-w-0">
+                <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">high_quality</span>
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface">Calidad de audio</p>
+              </div>
+              <span data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Alta calidad</span>
+            </div>
+            <div class="grid grid-cols-3 gap-gutter-xs" role="group" aria-label="Calidad de audio">
+              <button type="button" aria-pressed="false" class="quality-pill py-gutter-xs rounded-full bg-light-surface-container text-light-on-surface-variant font-headline font-bold text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-sm">Baja</span>
+              </button>
+              <button type="button" aria-pressed="false" class="quality-pill py-gutter-xs rounded-full bg-light-surface-container text-light-on-surface-variant font-headline font-bold text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-sm">Normal</span>
+              </button>
+              <button type="button" aria-pressed="true" class="quality-pill py-gutter-xs rounded-full bg-light-primary text-light-on-primary font-headline font-bold text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-sm">Alta</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Gapless Playback Toggle -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">queue_music</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Reproducción sin pausas</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Transiciones fluidas entre pistas</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="true" aria-label="Reproducción sin pausas" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-primary transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-surface transition-transform duration-state-change translate-x-4"></span>
+            </button>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Synchronized Lyrics Toggle -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">lyrics</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Letras sincronizadas</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Letras en tiempo real</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="true" aria-label="Letras sincronizadas" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-primary transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-surface transition-transform duration-state-change translate-x-4"></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Lyrics Styling & Animation -->
+      <section class="flex flex-col gap-gutter-xs" aria-labelledby="heading-lyrics-style">
+        <h2 id="heading-lyrics-style" data-design-text-token="label-lg" class="font-headline font-bold text-label-lg uppercase tracking-wider text-light-on-surface-variant px-gutter-xs">Estilo y animación de letras</h2>
+
+        <div class="rounded-lg bg-light-surface-container-low px-gutter-md py-gutter-sm flex flex-col">
+          <!-- Lyrics Animation Style Preview & Selector -->
+          <div class="flex flex-col gap-gutter-sm py-gutter-xs">
+            <div class="flex items-stretch justify-between gap-gutter-md">
+              <div class="flex flex-col justify-between gap-gutter-sm min-w-0 py-gutter-xs">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-snug">Animación de<br>Letras</p>
+                <p id="lyrics-anim-label" data-design-text-token="headline-lg-mobile" class="font-headline font-bold text-headline-lg-mobile text-light-on-surface leading-none">Simple</p>
+              </div>
+              <!-- Mini Synced Lyrics Preview -->
+              <div id="lyrics-anim-preview" aria-hidden="true" class="w-44 shrink-0 rounded-md bg-light-surface border border-light-surface-container px-gutter-sm pt-2.5 pb-gutter-lg flex flex-col gap-2 relative overflow-hidden">
+                <span class="font-body font-medium text-label-lg tracking-normal text-light-on-surface-variant/45 leading-snug -mt-1">Luces de neón</span>
+                <span class="font-headline font-bold text-title-md tracking-tight text-light-on-surface leading-snug">Pulso solar en la oscuridad</span>
+                <span class="font-body font-semibold text-label-lg tracking-normal text-light-on-surface-variant/80 leading-snug text-right">Vuelve a elevar en la ciudad</span>
+                <div class="absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-light-surface via-light-surface/75 to-transparent pointer-events-none"></div>
+              </div>
+            </div>
+            <span data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Elige un estilo abajo</span>
+
+            <div class="grid grid-cols-3 gap-gutter-xs" role="group" aria-label="Estilo de animación de letras">
+              <button type="button" aria-pressed="true" data-anim-name="Simple" class="lyrics-anim-pill py-gutter-xs rounded-full bg-light-primary text-light-on-primary font-headline font-bold text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-sm">Simple</span>
+              </button>
+              <button type="button" aria-pressed="false" data-anim-name="Desvanecer" class="lyrics-anim-pill py-gutter-xs rounded-full bg-light-surface-container text-light-on-surface-variant font-headline font-bold text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-sm">Desvanecer</span>
+              </button>
+              <button type="button" aria-pressed="false" data-anim-name="Fluido" class="lyrics-anim-pill py-gutter-xs rounded-full bg-light-surface-container text-light-on-surface-variant font-headline font-bold text-label-lg transition-colors duration-state-change">
+                <span data-design-text-token="label-sm">Fluido</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Floating Lyrics Toggle -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">subtitles</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Letras flotantes</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Fondo suave en la línea activa</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="true" aria-label="Letras flotantes" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-primary transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-surface transition-transform duration-state-change translate-x-4"></span>
+            </button>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Translation Toggle -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">translate</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Traducción</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Mostrar línea traducida</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="false" aria-label="Traducción" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-surface-container-highest transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-on-surface-variant transition-transform duration-state-change translate-x-0"></span>
+            </button>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Romanization Toggle -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">spellcheck</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Romanización</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Lectura fonética bajo la letra</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="false" aria-label="Romanización" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-surface-container-highest transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-on-surface-variant transition-transform duration-state-change translate-x-0"></span>
+            </button>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Canvas Toggle -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">movie</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Canvas</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Visuales y video en movimiento</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="true" aria-label="Canvas" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-primary transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-surface transition-transform duration-state-change translate-x-4"></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 4: Player Layout -->
+      <section class="flex flex-col gap-gutter-xs" aria-labelledby="heading-player-layout">
+        <h2 id="heading-player-layout" data-design-text-token="label-lg" class="font-headline font-bold text-label-lg uppercase tracking-wider text-light-on-surface-variant px-gutter-xs">Diseño del reproductor</h2>
+
+        <div class="flex flex-col gap-gutter-sm">
+          <!-- Card 1: Barra superior en el reproductor -->
+          <div class="rounded-lg bg-light-surface-container-low p-gutter-md flex flex-col gap-gutter-sm">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Barra superior en el reproductor</p>
+              <button type="button" role="switch" aria-checked="true" aria-label="Barra superior en el reproductor" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-primary transition-colors duration-state-change shrink-0 p-0.5">
+                <span class="w-5 h-5 rounded-full bg-light-surface transition-transform duration-state-change translate-x-4"></span>
+              </button>
+            </div>
+
+            <div class="flex items-start justify-between gap-gutter-md">
+              <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant leading-relaxed flex-1">
+                Reloj e íconos sobre el reproductor abierto. Si está apagado, se extiende hasta arriba
+              </p>
+
+              <!-- Mini Player Top Bar Mockup -->
+              <div aria-hidden="true" class="w-36 shrink-0 rounded-md bg-light-surface border border-light-surface-container p-gutter-xs flex flex-col gap-gutter-xs">
+                <!-- Status Bar -->
+                <div class="flex items-center justify-between px-1 pt-0.5">
+                  <span class="w-4 h-1 rounded-full bg-light-on-surface"></span>
+                  <div class="flex items-center gap-0.5">
+                    <span class="w-1 h-1 rounded-full bg-light-on-surface"></span>
+                    <span class="w-1 h-1 rounded-full bg-light-on-surface"></span>
+                    <span class="w-1 h-1 rounded-full bg-light-on-surface"></span>
+                  </div>
+                </div>
+                <!-- Artwork -->
+                <div class="w-full h-16 rounded-sm bg-light-surface-container"></div>
+                <!-- Track Title & Artist Bars -->
+                <div class="flex flex-col gap-1 px-0.5 pb-1">
+                  <span class="w-10 h-1 rounded-full bg-light-on-surface-variant/60"></span>
+                  <span class="w-14 h-1 rounded-full bg-light-on-surface-variant/30"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 2: Barra inferior en el reproductor -->
+          <div class="rounded-lg bg-light-surface-container-low p-gutter-md flex flex-col gap-gutter-sm">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Barra inferior en el reproductor</p>
+              <button type="button" role="switch" aria-checked="false" aria-label="Barra inferior en el reproductor" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-surface-container-highest transition-colors duration-state-change shrink-0 p-0.5">
+                <span class="w-5 h-5 rounded-full bg-light-on-surface-variant transition-transform duration-state-change translate-x-0"></span>
+              </button>
+            </div>
+
+            <div class="flex items-start justify-between gap-gutter-md">
+              <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant leading-relaxed flex-1">
+                Botones de navegación debajo del reproductor abierto
+              </p>
+
+              <!-- Mini Player Bottom Bar Mockup -->
+              <div aria-hidden="true" class="w-36 shrink-0 rounded-md bg-light-surface border border-light-surface-container overflow-hidden flex flex-col">
+                <div class="w-full h-20 bg-light-surface-container"></div>
+                <div class="w-full h-4 bg-light-surface-container-high border-t border-light-surface-container flex items-center justify-around px-gutter-sm">
+                  <span class="w-2.5 h-1 rounded-full bg-light-on-surface-variant/50"></span>
+                  <span class="w-2.5 h-1 rounded-full bg-light-on-surface-variant/50"></span>
+                  <span class="w-2.5 h-1 rounded-full bg-light-on-surface-variant/50"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 5: Gestures -->
+      <section class="flex flex-col gap-gutter-xs" aria-labelledby="heading-gestures">
+        <h2 id="heading-gestures" data-design-text-token="label-lg" class="font-headline font-bold text-label-lg uppercase tracking-wider text-light-on-surface-variant px-gutter-xs">Gestos</h2>
+
+        <div class="rounded-lg bg-light-surface-container-low px-gutter-md py-gutter-sm flex flex-col">
+          <!-- Swipe Right -->
+          <div class="flex flex-col gap-gutter-xs py-gutter-xs">
+            <div class="min-w-0 flex flex-col gap-0.5">
+              <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Deslizar a la derecha</p>
+              <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Desliza una pista a la derecha</p>
+            </div>
+            <!-- Minimalist Swipe Right Wireframe -->
+            <div aria-hidden="true" class="grid grid-cols-5 gap-gutter-xs items-center my-gutter-xs">
+              <div class="col-span-2 h-10 rounded-full bg-light-surface-container-high flex items-center justify-center">
+                <span class="material-symbols-outlined text-title-md text-light-on-surface" aria-hidden="true">library_add</span>
+              </div>
+              <div class="col-span-3 h-10 rounded-md bg-light-surface-container px-gutter-sm flex items-center gap-gutter-xs">
+                <span class="w-6 h-6 rounded-sm bg-light-surface-container-highest shrink-0"></span>
+                <div class="flex-1 flex flex-col gap-1">
+                  <span class="w-4/5 h-1.5 rounded-full bg-light-surface-container-highest"></span>
+                  <span class="w-3/5 h-1.5 rounded-full bg-light-surface-container-high"></span>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="w-full rounded-full bg-light-surface-container px-gutter-sm py-gutter-xs flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-high transition-colors">
+              <span class="inline-flex items-center gap-gutter-sm min-w-0">
+                <span class="w-6 h-6 rounded-full bg-light-surface-variant text-light-primary flex items-center justify-center shrink-0">
+                  <span class="material-symbols-outlined text-body-md" aria-hidden="true">library_add</span>
+                </span>
+                <span data-design-text-token="body-md" class="font-headline font-bold text-body-md text-light-on-surface">Añadir o quitar de biblioteca</span>
+              </span>
+              <span class="material-symbols-outlined text-title-md text-light-on-surface-variant shrink-0" aria-hidden="true">expand_more</span>
+            </button>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Swipe Left -->
+          <div class="flex flex-col gap-gutter-xs py-gutter-xs">
+            <div class="min-w-0 flex flex-col gap-0.5">
+              <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Deslizar a la izquierda</p>
+              <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Desliza una pista a la izquierda</p>
+            </div>
+            <!-- Minimalist Swipe Left Wireframe -->
+            <div aria-hidden="true" class="grid grid-cols-5 gap-gutter-xs items-center my-gutter-xs">
+              <div class="col-span-3 h-10 rounded-md bg-light-surface-container px-gutter-sm flex items-center justify-between gap-gutter-xs">
+                <div class="flex-1 flex flex-col gap-1">
+                  <span class="w-3/5 h-1.5 rounded-full bg-light-surface-container-highest"></span>
+                  <span class="w-2/5 h-1.5 rounded-full bg-light-surface-container-high"></span>
+                </div>
+                <span class="w-4 h-4 rounded-full bg-light-on-surface-variant/40 shrink-0"></span>
+              </div>
+              <div class="col-span-2 h-10 rounded-full bg-light-surface-container-high flex items-center justify-center">
+                <span class="material-symbols-outlined text-title-md text-light-on-surface" aria-hidden="true">playlist_add</span>
+              </div>
+            </div>
+            <button type="button" class="w-full rounded-full bg-light-surface-container px-gutter-sm py-gutter-xs flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-high transition-colors">
+              <span class="inline-flex items-center gap-gutter-sm min-w-0">
+                <span class="w-6 h-6 rounded-full bg-light-surface-variant text-light-primary flex items-center justify-center shrink-0">
+                  <span class="material-symbols-outlined text-body-md" aria-hidden="true">playlist_add</span>
+                </span>
+                <span data-design-text-token="body-md" class="font-headline font-bold text-body-md text-light-on-surface">Añadir a la cola</span>
+              </span>
+              <span class="material-symbols-outlined text-title-md text-light-on-surface-variant shrink-0" aria-hidden="true">expand_more</span>
+            </button>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <!-- Player Gestures -->
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">swipe_down</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Deslizar para cerrar</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Desliza hacia abajo en el reproductor</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="true" aria-label="Deslizar para cerrar" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-primary transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-surface transition-transform duration-state-change translate-x-4"></span>
+            </button>
+          </div>
+
+          <div class="h-px bg-light-surface-container my-gutter-xs"></div>
+
+          <div class="flex items-center justify-between gap-gutter-sm py-gutter-xs">
+            <div class="flex items-center gap-gutter-sm min-w-0">
+              <span class="material-symbols-outlined text-title-lg text-light-on-surface-variant shrink-0" aria-hidden="true">touch_app</span>
+              <div class="min-w-0 flex flex-col gap-0.5">
+                <p data-design-text-token="title-lg" class="font-headline font-bold text-title-lg text-light-on-surface leading-tight">Abrir deslizando arriba</p>
+                <p data-design-text-token="body-md" class="font-body font-semibold text-body-md text-light-on-surface-variant">Arrastra el minireproductor arriba</p>
+              </div>
+            </div>
+            <button type="button" role="switch" aria-checked="true" aria-label="Abrir deslizando arriba" class="zune-switch relative inline-flex items-center w-10 h-6 rounded-full bg-light-primary transition-colors duration-state-change shrink-0 p-0.5">
+              <span class="w-5 h-5 rounded-full bg-light-surface transition-transform duration-state-change translate-x-4"></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      var switches = document.querySelectorAll('.zune-switch');
+      switches.forEach(function (sw) {
+        sw.addEventListener('click', function () {
+          var checked = sw.getAttribute('aria-checked') === 'true';
+          var next = !checked;
+          sw.setAttribute('aria-checked', next ? 'true' : 'false');
+          var thumb = sw.querySelector('span');
+          if (next) {
+            sw.classList.remove('bg-light-surface-container-highest');
+            sw.classList.add('bg-light-primary');
+            if (thumb) {
+              thumb.classList.remove('bg-light-on-surface-variant', 'translate-x-0');
+              thumb.classList.add('bg-light-surface', 'translate-x-4');
+            }
+          } else {
+            sw.classList.remove('bg-light-primary');
+            sw.classList.add('bg-light-surface-container-highest');
+            if (thumb) {
+              thumb.classList.remove('bg-light-surface', 'translate-x-4');
+              thumb.classList.add('bg-light-on-surface-variant', 'translate-x-0');
+            }
+          }
+        });
+      });
+
+      function wirePillGroup(selector, onSelect) {
+        var pills = document.querySelectorAll(selector);
+        pills.forEach(function (pill) {
+          pill.addEventListener('click', function () {
+            pills.forEach(function (p) {
+              p.setAttribute('aria-pressed', 'false');
+              p.classList.remove('bg-light-primary', 'text-light-on-primary');
+              p.classList.add('bg-light-surface-container', 'text-light-on-surface-variant');
+            });
+            pill.setAttribute('aria-pressed', 'true');
+            pill.classList.remove('bg-light-surface-container', 'text-light-on-surface-variant');
+            pill.classList.add('bg-light-primary', 'text-light-on-primary');
+            if (onSelect) onSelect(pill);
+          });
+        });
+      }
+
+      wirePillGroup('.quality-pill');
+      wirePillGroup('.theme-pill');
+      wirePillGroup('.lyrics-anim-pill', function (pill) {
+        var label = document.getElementById('lyrics-anim-label');
+        if (label && pill.dataset.animName) {
+          label.textContent = pill.dataset.animName;
+        }
+      });
+
+      var swatches = document.querySelectorAll('.accent-swatch');
+      swatches.forEach(function (sw) {
+        sw.addEventListener('click', function () {
+          swatches.forEach(function (s) {
+            s.setAttribute('aria-pressed', 'false');
+            s.classList.remove('ring-2', 'ring-light-on-surface', 'ring-offset-2', 'ring-offset-light-surface-container-low');
+          });
+          sw.setAttribute('aria-pressed', 'true');
+          sw.classList.add('ring-2', 'ring-light-on-surface', 'ring-offset-2', 'ring-offset-light-surface-container-low');
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>

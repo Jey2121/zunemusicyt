@@ -1,0 +1,1165 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.compose.runtime.Immutable
+import com.example.data.local.database.DownloadedTrackDao
+import com.example.data.local.database.DownloadedTrackEntity
+import com.example.data.local.database.HistoryDao
+import com.example.data.local.database.PlaylistDao
+import com.example.data.local.database.PlaylistEntity
+import com.example.data.local.database.PlaylistTrackEntity
+import com.example.data.local.database.PlaylistWithTracks
+import com.example.data.local.database.RecentlyPlayedEntity
+import com.example.data.local.mediastore.LocalMediaScanner
+import com.example.data.local.preferences.FavoriteArtistPreference
+import com.example.data.remote.ytmusic.YouTubeMusicClient
+import com.example.domain.model.AudioFormat
+import com.example.domain.model.ResolvedAudioStream
+import com.example.domain.model.Track
+import com.example.domain.model.TrackSource
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Estado de ánimo / momento para la pestaña Momentos (12 tarjetas pastel con 2 carátulas superpuestas).
+ */
+@Immutable
+data class MoodMoment(
+    val id: String,
+    val title: String,
+    val ytMusicQuery: String,
+    val pastelLightHex: Long,
+    val pastelDarkHex: Long,
+    val primaryStyleIndex: Int,
+    val secondaryStyleIndex: Int,
+    val primaryArtworkUri: String? = null,
+    val secondaryArtworkUri: String? = null
+)
+
+/**
+ * Playlist híbrida persistida en Room que combina pistas locales y pistas de YouTube Music.
+ */
+@Immutable
+data class HybridPlaylist(
+    val id: Long,
+    val name: String,
+    val description: String,
+    val accountKey: String,
+    val isSyncedWithAccount: Boolean,
+    val tracks: List<Track>,
+    val updatedAtEpochMs: Long
+) {
+    val trackCount: Int get() = tracks.size
+    val localTrackCount: Int get() = tracks.count { it.isLocal }
+    val remoteTrackCount: Int get() = tracks.count { it.isRemote }
+    val isHybrid: Boolean get() = localTrackCount > 0 && remoteTrackCount > 0
+    val totalDurationMs: Long get() = tracks.sumOf { it.durationMs }
+    val formattedTotalDuration: String get() = Track.formatDurationMs(totalDurationMs)
+    val coverUris: List<String> get() = tracks.mapNotNull { it.artworkUri }.distinct().take(4)
+}
+
+/**
+ * Clasificación de pistas dentro de la pestaña Local (MediaStore vs descargas offline de YouTube Music).
+ */
+enum class OfflineTrackOrigin {
+    MEDIA_STORE,
+    YOUTUBE_DOWNLOAD
+}
+
+/**
+ * Pista disponible sin conexión dentro de la pestaña Local con metadatos de origen y formato.
+ */
+@Immutable
+data class OfflineLibraryEntry(
+    val track: Track,
+    val origin: OfflineTrackOrigin
+)
+
+/**
+ * Artista agrupado directamente desde los metadatos (`artist` / `albumArtist`, género y carátula embebida)
+ * de la música local del dispositivo y las pistas descargadas offline en Room.
+ */
+@Immutable
+data class LocalArtistGroup(
+    val id: String,
+    val name: String,
+    val genre: String,
+    val trackCount: Int,
+    val artworkUri: String?,
+    val tracks: List<Track>
+)
+
+/**
+ * Sugerencia local aleatoria (canción o álbum/playlist local) para los Slides 2..11 del Hero en modo offline.
+ */
+@Immutable
+data class LocalHeroSuggestionSeed(
+    val id: String,
+    val isPlaylist: Boolean,
+    val badgeMeta: String,
+    val title: String,
+    val subtitle: String,
+    val artworkUri: String?,
+    val tracks: List<Track>
+)
+
+/**
+ * Resultado de recomendaciones online obtenidas desde YouTube Music para poblar "Escuchado recientemente"
+ * y el carrusel Hero cuando aún no hay historial suficiente.
+ */
+@Immutable
+data class OnlineRecommendationBundle(
+    val interleavedTracks: List<Track>,
+    val groupedBySeed: List<Pair<String, List<Track>>>
+)
+
+/**
+ * Repositorio central híbrido de Zune Music:
+ * - Unifica MediaStore offline, descargas offline de YouTube Music (Room) y streaming directo YouTube Music.
+ * - Persiste y observa el historial real de reproducción en Room (`historyDao.observeRecentlyPlayed()`).
+ * - Gestiona playlists híbridas en Room sincronizadas con la cuenta activa.
+ * - Busca y reproduce playlists temáticas para la pestaña "Estados de ánimo y momentos".
+ */
+@Singleton
+class HybridMusicRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val localMediaScanner: LocalMediaScanner,
+    private val youTubeMusicClient: YouTubeMusicClient,
+    private val playlistDao: PlaylistDao,
+    private val downloadedTrackDao: DownloadedTrackDao,
+    private val historyDao: HistoryDao
+) {
+    private val downloadClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private data class CachedOfflineTrackMeta(
+        val resolvedArtist: String,
+        val genre: String?,
+        val embeddedArtworkUri: String?
+    )
+
+    private val offlineMetaCache = ConcurrentHashMap<String, CachedOfflineTrackMeta>()
+
+    /**
+     * Observa las playlists híbridas del usuario almacenadas en Room para la cuenta activa.
+     */
+    fun observePlaylists(accountKey: String): Flow<List<HybridPlaylist>> {
+        val normalizedKey = accountKey.trim().ifEmpty { "local" }
+        return playlistDao.observePlaylistsForAccount(normalizedKey).map { rows ->
+            rows.map { it.toDomain() }
+        }
+    }
+
+    /**
+     * Crea una playlist híbrida nueva en Room con pistas locales y/o de YouTube Music.
+     */
+    suspend fun createHybridPlaylist(
+        name: String,
+        description: String,
+        accountKey: String,
+        isSignedInAccount: Boolean,
+        initialTracks: List<Track>
+    ): Long = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val normalizedKey = accountKey.trim().ifEmpty { "local" }
+        val coverUri = initialTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+
+        val playlistId = playlistDao.insertPlaylist(
+            PlaylistEntity(
+                name = name.trim(),
+                description = description.trim(),
+                accountKey = normalizedKey,
+                coverArtworkUri = coverUri,
+                isSyncedWithAccount = isSignedInAccount,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now
+            )
+        )
+
+        if (initialTracks.isNotEmpty()) {
+            val entries = initialTracks.distinctBy { it.id }.mapIndexed { index, track ->
+                track.toPlaylistEntity(playlistId = playlistId, positionIndex = index, addedAt = now)
+            }
+            playlistDao.insertPlaylistTracks(entries)
+        }
+
+        playlistId
+    }
+
+    /**
+     * Añade una pista (local o YouTube Music) a una playlist híbrida existente en Room.
+     */
+    suspend fun addTrackToPlaylist(playlistId: Long, track: Track) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val nextPos = playlistDao.getNextPositionIndex(playlistId)
+        playlistDao.insertPlaylistTrack(
+            track.toPlaylistEntity(playlistId = playlistId, positionIndex = nextPos, addedAt = now)
+        )
+        playlistDao.updatePlaylistMeta(
+            playlistId = playlistId,
+            coverUri = track.artworkUri,
+            updatedAt = now
+        )
+    }
+
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: String) = withContext(Dispatchers.IO) {
+        playlistDao.removeTrackFromPlaylist(playlistId, trackId)
+    }
+
+    suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
+        playlistDao.deletePlaylistById(playlistId)
+    }
+
+    /**
+     * Escanea las pistas del almacenamiento local (MediaStore: MP3, FLAC, WAV, M4A, OGG, Opus).
+     */
+    suspend fun scanDeviceTracks(): List<Track> = withContext(Dispatchers.IO) {
+        runCatching { localMediaScanner.scanTracks() }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Observa en tiempo real los cambios del MediaStore para actualizar canciones y artistas
+     * locales automáticamente en cuanto se detecten archivos de audio en el dispositivo.
+     */
+    fun observeDeviceTracks(): Flow<List<Track>> {
+        return localMediaScanner.observeLocalTracks()
+    }
+
+    /**
+     * Devuelve el catálogo completo disponible sin conexión combinando MediaStore (si hay permiso)
+     * y las pistas descargadas offline registradas en Room, sin realizar ninguna petición a red.
+     */
+    suspend fun getOfflineLibraryTracks(includeMediaStore: Boolean): List<Track> = withContext(Dispatchers.IO) {
+        val deviceTracks = if (includeMediaStore) {
+            runCatching { localMediaScanner.scanTracks() }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val downloadedTracks = runCatching {
+            observeDownloadedYouTubeTracks().first().map { it.track }
+        }.getOrDefault(emptyList())
+
+        (deviceTracks + downloadedTracks).distinctBy { it.id }
+    }
+
+    /**
+     * Prioridad 1 — Observa en tiempo real el historial real del usuario en Room
+     * (`historyDao.observeRecentlyPlayed()`), ordenado desde la pista reproducida más recientemente.
+     */
+    fun observeRecentlyPlayed(limit: Int = 24): Flow<List<Track>> {
+        return historyDao.observeRecentlyPlayed(limit).map { entities ->
+            entities.map { it.toDomain() }
+        }
+    }
+
+    /**
+     * Registra en Room una pista reproducida para que pase inmediatamente al primer lugar
+     * de "Escuchado recientemente" y persista entre reinicios de la app.
+     */
+    suspend fun recordRecentlyPlayed(track: Track) = withContext(Dispatchers.IO) {
+        if (track.id.isBlank()) return@withContext
+        historyDao.upsertRecentlyPlayed(
+            track.toRecentlyPlayedEntity(playedAtEpochMs = System.currentTimeMillis())
+        )
+        historyDao.trimHistory(keepCount = 60)
+    }
+
+    /**
+     * Sincroniza el estado de favorito de una pista dentro del historial almacenado en Room.
+     */
+    suspend fun updateHistoryFavorite(trackId: String, isFavorite: Boolean) = withContext(Dispatchers.IO) {
+        historyDao.updateFavorite(trackId, isFavorite)
+    }
+
+    /**
+     * Prioridad 2 (Online) — Obtiene canciones recomendadas desde [YouTubeMusicClient] usando:
+     * 1. Los artistas y géneros favoritos elegidos en el onboarding (`favoriteArtists` y `favoriteGenres`).
+     * 2. Si no hay artistas/géneros seleccionados (o si faltan pistas para completar las columnas),
+     *    carga automáticamente sugerencias musicales populares desde YouTube Music.
+     */
+    suspend fun fetchOnlineRecentRecommendations(
+        favoriteArtists: List<FavoriteArtistPreference>,
+        favoriteGenres: Set<String>,
+        targetSize: Int = 15
+    ): OnlineRecommendationBundle = withContext(Dispatchers.IO) {
+        val seedPairs = buildList {
+            favoriteArtists
+                .map { it.name.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .take(4)
+                .forEach { artistName -> add(artistName to artistName) }
+
+            favoriteGenres
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .take(2)
+                .forEach { genre -> add(genre to "$genre popular music hits") }
+
+            if (isEmpty()) {
+                POPULAR_ONLINE_SEEDS.forEach { (label, query) -> add(label to query) }
+            }
+        }
+
+        val initialGroups: List<Pair<String, List<Track>>> = coroutineScope {
+            seedPairs.map { (label, query) ->
+                async {
+                    val tracks = youTubeMusicClient.searchTracks(query = query, limit = 10)
+                        .getOrDefault(emptyList())
+                    label to tracks
+                }
+            }.awaitAll()
+        }
+
+        var interleaved = interleaveTrackGroups(initialGroups)
+        val combinedGroups = initialGroups.toMutableList()
+
+        // Si las búsquedas iniciales arrojaron pocas pistas, completar con éxitos populares de YouTube Music
+        if (interleaved.size < targetSize) {
+            val existingLabels = combinedGroups.map { it.first.lowercase() }.toSet()
+            val fallbackQueries = POPULAR_FALLBACK_QUERIES.filterNot { it.first.lowercase() in existingLabels }
+            val fallbackGroups = coroutineScope {
+                fallbackQueries.map { (label, query) ->
+                    async {
+                        val tracks = youTubeMusicClient.searchTracks(query = query, limit = 12)
+                            .getOrDefault(emptyList())
+                        label to tracks
+                    }
+                }.awaitAll()
+            }
+            combinedGroups.addAll(fallbackGroups)
+            interleaved = interleaveTrackGroups(combinedGroups)
+        }
+
+        OnlineRecommendationBundle(
+            interleavedTracks = interleaved,
+            groupedBySeed = combinedGroups.filter { it.second.isNotEmpty() }
+        )
+    }
+
+    /**
+     * Combina Prioridad 1 (historial real de Room) + Prioridad 2 (respaldo online o local)
+     * para garantizar que el carrusel horizontal de 3 filas en "Escuchado recientemente"
+     * nunca quede vacío y mantenga intacto el relleno al reproducir nuevas pistas.
+     */
+    fun mergeRecentlyPlayedWithFallback(
+        realHistory: List<Track>,
+        fallbackPool: List<Track>,
+        isOfflineMode: Boolean,
+        targetSize: Int = 15
+    ): List<Track> {
+        val eligibleHistory = if (isOfflineMode) {
+            realHistory.filter { it.isLocal }
+        } else {
+            realHistory
+        }.distinctBy { it.id }
+
+        val historyIds = eligibleHistory.map { it.id }.toSet()
+        val eligibleFallback = fallbackPool
+            .asSequence()
+            .filter { !isOfflineMode || it.isLocal }
+            .filterNot { it.id in historyIds }
+            .distinctBy { it.id }
+            .toList()
+
+        val desiredCount = maxOf(targetSize, eligibleHistory.size.coerceAtMost(24))
+        return (eligibleHistory + eligibleFallback).take(desiredCount)
+    }
+
+    /**
+     * Construye el listado "Escuchado recientemente" en modo sin conexión / local:
+     * conserva primero las pistas escuchadas recientemente en local y rellena el resto de columnas
+     * de forma aleatoria (`shuffled()`) con las canciones disponibles en la biblioteca local.
+     */
+    fun buildShuffledLocalRecentlyPlayed(
+        recentLocal: List<Track>,
+        allLocalTracks: List<Track>,
+        targetSize: Int = 15
+    ): List<Track> {
+        val cleanPool = allLocalTracks.distinctBy { it.id }
+        val cleanRecent = recentLocal
+            .filter { recent -> recent.isLocal && (cleanPool.isEmpty() || cleanPool.any { it.id == recent.id }) }
+            .distinctBy { it.id }
+        val recentIds = cleanRecent.map { it.id }.toSet()
+        val randomFill = cleanPool
+            .filterNot { it.id in recentIds }
+            .shuffled()
+
+        return (cleanRecent + randomFill).take(targetSize)
+    }
+
+    private fun interleaveTrackGroups(groups: List<Pair<String, List<Track>>>): List<Track> {
+        val result = mutableListOf<Track>()
+        val maxLen = groups.maxOfOrNull { it.second.size } ?: 0
+        for (i in 0 until maxLen) {
+            groups.forEach { (_, tracks) ->
+                tracks.getOrNull(i)?.let { result += it }
+            }
+        }
+        return result.distinctBy { it.id }
+    }
+
+    /**
+     * Genera hasta 10 sugerencias locales aleatorias (`shuffled().take(10)`) mezclando canciones y
+     * álbumes/playlists locales extraídos de las pistas recientes locales y la biblioteca del dispositivo.
+     */
+    fun buildRandomLocalHeroSuggestions(
+        recentLocal: List<Track>,
+        allLocalTracks: List<Track>,
+        maxCount: Int = 10
+    ): List<LocalHeroSuggestionSeed> {
+        val combinedPool = (recentLocal + allLocalTracks).distinctBy { it.id }
+        if (combinedPool.isEmpty()) return emptyList()
+
+        val candidates = mutableListOf<LocalHeroSuggestionSeed>()
+
+        // 1. Álbumes locales (con 2 o más pistas) como playlists reproducibles
+        val localAlbums = combinedPool
+            .groupBy { it.album.trim() }
+            .filter { (albumName, tracks) ->
+                albumName.isNotBlank() &&
+                    !albumName.equals("Unknown", ignoreCase = true) &&
+                    !albumName.equals("Desconocido", ignoreCase = true) &&
+                    tracks.size >= 2
+            }
+
+        localAlbums.forEach { (albumName, albumTracks) ->
+            val cover = albumTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+            val leadArtist = albumTracks.first().artist.ifBlank { "Biblioteca local" }
+            candidates += LocalHeroSuggestionSeed(
+                id = "local_album_${albumName.lowercase().hashCode()}",
+                isPlaylist = true,
+                badgeMeta = "${albumTracks.size} pistas",
+                title = albumName,
+                subtitle = "$leadArtist · ${albumTracks.size} pistas locales",
+                artworkUri = cover,
+                tracks = albumTracks
+            )
+        }
+
+        // 2. Mix aleatorio local de la biblioteca completa si hay al menos 3 canciones
+        if (combinedPool.size >= 3) {
+            val shuffledMix = combinedPool.shuffled().take(18)
+            val cover = shuffledMix.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+            candidates += LocalHeroSuggestionSeed(
+                id = "local_mix_random",
+                isPlaylist = true,
+                badgeMeta = "${shuffledMix.size} pistas",
+                title = "Mix Local Aleatorio",
+                subtitle = "Playlist · ${shuffledMix.size} pistas en tu teléfono",
+                artworkUri = cover,
+                tracks = shuffledMix
+            )
+        }
+
+        // 3. Canciones individuales de las escuchadas recientemente y biblioteca local
+        combinedPool.shuffled().forEach { track ->
+            val restQueue = combinedPool.filterNot { it.id == track.id }.shuffled().take(14)
+            candidates += LocalHeroSuggestionSeed(
+                id = "local_song_${track.id}",
+                isPlaylist = false,
+                badgeMeta = track.formattedDuration,
+                title = track.title,
+                subtitle = "${track.artist.ifBlank { "Artista local" }} · En tu dispositivo",
+                artworkUri = track.artworkUri,
+                tracks = listOf(track) + restQueue
+            )
+        }
+
+        return candidates.shuffled().take(maxCount)
+    }
+
+    /**
+     * Extrae y agrupa automáticamente los artistas únicos leyendo metadatos reales
+     * (`artist` / `albumArtist`, género y carátula embebida) de todas las canciones locales
+     * (`MediaStore`) y pistas descargadas offline en Room, ordenados por cantidad de pistas
+     * y reproducción reciente.
+     */
+    suspend fun extractOfflineArtists(
+        allOfflineTracks: List<Track>,
+        recentHistory: List<Track> = emptyList()
+    ): List<LocalArtistGroup> = withContext(Dispatchers.IO) {
+        if (allOfflineTracks.isEmpty()) return@withContext emptyList()
+
+        // Índice de recencia por pista y por nombre de artista (menor índice = escuchado más recientemente)
+        val recentRankByTrackId = mutableMapOf<String, Int>()
+        val recentRankByArtistKey = mutableMapOf<String, Int>()
+        recentHistory.forEachIndexed { index, track ->
+            recentRankByTrackId.putIfAbsent(track.id, index)
+            val normalized = normalizeOfflineArtistName(track.artist)
+            if (normalized != null) {
+                recentRankByArtistKey.putIfAbsent(normalized.lowercase(Locale.ROOT), index)
+            }
+        }
+
+        // Inspeccionamos metadatos embebidos (albumArtist, genre, embeddedPicture) una sola vez por grupo de álbum/pista
+        val representativeCache = HashMap<String, CachedOfflineTrackMeta>()
+        var inspectedFilesCount = 0
+
+        data class EnrichedOfflineEntry(
+            val track: Track,
+            val artistDisplayName: String,
+            val genre: String?,
+            val artworkUri: String?
+        )
+
+        val enriched = allOfflineTracks.map { track ->
+            val groupCacheKey = track.albumId?.let { "album:$it" } ?: "track:${track.id}"
+            val meta = offlineMetaCache[track.id]
+                ?: representativeCache[groupCacheKey]
+                ?: if (inspectedFilesCount < MAX_METADATA_PROBE_PER_PASS) {
+                    inspectedFilesCount++
+                    probeOfflineTrackMetadata(track).also { probed ->
+                        offlineMetaCache[track.id] = probed
+                        representativeCache[groupCacheKey] = probed
+                    }
+                } else {
+                    CachedOfflineTrackMeta(
+                        resolvedArtist = normalizeOfflineArtistName(track.artist) ?: DEFAULT_UNKNOWN_ARTIST,
+                        genre = null,
+                        embeddedArtworkUri = null
+                    )
+                }
+
+            val finalArtist = normalizeOfflineArtistName(meta.resolvedArtist)
+                ?: normalizeOfflineArtistName(track.artist)
+                ?: DEFAULT_UNKNOWN_ARTIST
+            val finalArtwork = track.artworkUri?.takeIf { it.isNotBlank() } ?: meta.embeddedArtworkUri
+
+            EnrichedOfflineEntry(
+                track = track,
+                artistDisplayName = finalArtist,
+                genre = meta.genre,
+                artworkUri = finalArtwork
+            )
+        }
+
+        val grouped = enriched.groupBy { it.artistDisplayName.lowercase(Locale.ROOT) }
+
+        grouped.entries
+            .map { (artistKey, items) ->
+                val displayName = items
+                    .groupingBy { it.artistDisplayName }
+                    .eachCount()
+                    .maxByOrNull { it.value }
+                    ?.key
+                    ?: items.first().artistDisplayName
+
+                val tracks = items.map { it.track }.distinctBy { it.id }
+                val bestGenre = items
+                    .mapNotNull { it.genre?.takeIf { g -> g.isNotBlank() } }
+                    .groupingBy { it }
+                    .eachCount()
+                    .maxByOrNull { it.value }
+                    ?.key
+                    ?: if (tracks.size == 1) "1 pista · Local" else "${tracks.size} pistas · Local"
+
+                val bestArtwork = items.firstNotNullOfOrNull { it.artworkUri?.takeIf { uri -> uri.isNotBlank() } }
+
+                val minTrackRecentRank = tracks.minOfOrNull { recentRankByTrackId[it.id] ?: Int.MAX_VALUE }
+                    ?: Int.MAX_VALUE
+                val artistRecentRank = recentRankByArtistKey[artistKey] ?: Int.MAX_VALUE
+                val bestRecentRank = minOf(minTrackRecentRank, artistRecentRank)
+
+                Triple(
+                    LocalArtistGroup(
+                        id = "local_artist_${artistKey.hashCode()}",
+                        name = displayName,
+                        genre = bestGenre,
+                        trackCount = tracks.size,
+                        artworkUri = bestArtwork,
+                        tracks = tracks
+                    ),
+                    bestRecentRank,
+                    artistKey
+                )
+            }
+            .sortedWith(
+                compareByDescending<Triple<LocalArtistGroup, Int, String>> { it.first.trackCount }
+                    .thenBy { it.second }
+                    .thenBy { it.third }
+            )
+            .map { it.first }
+    }
+
+    /**
+     * Agrupa los artistas de forma síncrona directamente desde la lista de pistas locales/offline.
+     */
+    fun groupLocalArtists(
+        allLocalTracks: List<Track>,
+        recentHistory: List<Track> = emptyList()
+    ): List<LocalArtistGroup> {
+        if (allLocalTracks.isEmpty()) return emptyList()
+        val recentRankByArtistKey = mutableMapOf<String, Int>()
+        recentHistory.forEachIndexed { index, track ->
+            normalizeOfflineArtistName(track.artist)?.let { name ->
+                recentRankByArtistKey.putIfAbsent(name.lowercase(Locale.ROOT), index)
+            }
+        }
+
+        return allLocalTracks
+            .groupBy { track ->
+                (normalizeOfflineArtistName(track.artist) ?: DEFAULT_UNKNOWN_ARTIST).lowercase(Locale.ROOT)
+            }
+            .entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, List<Track>>> { it.value.size }
+                    .thenBy { recentRankByArtistKey[it.key] ?: Int.MAX_VALUE }
+                    .thenBy { it.key }
+            )
+            .map { (artistKey, artistTracks) ->
+                val displayName = normalizeOfflineArtistName(artistTracks.first().artist) ?: DEFAULT_UNKNOWN_ARTIST
+                val artwork = artistTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                val trackLabel = if (artistTracks.size == 1) {
+                    "1 pista · Local"
+                } else {
+                    "${artistTracks.size} pistas · Local"
+                }
+                LocalArtistGroup(
+                    id = "local_artist_${artistKey.hashCode()}",
+                    name = displayName,
+                    genre = trackLabel,
+                    trackCount = artistTracks.size,
+                    artworkUri = artwork,
+                    tracks = artistTracks
+                )
+            }
+    }
+
+    private fun probeOfflineTrackMetadata(track: Track): CachedOfflineTrackMeta {
+        val fallbackArtist = normalizeOfflineArtistName(track.artist) ?: DEFAULT_UNKNOWN_ARTIST
+        if (track.mediaUri.isBlank()) {
+            return CachedOfflineTrackMeta(fallbackArtist, null, null)
+        }
+
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val parsedUri = Uri.parse(track.mediaUri)
+            when (parsedUri.scheme) {
+                "content" -> retriever.setDataSource(context, parsedUri)
+                "file" -> {
+                    val path = parsedUri.path
+                    if (!path.isNullOrBlank() && File(path).exists()) {
+                        retriever.setDataSource(path)
+                    } else {
+                        return CachedOfflineTrackMeta(fallbackArtist, null, null)
+                    }
+                }
+                else -> return CachedOfflineTrackMeta(fallbackArtist, null, null)
+            }
+
+            val rawAlbumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+            val rawArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            val rawGenre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
+
+            val cleanedAlbumArtist = normalizeOfflineArtistName(rawAlbumArtist)
+                ?.takeUnless { isCompilationArtistPlaceholder(it) }
+            val cleanedArtist = normalizeOfflineArtistName(rawArtist)
+            val resolvedArtist = cleanedAlbumArtist ?: cleanedArtist ?: fallbackArtist
+            val resolvedGenre = normalizeGenreMetadata(rawGenre)
+
+            val embeddedArtUri = if (track.artworkUri.isNullOrBlank()) {
+                extractAndCacheEmbeddedArtwork(track.id, retriever)
+            } else {
+                null
+            }
+
+            CachedOfflineTrackMeta(
+                resolvedArtist = resolvedArtist,
+                genre = resolvedGenre,
+                embeddedArtworkUri = embeddedArtUri
+            )
+        } catch (_: Throwable) {
+            CachedOfflineTrackMeta(fallbackArtist, null, null)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun extractAndCacheEmbeddedArtwork(
+        trackId: String,
+        retriever: MediaMetadataRetriever
+    ): String? {
+        val bytes = runCatching { retriever.embeddedPicture }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        return runCatching {
+            val artDir = File(context.cacheDir, EMBEDDED_ART_CACHE_DIR).apply {
+                if (!exists()) mkdirs()
+            }
+            val safeKey = trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val outFile = File(artDir, "art_${safeKey}.jpg")
+            if (!outFile.exists() || outFile.length() <= 0L) {
+                FileOutputStream(outFile).use { it.write(bytes) }
+            }
+            Uri.fromFile(outFile).toString()
+        }.getOrNull()
+    }
+
+    private fun normalizeOfflineArtistName(raw: String?): String? {
+        val cleaned = raw?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        val lower = cleaned.lowercase(Locale.ROOT)
+        if (lower in UNKNOWN_ARTIST_TOKENS) return null
+        return cleaned
+    }
+
+    private fun isCompilationArtistPlaceholder(artistName: String): Boolean {
+        val lower = artistName.lowercase(Locale.ROOT)
+        return lower == "various artists" ||
+            lower == "varios artistas" ||
+            lower == "various" ||
+            lower == "compilation"
+    }
+
+    private fun normalizeGenreMetadata(rawGenre: String?): String? {
+        val trimmed = rawGenre?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val numericOnly = Regex("^\\(?(\\d{1,3})\\)?$").matchEntire(trimmed)
+        if (numericOnly != null) {
+            val code = numericOnly.groupValues[1].toIntOrNull()
+            return code?.let { ID3V1_GENRE_MAP[it] }
+        }
+        val stripped = trimmed.replace(Regex("^\\(\\d{1,3}\\)\\s*"), "").trim()
+        return stripped.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+    }
+
+    /**
+     * Observa las pistas descargadas offline desde YouTube Music y registradas en Room.
+     */
+    fun observeDownloadedYouTubeTracks(): Flow<List<OfflineLibraryEntry>> {
+        return downloadedTrackDao.observeDownloadedTracks().map { entities ->
+            entities.mapNotNull { entity ->
+                val audioFile = File(entity.localFilePath)
+                if (!audioFile.exists() || audioFile.length() <= 0L) {
+                    null
+                } else {
+                    OfflineLibraryEntry(
+                        track = entity.toLocalPlayableTrack(audioFile),
+                        origin = OfflineTrackOrigin.YOUTUBE_DOWNLOAD
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Descarga el stream directo sin anuncios de una pista de YouTube Music al almacenamiento privado
+     * de la app y la registra en Room para que aparezca de inmediato en la pestaña Local.
+     */
+    suspend fun downloadYouTubeTrackOffline(
+        track: Track,
+        preferOpus: Boolean = true
+    ): Result<Track> = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolved = youTubeMusicClient.resolveTrackForPlayback(track, preferOpus).getOrThrow()
+            val (enrichedTrack, stream) = resolved
+
+            val offlineDir = File(context.filesDir, OFFLINE_AUDIO_DIR).apply {
+                if (!exists()) mkdirs()
+            }
+            val safeVideoId = stream.videoId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+            require(safeVideoId.isNotEmpty()) { "ID de pista inválido" }
+
+            val extension = when (stream.audioFormat) {
+                AudioFormat.OPUS -> "opus"
+                AudioFormat.M4A, AudioFormat.AAC -> "m4a"
+                AudioFormat.MP3 -> "mp3"
+                AudioFormat.OGG -> "ogg"
+                else -> "m4a"
+            }
+
+            val targetFile = File(offlineDir, "ytm_${safeVideoId}.$extension")
+            val canonicalBase = offlineDir.canonicalPath + File.separator
+            check(targetFile.canonicalPath.startsWith(canonicalBase)) {
+                "Ruta de descarga fuera del directorio offline"
+            }
+
+            val requestBuilder = Request.Builder().url(stream.streamUrl)
+            youTubeMusicClient.buildPlaybackHeadersForUrl(stream.streamUrl).forEach { (key, value) ->
+                requestBuilder.header(key, value)
+            }
+            val request = requestBuilder.build()
+
+            downloadClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Error HTTP ${response.code} al descargar audio offline")
+                }
+                val bodyStream = response.body.byteStream()
+                FileOutputStream(targetFile).use { output ->
+                    bodyStream.copyTo(output, bufferSize = 16 * 1024)
+                }
+            }
+
+            val fileSize = targetFile.length()
+            val entity = DownloadedTrackEntity(
+                trackId = enrichedTrack.id,
+                videoId = stream.videoId,
+                title = enrichedTrack.title,
+                artist = enrichedTrack.artist,
+                album = enrichedTrack.album.ifBlank { "YouTube Music Offline" },
+                durationMs = enrichedTrack.durationMs,
+                localFilePath = targetFile.absolutePath,
+                artworkUri = enrichedTrack.artworkUri,
+                mimeType = stream.mimeType,
+                audioFormat = stream.audioFormat.name,
+                bitrateKbps = stream.bitrateKbps,
+                sizeBytes = fileSize
+            )
+            downloadedTrackDao.upsertDownloadedTrack(entity)
+            entity.toLocalPlayableTrack(targetFile)
+        }
+    }
+
+    suspend fun deleteDownloadedTrack(trackId: String) = withContext(Dispatchers.IO) {
+        val existing = downloadedTrackDao.getById(trackId)
+        if (existing != null) {
+            runCatching { File(existing.localFilePath).delete() }
+            downloadedTrackDao.deleteById(trackId)
+        }
+    }
+
+    /**
+     * Busca en YouTube Music canciones y mezclas para el estado de ánimo/momento seleccionado.
+     */
+    suspend fun searchMoodTracks(mood: MoodMoment, limit: Int = 18): Result<List<Track>> {
+        return youTubeMusicClient.searchTracks(query = mood.ytMusicQuery, limit = limit)
+    }
+
+    /**
+     * Búsqueda directa en YouTube Music delegada al cliente extractor.
+     */
+    suspend fun searchYouTubeTracks(query: String, limit: Int = 15): Result<List<Track>> {
+        return youTubeMusicClient.searchTracks(query = query, limit = limit)
+    }
+
+    /**
+     * Resuelve el stream directo sin anuncios ni segmentos publicitarios para Media3.
+     */
+    suspend fun resolveStreamForPlayback(
+        track: Track,
+        preferOpus: Boolean = true
+    ): Result<Pair<Track, ResolvedAudioStream>> {
+        // Si ya existe descarga local offline para esta pista, usar directamente el archivo local
+        val downloaded = withContext(Dispatchers.IO) { downloadedTrackDao.getById(track.id) }
+        if (downloaded != null) {
+            val file = File(downloaded.localFilePath)
+            if (file.exists() && file.length() > 0L) {
+                val localTrack = downloaded.toLocalPlayableTrack(file)
+                val localStream = ResolvedAudioStream(
+                    videoId = downloaded.videoId,
+                    streamUrl = localTrack.mediaUri,
+                    mimeType = downloaded.mimeType ?: "audio/mp4",
+                    audioFormat = runCatching { AudioFormat.valueOf(downloaded.audioFormat) }
+                        .getOrDefault(AudioFormat.OPUS),
+                    bitrateKbps = downloaded.bitrateKbps ?: 160,
+                    durationMs = downloaded.durationMs
+                )
+                return Result.success(localTrack to localStream)
+            }
+        }
+        return youTubeMusicClient.resolveTrackForPlayback(track, preferOpus)
+    }
+
+    private fun PlaylistWithTracks.toDomain(): HybridPlaylist {
+        val sortedTracks = tracks.sortedBy { it.positionIndex }.map { entity ->
+            Track(
+                id = entity.trackId,
+                title = entity.title,
+                artist = entity.artist,
+                album = entity.album,
+                durationMs = entity.durationMs,
+                source = runCatching { TrackSource.valueOf(entity.source) }
+                    .getOrDefault(TrackSource.YOUTUBE_MUSIC),
+                mediaUri = entity.mediaUri,
+                artworkUri = entity.artworkUri,
+                videoId = entity.videoId,
+                mimeType = entity.mimeType,
+                audioFormat = runCatching { AudioFormat.valueOf(entity.audioFormat) }
+                    .getOrDefault(AudioFormat.UNKNOWN),
+                bitrateKbps = entity.bitrateKbps
+            )
+        }
+        return HybridPlaylist(
+            id = playlist.id,
+            name = playlist.name,
+            description = playlist.description,
+            accountKey = playlist.accountKey,
+            isSyncedWithAccount = playlist.isSyncedWithAccount,
+            tracks = sortedTracks,
+            updatedAtEpochMs = playlist.updatedAtEpochMs
+        )
+    }
+
+    private fun Track.toPlaylistEntity(
+        playlistId: Long,
+        positionIndex: Int,
+        addedAt: Long
+    ): PlaylistTrackEntity = PlaylistTrackEntity(
+        playlistId = playlistId,
+        trackId = id,
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+        source = source.name,
+        mediaUri = mediaUri,
+        artworkUri = artworkUri,
+        videoId = videoId,
+        mimeType = mimeType,
+        audioFormat = audioFormat.name,
+        bitrateKbps = bitrateKbps,
+        positionIndex = positionIndex,
+        addedAtEpochMs = addedAt
+    )
+
+    private fun DownloadedTrackEntity.toLocalPlayableTrack(file: File): Track = Track(
+        id = trackId,
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+        source = TrackSource.LOCAL,
+        mediaUri = Uri.fromFile(file).toString(),
+        artworkUri = artworkUri,
+        videoId = videoId,
+        mimeType = mimeType,
+        audioFormat = runCatching { AudioFormat.valueOf(audioFormat) }
+            .getOrDefault(AudioFormat.OPUS),
+        bitrateKbps = bitrateKbps,
+        sizeBytes = sizeBytes ?: file.length(),
+        dateAddedSeconds = downloadedAtEpochMs / 1000L
+    )
+
+    private fun RecentlyPlayedEntity.toDomain(): Track = Track(
+        id = trackId,
+        title = title,
+        artist = artist,
+        album = album,
+        durationMs = durationMs,
+        source = runCatching { TrackSource.valueOf(source) }.getOrDefault(TrackSource.YOUTUBE_MUSIC),
+        mediaUri = mediaUri,
+        artworkUri = artworkUri,
+        videoId = videoId,
+        mimeType = mimeType,
+        audioFormat = runCatching { AudioFormat.valueOf(audioFormat) }.getOrDefault(AudioFormat.UNKNOWN),
+        bitrateKbps = bitrateKbps,
+        sizeBytes = sizeBytes,
+        isFavorite = isFavorite
+    )
+
+    private fun Track.toRecentlyPlayedEntity(playedAtEpochMs: Long): RecentlyPlayedEntity =
+        RecentlyPlayedEntity(
+            trackId = id,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            source = source.name,
+            mediaUri = mediaUri,
+            artworkUri = artworkUri,
+            videoId = videoId,
+            mimeType = mimeType,
+            audioFormat = audioFormat.name,
+            bitrateKbps = bitrateKbps,
+            sizeBytes = sizeBytes,
+            isFavorite = isFavorite,
+            playedAtEpochMs = playedAtEpochMs
+        )
+
+    companion object {
+        private const val OFFLINE_AUDIO_DIR = "zune_offline_audio"
+        private const val EMBEDDED_ART_CACHE_DIR = "zune_embedded_art"
+        private const val DEFAULT_UNKNOWN_ARTIST = "Artista desconocido"
+        private const val MAX_METADATA_PROBE_PER_PASS = 80
+        private const val DOWNLOAD_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+
+        private val UNKNOWN_ARTIST_TOKENS = setOf(
+            "<unknown>",
+            "unknown",
+            "unknown artist",
+            "artista desconocido",
+            "desconocido",
+            "none"
+        )
+
+        private val ID3V1_GENRE_MAP: Map<Int, String> = mapOf(
+            0 to "Blues",
+            1 to "Classic Rock",
+            2 to "Country",
+            3 to "Dance",
+            4 to "Disco",
+            5 to "Funk",
+            6 to "Grunge",
+            7 to "Hip-Hop",
+            8 to "Jazz",
+            9 to "Metal",
+            13 to "Pop",
+            14 to "R&B",
+            15 to "Rap",
+            16 to "Reggae",
+            17 to "Rock",
+            18 to "Techno",
+            20 to "Alternativo",
+            24 to "Soundtrack",
+            26 to "Ambient",
+            32 to "Clásica",
+            40 to "Alt-Rock",
+            42 to "Soul",
+            52 to "Electrónica",
+            86 to "Latino",
+            131 to "Indie"
+        )
+
+        private val POPULAR_ONLINE_SEEDS: List<Pair<String, String>> = listOf(
+            "Éxitos Globales" to "Top Hits 2025 popular songs",
+            "Tame Impala" to "Tame Impala",
+            "Daft Punk" to "Daft Punk",
+            "Frank Ocean" to "Frank Ocean",
+            "Radiohead" to "Radiohead"
+        )
+
+        private val POPULAR_FALLBACK_QUERIES: List<Pair<String, String>> = listOf(
+            "Tendencias YouTube Music" to "popular music hits playlist",
+            "Esenciales Indie & Pop" to "indie pop electronic essentials"
+        )
+
+        /**
+         * Catálogo oficial de los 12 estados de ánimo y momentos con su paleta pastel exacta.
+         */
+        val DEFAULT_MOOD_MOMENTS: List<MoodMoment> = listOf(
+            MoodMoment(
+                id = "mood_calma",
+                title = "Calma",
+                ytMusicQuery = "calm chill ambient acoustic relax playlist",
+                pastelLightHex = 0xFFEFF1F8,
+                pastelDarkHex = 0xFF202432,
+                primaryStyleIndex = 3,
+                secondaryStyleIndex = 2
+            ),
+            MoodMoment(
+                id = "mood_concentracion",
+                title = "Concentración",
+                ytMusicQuery = "deep focus instrumental study lo-fi music",
+                pastelLightHex = 0xFFEEF0F6,
+                pastelDarkHex = 0xFF212430,
+                primaryStyleIndex = 1,
+                secondaryStyleIndex = 5
+            ),
+            MoodMoment(
+                id = "mood_dormir",
+                title = "Dormir",
+                ytMusicQuery = "sleep ambient piano peaceful night music",
+                pastelLightHex = 0xFFF3EEF8,
+                pastelDarkHex = 0xFF272133,
+                primaryStyleIndex = 5,
+                secondaryStyleIndex = 3
+            ),
+            MoodMoment(
+                id = "mood_ejercicio",
+                title = "Ejercicio",
+                ytMusicQuery = "workout gym motivation high energy electronic hits",
+                pastelLightHex = 0xFFF8F0EB,
+                pastelDarkHex = 0xFF31241E,
+                primaryStyleIndex = 0,
+                secondaryStyleIndex = 1
+            ),
+            MoodMoment(
+                id = "mood_energia",
+                title = "Energía",
+                ytMusicQuery = "upbeat energetic pop electronic boost playlist",
+                pastelLightHex = 0xFFF6F3E4,
+                pastelDarkHex = 0xFF2F2B1D,
+                primaryStyleIndex = 4,
+                secondaryStyleIndex = 0
+            ),
+            MoodMoment(
+                id = "mood_fiesta",
+                title = "Fiesta",
+                ytMusicQuery = "party dance club hits electronic pop mix",
+                pastelLightHex = 0xFFF8EEF4,
+                pastelDarkHex = 0xFF32202C,
+                primaryStyleIndex = 5,
+                secondaryStyleIndex = 1
+            ),
+            MoodMoment(
+                id = "mood_gaming",
+                title = "Gaming",
+                ytMusicQuery = "gaming synthwave cyberpunk electronic soundtrack",
+                pastelLightHex = 0xFFEDF0F7,
+                pastelDarkHex = 0xFF1F2433,
+                primaryStyleIndex = 1,
+                secondaryStyleIndex = 0
+            ),
+            MoodMoment(
+                id = "mood_hanukkah",
+                title = "Hanukkah",
+                ytMusicQuery = "hanukkah traditional festive instrumental songs",
+                pastelLightHex = 0xFFEDF3FA,
+                pastelDarkHex = 0xFF1D2835,
+                primaryStyleIndex = 5,
+                secondaryStyleIndex = 4
+            ),
+            MoodMoment(
+                id = "mood_navidad",
+                title = "Navidad",
+                ytMusicQuery = "christmas holiday acoustic jazz classics",
+                pastelLightHex = 0xFFEDF5EE,
+                pastelDarkHex = 0xFF1E2D22,
+                primaryStyleIndex = 2,
+                secondaryStyleIndex = 4
+            ),
+            MoodMoment(
+                id = "mood_romance",
+                title = "Romance",
+                ytMusicQuery = "romantic soul r&b indie love ballads",
+                pastelLightHex = 0xFFF8ECEE,
+                pastelDarkHex = 0xFF332024,
+                primaryStyleIndex = 5,
+                secondaryStyleIndex = 1
+            ),
+            MoodMoment(
+                id = "mood_sentirse_bien",
+                title = "Sentirse bien",
+                ytMusicQuery = "feel good indie pop happy sunshine music",
+                pastelLightHex = 0xFFEDF6F0,
+                pastelDarkHex = 0xFF1D2E25,
+                primaryStyleIndex = 1,
+                secondaryStyleIndex = 3
+            ),
+            MoodMoment(
+                id = "mood_transporte",
+                title = "Transporte",
+                ytMusicQuery = "road trip commute driving synthpop indie playlist",
+                pastelLightHex = 0xFFF7F2E8,
+                pastelDarkHex = 0xFF302A1F,
+                primaryStyleIndex = 1,
+                secondaryStyleIndex = 2
+            )
+        )
+    }
+}

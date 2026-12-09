@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Trazo continuo 1 del emblema oficial Zune centrado en la zona segura de 66dp -->
+    <path
+        android:pathData="M34.2,41.1 L54.0,29.1 L73.8,41.1 L54.0,78.9 L73.8,66.9 L34.2,41.1"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="33.6"
+                android:startY="76.8"
+                android:endX="74.4"
+                android:endY="31.2">
+                <item
+                    android:color="#FFFF8A00"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFF4436C"
+                    android:offset="0.5" />
+                <item
+                    android:color="#FFEC008C"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Trazo continuo 2 del emblema oficial Zune -->
+    <path
+        android:pathData="M73.8,41.1 L34.2,66.9 L54.0,29.1 L54.0,78.9 L34.2,66.9"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="33.6"
+                android:startY="76.8"
+                android:endX="74.4"
+                android:endY="31.2">
+                <item
+                    android:color="#FFFF8A00"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFF4436C"
+                    android:offset="0.5" />
+                <item
+                    android:color="#FFEC008C"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

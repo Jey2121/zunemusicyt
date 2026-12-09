@@ -1,0 +1,504 @@
+package com.example.ui.theme
+
+import android.app.Activity
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import com.example.R
+
+/**
+ * Modos visuales oficiales de la estética editorial Zune.
+ */
+enum class ZuneThemeMode {
+    LIGHT,
+    SLATE,
+    AMOLED
+}
+
+/**
+ * Colores de acento interactivos disponibles en la sección Personalización de Ajustes.
+ */
+enum class ZuneAccentColor(
+    val primaryColor: Color,
+    val deepColor: Color,
+    val softContainerLight: Color,
+    val softContainerDark: Color
+) {
+    MAGENTA(
+        primaryColor = Color(0xFFEC008C),
+        deepColor = Color(0xFFB30069),
+        softContainerLight = Color(0xFFFFF0F5),
+        softContainerDark = Color(0xFF2E1523)
+    ),
+    CORAL(
+        primaryColor = Color(0xFFF15A59),
+        deepColor = Color(0xFFC4373B),
+        softContainerLight = Color(0xFFFFF1F0),
+        softContainerDark = Color(0xFF2F1818)
+    ),
+    ORANGE(
+        primaryColor = Color(0xFFF7941D),
+        deepColor = Color(0xFFC76D00),
+        softContainerLight = Color(0xFFFFF5E8),
+        softContainerDark = Color(0xFF2E2012)
+    ),
+    GRAY(
+        primaryColor = Color(0xFF939598),
+        deepColor = Color(0xFF5A5C60),
+        softContainerLight = Color(0xFFF2F3F5),
+        softContainerDark = Color(0xFF23252A)
+    )
+}
+
+/**
+ * Paleta de colores base inspirada en la identidad editorial Zune.
+ */
+object ZunePalette {
+    // Acentos icónicos Zune
+    val Magenta = Color(0xFFEC008C)
+    val Coral = Color(0xFFF15A59)
+    val Orange = Color(0xFFF7941D)
+    val Gray = Color(0xFF939598)
+    val SoftPink = Color(0xFFFFF0F5)
+    val DeepMagenta = Color(0xFFB8006D)
+
+    // Tema Claro (editorial blanco puro)
+    val LightBackground = Color(0xFFFFFFFF)
+    val LightSurface = Color(0xFFFFFFFF)
+    val LightSurfaceVariant = Color(0xFFF7F5F6)
+    val LightSurfaceContainer = Color(0xFFFFF0F5)
+    val LightOnBackground = Color(0xFF111114)
+    val LightOnSurfaceVariant = Color(0xFF5A5A63)
+    val LightOutline = Color(0xFFE6E1E5)
+    val LightOutlineVariant = Color(0xFFF0EBF0)
+
+    // Tema Pizarra (Slate editorial de bajo contraste nocturno)
+    val SlateBackground = Color(0xFF151820)
+    val SlateSurface = Color(0xFF1C202B)
+    val SlateSurfaceVariant = Color(0xFF252A38)
+    val SlateSurfaceContainer = Color(0xFF2E222D)
+    val SlateOnBackground = Color(0xFFF4F4F7)
+    val SlateOnSurfaceVariant = Color(0xFFA2A8B8)
+    val SlateOutline = Color(0xFF343B4D)
+    val SlateOutlineVariant = Color(0xFF262C3A)
+
+    // Tema AMOLED (negro absoluto para pantallas OLED)
+    val AmoledBackground = Color(0xFF000000)
+    val AmoledSurface = Color(0xFF0A0A0C)
+    val AmoledSurfaceVariant = Color(0xFF141418)
+    val AmoledSurfaceContainer = Color(0xFF22101A)
+    val AmoledOnBackground = Color(0xFFFFFFFF)
+    val AmoledOnSurfaceVariant = Color(0xFF9A9AA6)
+    val AmoledOutline = Color(0xFF24242B)
+    val AmoledOutlineVariant = Color(0xFF18181E)
+
+    val ErrorLight = Color(0xFFD32F2F)
+    val ErrorDark = Color(0xFFFF6B7A)
+}
+
+/**
+ * Tokens extendidos propios de Zune (gradientes, divisores editoriales y métricas monospace).
+ */
+@Immutable
+data class ZuneExtendedColors(
+    val themeMode: ZuneThemeMode,
+    val accentColor: ZuneAccentColor,
+    val isDark: Boolean,
+    val accentMagenta: Color,
+    val accentDeep: Color,
+    val accentOrange: Color,
+    val softPink: Color,
+    val accentHorizontalGradient: Brush,
+    val accentDiagonalGradient: Brush,
+    val hairlineDivider: Color,
+    val mutedMeta: Color,
+    val elevatedCard: Color
+)
+
+val LocalZuneColors = staticCompositionLocalOf {
+    buildExtendedColors(ZuneThemeMode.LIGHT, ZuneAccentColor.MAGENTA)
+}
+
+private fun buildExtendedColors(
+    mode: ZuneThemeMode,
+    accent: ZuneAccentColor = ZuneAccentColor.MAGENTA
+): ZuneExtendedColors {
+    val startAccent = accent.primaryColor
+    val endAccent = when (accent) {
+        ZuneAccentColor.MAGENTA -> ZunePalette.Orange
+        ZuneAccentColor.CORAL -> ZunePalette.Orange
+        ZuneAccentColor.ORANGE -> ZunePalette.Magenta
+        ZuneAccentColor.GRAY -> Color(0xFF5A5C60)
+    }
+    val horizontalGradient = Brush.horizontalGradient(
+        colors = listOf(startAccent, endAccent)
+    )
+    val diagonalGradient = Brush.linearGradient(
+        colors = listOf(startAccent, endAccent),
+        start = Offset.Zero,
+        end = Offset(600f, 600f)
+    )
+    return when (mode) {
+        ZuneThemeMode.LIGHT -> ZuneExtendedColors(
+            themeMode = mode,
+            accentColor = accent,
+            isDark = false,
+            accentMagenta = startAccent,
+            accentDeep = accent.deepColor,
+            accentOrange = endAccent,
+            softPink = accent.softContainerLight,
+            accentHorizontalGradient = horizontalGradient,
+            accentDiagonalGradient = diagonalGradient,
+            hairlineDivider = ZunePalette.LightOutline,
+            mutedMeta = ZunePalette.LightOnSurfaceVariant,
+            elevatedCard = ZunePalette.LightSurfaceVariant
+        )
+        ZuneThemeMode.SLATE -> ZuneExtendedColors(
+            themeMode = mode,
+            accentColor = accent,
+            isDark = true,
+            accentMagenta = startAccent,
+            accentDeep = startAccent,
+            accentOrange = endAccent,
+            softPink = accent.softContainerDark,
+            accentHorizontalGradient = horizontalGradient,
+            accentDiagonalGradient = diagonalGradient,
+            hairlineDivider = ZunePalette.SlateOutline,
+            mutedMeta = ZunePalette.SlateOnSurfaceVariant,
+            elevatedCard = ZunePalette.SlateSurfaceVariant
+        )
+        ZuneThemeMode.AMOLED -> ZuneExtendedColors(
+            themeMode = mode,
+            accentColor = accent,
+            isDark = true,
+            accentMagenta = startAccent,
+            accentDeep = startAccent,
+            accentOrange = endAccent,
+            softPink = accent.softContainerDark,
+            accentHorizontalGradient = horizontalGradient,
+            accentDiagonalGradient = diagonalGradient,
+            hairlineDivider = ZunePalette.AmoledOutline,
+            mutedMeta = ZunePalette.AmoledOnSurfaceVariant,
+            elevatedCard = ZunePalette.AmoledSurfaceVariant
+        )
+    }
+}
+
+private val ZuneLightColorScheme: ColorScheme = lightColorScheme(
+    primary = ZunePalette.Magenta,
+    onPrimary = Color.White,
+    primaryContainer = ZunePalette.SoftPink,
+    onPrimaryContainer = ZunePalette.DeepMagenta,
+    secondary = ZunePalette.Orange,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFFFF3E4),
+    onSecondaryContainer = Color(0xFF7A4400),
+    tertiary = ZunePalette.DeepMagenta,
+    onTertiary = Color.White,
+    background = ZunePalette.LightBackground,
+    onBackground = ZunePalette.LightOnBackground,
+    surface = ZunePalette.LightSurface,
+    onSurface = ZunePalette.LightOnBackground,
+    surfaceVariant = ZunePalette.LightSurfaceVariant,
+    onSurfaceVariant = ZunePalette.LightOnSurfaceVariant,
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFFCFAFB),
+    surfaceContainer = ZunePalette.LightSurfaceContainer,
+    surfaceContainerHigh = Color(0xFFF5EFF2),
+    surfaceContainerHighest = Color(0xFFEDE6EA),
+    outline = ZunePalette.LightOutline,
+    outlineVariant = ZunePalette.LightOutlineVariant,
+    error = ZunePalette.ErrorLight,
+    onError = Color.White
+)
+
+private val ZuneSlateColorScheme: ColorScheme = darkColorScheme(
+    primary = ZunePalette.Magenta,
+    onPrimary = Color.White,
+    primaryContainer = ZunePalette.SlateSurfaceContainer,
+    onPrimaryContainer = Color(0xFFFFB2DC),
+    secondary = ZunePalette.Orange,
+    onSecondary = Color(0xFF1A0F00),
+    secondaryContainer = Color(0xFF3A2815),
+    onSecondaryContainer = Color(0xFFFFD39C),
+    tertiary = Color(0xFFFF66B8),
+    onTertiary = Color(0xFF2B0018),
+    background = ZunePalette.SlateBackground,
+    onBackground = ZunePalette.SlateOnBackground,
+    surface = ZunePalette.SlateSurface,
+    onSurface = ZunePalette.SlateOnBackground,
+    surfaceVariant = ZunePalette.SlateSurfaceVariant,
+    onSurfaceVariant = ZunePalette.SlateOnSurfaceVariant,
+    surfaceContainerLowest = Color(0xFF11141B),
+    surfaceContainerLow = ZunePalette.SlateBackground,
+    surfaceContainer = ZunePalette.SlateSurface,
+    surfaceContainerHigh = ZunePalette.SlateSurfaceVariant,
+    surfaceContainerHighest = Color(0xFF2F3547),
+    outline = ZunePalette.SlateOutline,
+    outlineVariant = ZunePalette.SlateOutlineVariant,
+    error = ZunePalette.ErrorDark,
+    onError = Color(0xFF2E0008)
+)
+
+private val ZuneAmoledColorScheme: ColorScheme = darkColorScheme(
+    primary = ZunePalette.Magenta,
+    onPrimary = Color.White,
+    primaryContainer = ZunePalette.AmoledSurfaceContainer,
+    onPrimaryContainer = Color(0xFFFFB2DC),
+    secondary = ZunePalette.Orange,
+    onSecondary = Color(0xFF1A0F00),
+    secondaryContainer = Color(0xFF2B1B0A),
+    onSecondaryContainer = Color(0xFFFFD39C),
+    tertiary = Color(0xFFFF66B8),
+    onTertiary = Color(0xFF2B0018),
+    background = ZunePalette.AmoledBackground,
+    onBackground = ZunePalette.AmoledOnBackground,
+    surface = ZunePalette.AmoledSurface,
+    onSurface = ZunePalette.AmoledOnBackground,
+    surfaceVariant = ZunePalette.AmoledSurfaceVariant,
+    onSurfaceVariant = ZunePalette.AmoledOnSurfaceVariant,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF060608),
+    surfaceContainer = ZunePalette.AmoledSurface,
+    surfaceContainerHigh = ZunePalette.AmoledSurfaceVariant,
+    surfaceContainerHighest = Color(0xFF1D1D24),
+    outline = ZunePalette.AmoledOutline,
+    outlineVariant = ZunePalette.AmoledOutlineVariant,
+    error = ZunePalette.ErrorDark,
+    onError = Color(0xFF2E0008)
+)
+
+/**
+ * Familias tipográficas Zune:
+ * - [ZuneGeometricFontFamily]: Outfit local (Sans-Serif geométrica moderna) como tipografía predeterminada
+ *   para títulos, subtítulos, botones y listas en toda la app.
+ * - [ZuneWordmarkFontFamily]: Michroma local con proporciones horizontales extendidas y trazos rectos
+ *   para el logotipo tipográfico oficial "zune".
+ * - [ZuneMonoFontFamily]: JetBrains Mono local reservada para duraciones, temporizadores y contadores de pistas.
+ */
+val ZuneGeometricFontFamily: FontFamily = FontFamily(
+    Font(R.font.outfit, FontWeight.Thin),
+    Font(R.font.outfit, FontWeight.ExtraLight),
+    Font(R.font.outfit, FontWeight.Light),
+    Font(R.font.outfit, FontWeight.Normal),
+    Font(R.font.outfit, FontWeight.Medium),
+    Font(R.font.outfit, FontWeight.SemiBold),
+    Font(R.font.outfit, FontWeight.Bold)
+)
+
+val ZuneWordmarkFontFamily: FontFamily = FontFamily(
+    Font(R.font.michroma, FontWeight.Normal),
+    Font(R.font.michroma, FontWeight.Medium),
+    Font(R.font.michroma, FontWeight.Bold)
+)
+
+val ZuneEditorialTitleFamily: FontFamily = ZuneGeometricFontFamily
+
+val ZuneBodyFontFamily: FontFamily = ZuneGeometricFontFamily
+
+val ZuneMonoFontFamily: FontFamily = FontFamily(
+    Font(R.font.jetbrains_mono, FontWeight.Normal),
+    Font(R.font.jetbrains_mono, FontWeight.Medium)
+)
+
+/**
+ * Escala tipográfica editorial Zune (Material 3).
+ * Los estilos de display/headline usan Sans-Serif Thin/Light y los metadatos de tiempo usan Monospace.
+ */
+val ZuneTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = ZuneEditorialTitleFamily,
+        fontWeight = FontWeight.Thin,
+        fontSize = 54.sp,
+        lineHeight = 58.sp,
+        letterSpacing = (-1.5).sp
+    ),
+    displayMedium = TextStyle(
+        fontFamily = ZuneEditorialTitleFamily,
+        fontWeight = FontWeight.Thin,
+        fontSize = 42.sp,
+        lineHeight = 46.sp,
+        letterSpacing = (-1.0).sp
+    ),
+    displaySmall = TextStyle(
+        fontFamily = ZuneEditorialTitleFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 34.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.6).sp
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = ZuneEditorialTitleFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.4).sp
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = ZuneEditorialTitleFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.25).sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = ZuneEditorialTitleFamily,
+        fontWeight = FontWeight.Light,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = 0.sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = ZuneBodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = ZuneBodyFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.1.sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = ZuneBodyFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.1.sp
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = ZuneBodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.15.sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = ZuneBodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+        letterSpacing = 0.2.sp
+    ),
+    bodySmall = TextStyle(
+        fontFamily = ZuneBodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.3.sp
+    ),
+    labelLarge = TextStyle(
+        fontFamily = ZuneBodyFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.8.sp
+    ),
+    labelMedium = TextStyle(
+        fontFamily = ZuneMonoFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.4.sp
+    ),
+    labelSmall = TextStyle(
+        fontFamily = ZuneMonoFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 0.5.sp
+    )
+)
+
+/**
+ * Estilo Monospace dedicado a temporizadores, barras de progreso y especificaciones de audio (FLAC/OPUS/kbps).
+ */
+val ZuneTimestampTextStyle = TextStyle(
+    fontFamily = ZuneMonoFontFamily,
+    fontWeight = FontWeight.Normal,
+    fontSize = 12.sp,
+    lineHeight = 16.sp,
+    letterSpacing = 0.4.sp
+)
+
+/**
+ * Geometría limpia y nítida fiel a la cuadrícula editorial Zune.
+ */
+val ZuneShapes = Shapes(
+    extraSmall = RoundedCornerShape(2.dp),
+    small = RoundedCornerShape(4.dp),
+    medium = RoundedCornerShape(8.dp),
+    large = RoundedCornerShape(12.dp),
+    extraLarge = RoundedCornerShape(16.dp)
+)
+
+object ZuneTheme {
+    val colors: ZuneExtendedColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalZuneColors.current
+}
+
+@Composable
+fun ZuneTheme(
+    themeMode: ZuneThemeMode = ZuneThemeMode.LIGHT,
+    accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
+    content: @Composable () -> Unit
+) {
+    val baseScheme = when (themeMode) {
+        ZuneThemeMode.LIGHT -> ZuneLightColorScheme
+        ZuneThemeMode.SLATE -> ZuneSlateColorScheme
+        ZuneThemeMode.AMOLED -> ZuneAmoledColorScheme
+    }
+    val colorScheme = baseScheme.copy(
+        primary = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else accentColor.primaryColor,
+        primaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.softContainerLight else accentColor.softContainerDark,
+        onPrimaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else Color.White
+    )
+    val extendedColors = buildExtendedColors(themeMode, accentColor)
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val insetsController = WindowCompat.getInsetsController(window, view)
+                insetsController.isAppearanceLightStatusBars = !extendedColors.isDark
+                insetsController.isAppearanceLightNavigationBars = !extendedColors.isDark
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalZuneColors provides extendedColors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = ZuneTypography,
+            shapes = ZuneShapes,
+            content = content
+        )
+    }
+}

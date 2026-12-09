@@ -1,0 +1,1121 @@
+package com.example.ui.home
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.example.R
+import com.example.ui.components.ZuneLogoMark
+import com.example.ui.components.ZuneWordmark
+import com.example.ui.theme.ZuneBodyFontFamily
+import com.example.ui.theme.ZuneMonoFontFamily
+import com.example.ui.theme.ZunePalette
+import com.example.ui.theme.ZuneTheme
+import kotlinx.coroutines.delay
+import kotlin.math.cos
+import kotlin.math.sin
+
+private const val HERO_COVER_WALL_DURATION_MS = 4_000L
+private const val HERO_SUGGESTION_DURATION_MS = 3_000L
+private const val HERO_MAX_SUGGESTIONS = 10
+private const val MOSAIC_ROTATION_INTERVAL_MS = 1_200L
+private const val MOSAIC_ROWS = 3
+private const val MOSAIC_SLOTS_PER_ROW = 4
+private const val MOSAIC_COPIES_PER_ROW = 3
+
+/**
+ * Carrusel Hero automático superior basado en `HorizontalPager`:
+ * - Slide 1 (índice 0 — 4 s): Muro mosaico diagonal (-15°) animado con desplazamiento parallax
+ *   continuo en filas alternadas, micro-rotación orgánica y cambio dinámico de portadas cada 1.2 s.
+ *   Permanece completamente limpio sin tarjetas ni píldoras flotantes encima.
+ * - Slides 2..11 (índices 1..10 — 3 s cada uno): Hasta 10 sugerencias de canciones o playlists
+ *   de YouTube Music con portada completa y bloque flotante animado (`AnimatedVisibility` + `fadeIn`).
+ * - Pausa automática mientras el usuario desliza manualmente (`pagerState.isScrollInProgress`)
+ *   y retorno cíclico suave al Slide 1 (`animateScrollToPage(0)`) tras la 10.ª sugerencia.
+ */
+@Composable
+fun HomeHeroCarousel(
+    slides: List<HeroSlide>,
+    onSearchClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+    onPlaySuggestion: (HeroSlide.Suggestion) -> Unit,
+    onCoverWallTileClick: (CoverWallTileItem) -> Unit = {},
+    editorialFooterOverlay: @Composable () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pages = remember(slides) {
+        val coverWall = slides.filterIsInstance<HeroSlide.CoverWall>().firstOrNull()
+            ?: HeroSlide.CoverWall(durationMs = HERO_COVER_WALL_DURATION_MS)
+        val suggestionSlides = slides
+            .filterIsInstance<HeroSlide.Suggestion>()
+            .take(HERO_MAX_SUGGESTIONS)
+        listOf<HeroSlide>(coverWall) + suggestionSlides
+    }
+
+    val pagerState = rememberPagerState(
+        initialPage = 0,
+        pageCount = { pages.size }
+    )
+
+    // Mantiene el índice válido si la lista de sugerencias cambia al cargarse el feed
+    LaunchedEffect(pages.size) {
+        if (pagerState.currentPage >= pages.size) {
+            pagerState.scrollToPage(0)
+        }
+    }
+
+    // Rotación automática: 4 s en Slide 1 (Muro), 3 s en Slides 2..11; se pausa al deslizar manualmente
+    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress, pages.size) {
+        if (pages.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
+        val delayMs = if (pagerState.currentPage == 0) {
+            HERO_COVER_WALL_DURATION_MS
+        } else {
+            HERO_SUGGESTION_DURATION_MS
+        }
+        delay(delayMs)
+        if (!pagerState.isScrollInProgress && pages.size > 1) {
+            val targetPage = if (pagerState.currentPage >= pages.lastIndex) {
+                0
+            } else {
+                pagerState.currentPage + 1
+            }
+            pagerState.animateScrollToPage(
+                page = targetPage,
+                animationSpec = tween(durationMillis = 540, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val activeSuggestion = pages.getOrNull(pagerState.currentPage) as? HeroSlide.Suggestion
+    var lastRenderedSuggestion by remember { mutableStateOf<HeroSlide.Suggestion?>(null) }
+    if (activeSuggestion != null) {
+        lastRenderedSuggestion = activeSuggestion
+    }
+    val totalSuggestions = (pages.size - 1).coerceAtLeast(0)
+    val activeSuggestionIndex = (pagerState.currentPage - 1).coerceIn(0, (totalSuggestions - 1).coerceAtLeast(0))
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(436.dp)
+            .clipToBounds()
+            .testTag("home_hero_carousel")
+    ) {
+        // Carrusel horizontal deslizable (Slide 1 = Muro limpio, Slides 2..11 = 10 Sugerencias)
+        HorizontalPager(
+            state = pagerState,
+            key = { index -> pages[index].id },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("home_hero_pager")
+        ) { pageIndex ->
+            when (val slide = pages[pageIndex]) {
+                is HeroSlide.CoverWall -> {
+                    DiagonalCoverWallSlide(
+                        slide = slide,
+                        isActive = pagerState.currentPage == 0,
+                        backgroundColor = backgroundColor,
+                        onTileClick = onCoverWallTileClick
+                    )
+                }
+                is HeroSlide.Suggestion -> {
+                    SuggestionFullBleedArtwork(
+                        suggestion = slide,
+                        backgroundColor = backgroundColor
+                    )
+                }
+            }
+        }
+
+        // Encabezado flotante: Logo Zune + "zune" a la izquierda; Búsqueda y Ajustes a la derecha
+        HeroFloatingHeader(
+            onSearchClick = onSearchClick,
+            onSettingsClick = onSettingsClick,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        )
+
+        // Bloque flotante compacto de sugerencia (solo visible en Slides 2..11; Slide 1 queda 100% limpio)
+        AnimatedVisibility(
+            visible = activeSuggestion != null,
+            enter = fadeIn(animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing)) +
+                slideInVertically(
+                    animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
+                    initialOffsetY = { it / 6 }
+                ),
+            exit = fadeOut(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = 128.dp)
+                .widthIn(max = 286.dp)
+        ) {
+            val displaySuggestion = activeSuggestion ?: lastRenderedSuggestion
+            if (displaySuggestion != null) {
+                HeroSuggestionFloatingOverlay(
+                    suggestion = displaySuggestion,
+                    activeSuggestionIndex = activeSuggestionIndex,
+                    totalSuggestions = totalSuggestions,
+                    onPlayClick = { onPlaySuggestion(displaySuggestion) }
+                )
+            }
+        }
+
+        // Bloque editorial "Tu música" + chips anclado sobre el degradado inferior del Hero
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+        ) {
+            editorialFooterOverlay()
+        }
+    }
+}
+
+@Composable
+private fun HeroFloatingHeader(
+    onSearchClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = ZuneTheme.colors.isDark
+    val buttonContainer = if (isDark) {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+    } else {
+        Color.White.copy(alpha = 0.94f)
+    }
+    val buttonIconTint = if (isDark) Color.White else Color(0xFF1A1A1F)
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ZuneLogoMark(
+                size = 26.dp
+            )
+            ZuneWordmark(
+                fontSize = 22.sp,
+                color = if (isDark) Color.White else Color(0xFF18181B)
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FloatingHeaderCircleButton(
+                onClick = onSearchClick,
+                containerColor = buttonContainer,
+                testTag = "home_search_button"
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = stringResource(R.string.content_desc_search),
+                    tint = buttonIconTint,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            FloatingHeaderCircleButton(
+                onClick = onSettingsClick,
+                containerColor = buttonContainer,
+                testTag = "home_settings_button"
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = stringResource(R.string.content_desc_settings),
+                    tint = buttonIconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingHeaderCircleButton(
+    onClick: () -> Unit,
+    containerColor: Color,
+    testTag: String,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier.size(42.dp),
+            shape = CircleShape,
+            color = containerColor,
+            shadowElevation = 4.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * Slide 1 (4 s): Muro mosaico animado estilo Zune clásico:
+ * 1. Cuadrícula inclinada en diagonal (~-15°) con filas alternadas en desplazamiento parallax
+ *    continuo (filas impares hacia la izquierda, fila par hacia la derecha).
+ * 2. Micro-rotación orgánica (-2.5° a +2.5°) y escala sutil (0.98f a 1.03f) desfasadas por celda.
+ * 3. Cambio dinámico escalonado de 2–3 portadas cada 1.2 s (Crossfade + giro sutil en eje Y)
+ *    rotando entre álbumes locales, artistas favoritos y sugerencias de YouTube Music.
+ * 4. Tocar cualquier carátula reproduce inmediatamente su álbum o pista en `ZunePlayerController`.
+ */
+@Composable
+private fun DiagonalCoverWallSlide(
+    slide: HeroSlide.CoverWall,
+    isActive: Boolean,
+    backgroundColor: Color,
+    onTileClick: (CoverWallTileItem) -> Unit
+) {
+    val tileSize = 128.dp
+    val tileSpacing = 14.dp
+    val density = LocalDensity.current
+    val cycleWidthPx = with(density) { (tileSize + tileSpacing).toPx() * MOSAIC_SLOTS_PER_ROW }
+
+    val effectivePool = remember(slide.tiles, slide.artworkUris) {
+        when {
+            slide.tiles.isNotEmpty() -> slide.tiles
+            slide.artworkUris.isNotEmpty() -> slide.artworkUris.mapIndexed { idx, uri ->
+                CoverWallTileItem(
+                    id = "wall_uri_$idx",
+                    title = "Carátula en rotación ${idx + 1}",
+                    artworkUri = uri,
+                    fallbackStyleIndex = idx
+                )
+            }
+            else -> List(12) { idx ->
+                CoverWallTileItem(
+                    id = "wall_editorial_$idx",
+                    title = "En rotación ${idx + 1}",
+                    artworkUri = null,
+                    fallbackStyleIndex = idx
+                )
+            }
+        }
+    }
+
+    val totalLogicalCells = MOSAIC_ROWS * MOSAIC_SLOTS_PER_ROW
+    val cellPoolIndices = remember(effectivePool.size) {
+        mutableStateListOf<Int>().apply {
+            for (cell in 0 until totalLogicalCells) {
+                add(cell % effectivePool.size)
+            }
+        }
+    }
+    val cellFlipGenerations = remember {
+        mutableStateListOf<Int>().apply {
+            repeat(totalLogicalCells) { add(0) }
+        }
+    }
+
+    // Cambio dinámico de 2 o 3 portadas cada 1.2 segundos de forma escalonada mientras Slide 1 está activo
+    LaunchedEffect(isActive, effectivePool.size) {
+        if (!isActive || effectivePool.size <= 1) return@LaunchedEffect
+        var tick = 0
+        while (true) {
+            delay(MOSAIC_ROTATION_INTERVAL_MS)
+            val batchCount = if (tick % 2 == 0) 3 else 2
+            val selectedCells = (0 until batchCount).map { step ->
+                (tick * 3 + step * 5) % totalLogicalCells
+            }.distinct()
+
+            selectedCells.forEachIndexed { order, cellIdx ->
+                if (order > 0) delay(110L)
+                val currentPoolIdx = cellPoolIndices[cellIdx]
+                val currentlyVisible = cellPoolIndices.toSet()
+                val nextPoolIdx = if (effectivePool.size > totalLogicalCells) {
+                    val hiddenCandidates = (0 until effectivePool.size).filter { it !in currentlyVisible }
+                    if (hiddenCandidates.isNotEmpty()) {
+                        hiddenCandidates[(tick + order * 3 + cellIdx) % hiddenCandidates.size]
+                    } else {
+                        (currentPoolIdx + 1) % effectivePool.size
+                    }
+                } else {
+                    val stride = 1 + ((tick + order) % (effectivePool.size - 1).coerceAtLeast(1))
+                    (currentPoolIdx + stride) % effectivePool.size
+                }
+                cellPoolIndices[cellIdx] = nextPoolIdx
+                cellFlipGenerations[cellIdx] = cellFlipGenerations[cellIdx] + 1
+            }
+            tick++
+        }
+    }
+
+    // Transiciones continuas infinitas: parallax horizontal alternado + fase orgánica por carátula
+    val infiniteTransition = rememberInfiniteTransition(label = "zune_mosaic_infinite")
+    val oddRowTopProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 22_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "zune_mosaic_row_top_marquee"
+    )
+    val evenRowMiddleProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 26_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "zune_mosaic_row_middle_marquee"
+    )
+    val oddRowBottomProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 24_500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "zune_mosaic_row_bottom_marquee"
+    )
+    val organicPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5_400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "zune_mosaic_organic_phase"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(backgroundColor)
+            .testTag("hero_slide_cover_wall")
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .wrapContentWidth(unbounded = true)
+                .graphicsLayer {
+                    rotationZ = -15f
+                    scaleX = 1.15f
+                    scaleY = 1.15f
+                    translationY = -20f
+                },
+            verticalArrangement = Arrangement.spacedBy(tileSpacing),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            for (row in 0 until MOSAIC_ROWS) {
+                // Filas impares (1.ª y 3.ª, índices 0 y 2) se deslizan hacia la izquierda;
+                // fila par (2.ª, índice 1) se desliza hacia la derecha en ciclo perfecto sin saltos.
+                val rowTranslationX = when (row) {
+                    0 -> (0.5f - oddRowTopProgress) * cycleWidthPx
+                    1 -> (evenRowMiddleProgress - 0.5f) * cycleWidthPx
+                    else -> (0.5f - oddRowBottomProgress) * cycleWidthPx
+                }
+
+                Row(
+                    modifier = Modifier
+                        .wrapContentWidth(unbounded = true)
+                        .graphicsLayer {
+                            translationX = rowTranslationX
+                        },
+                    horizontalArrangement = Arrangement.spacedBy(tileSpacing),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val totalTilesInRow = MOSAIC_SLOTS_PER_ROW * MOSAIC_COPIES_PER_ROW
+                    for (col in 0 until totalTilesInRow) {
+                        val slot = col % MOSAIC_SLOTS_PER_ROW
+                        val logicalCellIndex = row * MOSAIC_SLOTS_PER_ROW + slot
+                        val poolIdx = cellPoolIndices[logicalCellIndex].coerceIn(0, effectivePool.lastIndex)
+                        val tile = effectivePool[poolIdx]
+                        val flipGeneration = cellFlipGenerations[logicalCellIndex]
+
+                        val phaseOffset = row * 1.45f + slot * 0.95f
+                        val microRotationZ = sin(organicPhase + phaseOffset) * 2.5f
+                        val microScale = 1.005f + cos(organicPhase + phaseOffset * 1.3f) * 0.025f
+                        val microFloatY = sin(organicPhase + phaseOffset * 0.7f) * 3.5f
+
+                        AnimatedCoverWallTile(
+                            tile = tile,
+                            flipGeneration = flipGeneration,
+                            microRotationZ = microRotationZ,
+                            microScale = microScale,
+                            microFloatY = microFloatY,
+                            onClick = { onTileClick(tile) },
+                            modifier = Modifier
+                                .size(tileSize)
+                                .testTag("cover_wall_tile_${row}_$col")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Degradado superior suave para legibilidad del header flotante
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(110.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            backgroundColor.copy(alpha = 0.78f),
+                            backgroundColor.copy(alpha = 0.30f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        // Degradado inferior hacia el fondo editorial ("Tu música" + chips)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Transparent,
+                            0.42f to backgroundColor.copy(alpha = 0.72f),
+                            0.74f to backgroundColor.copy(alpha = 0.96f),
+                            1.00f to backgroundColor
+                        )
+                    )
+                )
+        )
+    }
+}
+
+/**
+ * Fondo a sangre completa para Slides 2..11 (Sugerencias de YouTube Music) con fundido suave
+ * superior e inferior hacia el fondo del tema activo.
+ */
+@Composable
+private fun SuggestionFullBleedArtwork(
+    suggestion: HeroSlide.Suggestion,
+    backgroundColor: Color
+) {
+    val context = LocalContext.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("hero_slide_suggestion_${suggestion.id}")
+    ) {
+        EditorialArtworkCanvas(
+            styleIndex = suggestion.accentIndex + 1,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (!suggestion.artworkUri.isNullOrBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(suggestion.artworkUri)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = suggestion.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Degradado superior sutil para legibilidad del logo "zune"
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(126.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            backgroundColor.copy(alpha = 0.85f),
+                            backgroundColor.copy(alpha = 0.42f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        // Degradado inferior suave hacia el bloque editorial "Tu música"
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(232.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Transparent,
+                            0.36f to backgroundColor.copy(alpha = 0.66f),
+                            0.70f to backgroundColor.copy(alpha = 0.95f),
+                            1.00f to backgroundColor
+                        )
+                    )
+                )
+        )
+    }
+}
+
+/**
+ * Bloque flotante compacto alineado a la derecha sobre los Slides 2..11:
+ * - Píldora superior con tipo (`Canción` o `Playlist`), contador/duración en monospace e
+ *   indicador visual de página activa.
+ * - Tarjeta redondeada clara (o oscura en temas Pizarra/AMOLED) con título, subtítulo y
+ *   botón circular Play en el color de acento del tema activo.
+ */
+@Composable
+private fun HeroSuggestionFloatingOverlay(
+    suggestion: HeroSlide.Suggestion,
+    activeSuggestionIndex: Int,
+    totalSuggestions: Int,
+    onPlayClick: () -> Unit
+) {
+    val zuneColors = ZuneTheme.colors
+    val cardSurface = if (zuneColors.isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f)
+    } else {
+        Color.White.copy(alpha = 0.96f)
+    }
+    val accentPrimary = zuneColors.accentMagenta
+    val accentPlayFill = zuneColors.accentDeep
+
+    Column(
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Píldora superior: tipo + duración/contador en monospace + indicador de página activa
+        Surface(
+            shape = CircleShape,
+            color = cardSurface,
+            shadowElevation = 4.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AnimatedContent(
+                    targetState = suggestion,
+                    transitionSpec = {
+                        fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                    },
+                    label = "hero_pill_meta_transition"
+                ) { item ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (item.type == HeroSuggestionType.PLAYLIST) {
+                                Icons.AutoMirrored.Rounded.QueueMusic
+                            } else {
+                                Icons.Rounded.MusicNote
+                            },
+                            contentDescription = null,
+                            tint = accentPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (item.type == HeroSuggestionType.PLAYLIST) {
+                                stringResource(R.string.home_hero_playlist_type)
+                            } else {
+                                stringResource(R.string.home_hero_song_type)
+                            },
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "· ${item.badgeMeta}",
+                            fontFamily = ZuneMonoFontFamily,
+                            fontSize = 11.sp,
+                            color = zuneColors.mutedMeta,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                if (totalSuggestions > 0) {
+                    Spacer(modifier = Modifier.width(2.dp))
+                    HeroSuggestionPageDots(
+                        activeIndex = activeSuggestionIndex,
+                        count = totalSuggestions.coerceAtMost(HERO_MAX_SUGGESTIONS),
+                        activeColor = accentPlayFill,
+                        inactiveColor = zuneColors.mutedMeta.copy(alpha = 0.28f)
+                    )
+                }
+            }
+        }
+
+        // Tarjeta flotante redondeada con título en negrita, subtítulo y botón circular Play
+        Surface(
+            modifier = Modifier
+                .clip(RoundedCornerShape(24.dp))
+                .clickable(onClick = onPlayClick)
+                .testTag("hero_suggestion_play_card"),
+            shape = RoundedCornerShape(24.dp),
+            color = cardSurface,
+            shadowElevation = 8.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AnimatedContent(
+                    targetState = suggestion,
+                    transitionSpec = {
+                        fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+                    },
+                    label = "hero_card_text_transition",
+                    modifier = Modifier.weight(1f, fill = false)
+                ) { item ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = item.title,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = item.subtitle,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontSize = 11.5.sp,
+                            color = zuneColors.mutedMeta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(accentPlayFill),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(R.string.content_desc_play),
+                        tint = Color.White,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroSuggestionPageDots(
+    activeIndex: Int,
+    count: Int,
+    activeColor: Color,
+    inactiveColor: Color
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val visibleDots = count.coerceAtMost(5)
+        val mappedActive = if (count <= visibleDots) {
+            activeIndex.coerceIn(0, visibleDots - 1)
+        } else {
+            ((activeIndex.toFloat() / (count - 1).coerceAtLeast(1)) * (visibleDots - 1))
+                .toInt()
+                .coerceIn(0, visibleDots - 1)
+        }
+        for (i in 0 until visibleDots) {
+            val isCurrent = i == mappedActive
+            val dotWidth by animateDpAsState(
+                targetValue = if (isCurrent) 14.dp else 4.dp,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                label = "hero_dot_width_$i"
+            )
+            Box(
+                modifier = Modifier
+                    .width(dotWidth)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(if (isCurrent) activeColor else inactiveColor)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnimatedCoverWallTile(
+    tile: CoverWallTileItem,
+    flipGeneration: Int,
+    microRotationZ: Float,
+    microScale: Float,
+    microFloatY: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(22.dp)
+    val flipRotationY = remember { Animatable(0f) }
+
+    LaunchedEffect(flipGeneration) {
+        if (flipGeneration > 0) {
+            flipRotationY.animateTo(
+                targetValue = 16f,
+                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+            )
+            flipRotationY.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f)
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                rotationZ = microRotationZ
+                rotationY = flipRotationY.value
+                scaleX = microScale
+                scaleY = microScale
+                translationY = microFloatY
+                cameraDistance = 12f * density
+            }
+            .shadow(elevation = 8.dp, shape = shape, clip = false)
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Crossfade(
+            targetState = tile,
+            animationSpec = tween(durationMillis = 540, easing = FastOutSlowInEasing),
+            label = "mosaic_tile_crossfade"
+        ) { displayedTile ->
+            Box(modifier = Modifier.fillMaxSize()) {
+                EditorialArtworkCanvas(
+                    styleIndex = displayedTile.fallbackStyleIndex,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (!displayedTile.artworkUri.isNullOrBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(displayedTile.artworkUri)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = displayedTile.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Ecualizador animado de 3 barras verticales con degradado Zune (#EC008C -> #F7941D)
+ * para la pista actualmente activa en "Escuchado recientemente".
+ */
+@Composable
+fun AnimatedZuneEqualizer(
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+    barWidth: Dp = 3.dp
+) {
+    val transition = rememberInfiniteTransition(label = "zune_eq_transition")
+    val bar1 by transition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "eq_bar_1"
+    )
+    val bar2 by transition.animateFloat(
+        initialValue = 0.90f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(340, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "eq_bar_2"
+    )
+    val bar3 by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.88f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "eq_bar_3"
+    )
+
+    val heights = if (isPlaying) listOf(bar1, bar2, bar3) else listOf(0.35f, 0.58f, 0.40f)
+    val brush = remember {
+        Brush.verticalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+    }
+
+    Canvas(modifier = modifier.size(width = 16.dp, height = 16.dp)) {
+        val bw = barWidth.toPx()
+        val gap = (size.width - bw * 3f) / 2f
+        heights.forEachIndexed { index, fraction ->
+            val h = (size.height * fraction).coerceAtLeast(bw)
+            val left = index * (bw + gap)
+            drawRoundRect(
+                brush = brush,
+                topLeft = Offset(left, size.height - h),
+                size = Size(bw, h),
+                cornerRadius = CornerRadius(bw / 2f, bw / 2f)
+            )
+        }
+    }
+}
+
+/**
+ * Portadas editoriales Zune generadas en Canvas como respaldo elegante cuando aún no hay carátula externa
+ * o en modo offline sin metadatos incrustados.
+ */
+@Composable
+fun EditorialArtworkCanvas(
+    styleIndex: Int,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        when (Math.floorMod(styleIndex, 6)) {
+            0 -> drawNeonRibbonCover()
+            1 -> drawConcertSilhouetteCover()
+            2 -> drawPastelArchesCover()
+            3 -> drawSunlitHorizonCover()
+            4 -> drawVinylAuraCreamCover()
+            else -> drawMagentaEclipseCover()
+        }
+    }
+}
+
+private fun DrawScope.drawVinylAuraCreamCover() {
+    drawRect(
+        brush = Brush.linearGradient(
+            listOf(Color(0xFFF6F2EC), Color(0xFFE6DFD5))
+        )
+    )
+    val center = Offset(size.width * 0.5f, size.height * 0.5f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color(0xFFDF7959),
+                Color(0xFFD65194),
+                Color(0x66F7941D),
+                Color.Transparent
+            ),
+            center = center,
+            radius = size.minDimension * 0.42f
+        ),
+        center = center,
+        radius = size.minDimension * 0.42f
+    )
+    drawCircle(
+        color = Color(0xFFD36A5C),
+        radius = size.minDimension * 0.16f,
+        center = center
+    )
+}
+
+private fun DrawScope.drawConcertSilhouetteCover() {
+    drawRect(
+        brush = Brush.verticalGradient(
+            listOf(Color(0xFF3A2D33), Color(0xFF231820), Color(0xFF140C12))
+        )
+    )
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(Color(0x88FFBE85), Color(0x33EC008C), Color.Transparent),
+            center = Offset(size.width * 0.52f, size.height * 0.36f),
+            radius = size.maxDimension * 0.6f
+        ),
+        center = Offset(size.width * 0.52f, size.height * 0.36f),
+        radius = size.maxDimension * 0.6f
+    )
+    drawRoundRect(
+        color = Color(0xDD0D080C),
+        topLeft = Offset(size.width * 0.42f, size.height * 0.36f),
+        size = Size(size.width * 0.17f, size.height * 0.55f),
+        cornerRadius = CornerRadius(18f, 18f)
+    )
+    drawCircle(
+        color = Color(0xDD0D080C),
+        radius = size.minDimension * 0.10f,
+        center = Offset(size.width * 0.50f, size.height * 0.25f)
+    )
+}
+
+private fun DrawScope.drawPastelArchesCover() {
+    drawRect(
+        brush = Brush.verticalGradient(
+            listOf(Color(0xFFDCE6EC), Color(0xFFEBDAD4), Color(0xFFD7B7B0))
+        )
+    )
+    drawRoundRect(
+        color = Color(0xFFCAA59E),
+        topLeft = Offset(size.width * 0.18f, size.height * 0.28f),
+        size = Size(size.width * 0.64f, size.height * 0.72f),
+        cornerRadius = CornerRadius(size.width * 0.32f, size.width * 0.32f)
+    )
+    drawRoundRect(
+        color = Color(0xFFE8C8BE),
+        topLeft = Offset(size.width * 0.32f, size.height * 0.44f),
+        size = Size(size.width * 0.36f, size.height * 0.56f),
+        cornerRadius = CornerRadius(size.width * 0.18f, size.width * 0.18f)
+    )
+}
+
+private fun DrawScope.drawSunlitHorizonCover() {
+    drawRect(
+        brush = Brush.verticalGradient(
+            listOf(Color(0xFFCCB8BE), Color(0xFFF6D5B4), Color(0xFFE49D7E), Color(0xFF9E7B7F))
+        )
+    )
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(Color(0xCCFFF4E0), Color(0x44F7941D), Color.Transparent),
+            center = Offset(size.width * 0.62f, size.height * 0.44f),
+            radius = size.minDimension * 0.42f
+        ),
+        center = Offset(size.width * 0.62f, size.height * 0.44f),
+        radius = size.minDimension * 0.42f
+    )
+}
+
+private fun DrawScope.drawNeonRibbonCover() {
+    drawRect(
+        brush = Brush.linearGradient(
+            listOf(Color(0xFF140914), Color(0xFF280D24), Color(0xFF100712))
+        )
+    )
+    val path = Path().apply {
+        moveTo(0f, size.height * 0.78f)
+        cubicTo(
+            size.width * 0.30f, size.height * 0.22f,
+            size.width * 0.62f, size.height * 0.85f,
+            size.width, size.height * 0.18f
+        )
+    }
+    drawPath(
+        path = path,
+        brush = Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange)),
+        style = Stroke(width = size.minDimension * 0.14f, cap = StrokeCap.Round)
+    )
+}
+
+private fun DrawScope.drawMagentaEclipseCover() {
+    drawRect(
+        brush = Brush.linearGradient(
+            listOf(Color(0xFF2E0B24), Color(0xFF7A0D4E), Color(0xFFC94B2B))
+        )
+    )
+    drawCircle(
+        color = Color(0x44FFFFFF),
+        radius = size.minDimension * 0.30f,
+        center = Offset(size.width * 0.5f, size.height * 0.5f),
+        style = Stroke(width = 6f)
+    )
+}

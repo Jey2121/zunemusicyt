@@ -1,0 +1,217 @@
+<resources>
+    <string name="app_name">Zune Music</string>
+    <string name="zune_wordmark">zune</string>
+    <string name="zune_tagline">editorial hybrid player</string>
+    <string name="zune_step1_ready">Base técnica lista</string>
+    <string name="zune_step1_subtitle">Media3 1.5.1 · NewPipeExtractor · MediaStore · Android Auto</string>
+    <string name="theme_light">Claro</string>
+    <string name="theme_slate">Pizarra</string>
+    <string name="theme_amoled">AMOLED</string>
+    <string name="content_desc_zune_logo">Logotipo de Zune Music</string>
+
+    <!-- Onboarding: Login -->
+    <string name="login_card_title">iniciar sesión</string>
+    <string name="login_email_label">Correo</string>
+    <string name="login_email_placeholder">tu.correo@gmail.com</string>
+    <string name="login_google_account_label">Cuenta de Google</string>
+    <string name="login_ytmusic_badge">YouTube Music</string>
+    <string name="login_secure_webview_hint">Acceso seguro vía accounts.google.com</string>
+    <string name="login_create_account">Crear cuenta</string>
+    <string name="login_enter_cta">Entrar</string>
+    <string name="login_offline_title">Modo sin conexión</string>
+    <string name="login_offline_badge">LOCAL</string>
+    <string name="login_offline_subtitle">música descargada sin iniciar sesión</string>
+    <string name="login_webview_title">Conectar YouTube Music</string>
+    <string name="login_webview_detected">Sesión verificada en YouTube Music</string>
+    <string name="login_webview_continue">Usar esta cuenta</string>
+    <string name="login_webview_blocked_url">Navegación restringida a dominios oficiales de Google y YouTube Music.</string>
+    <string name="content_desc_close">Cerrar</string>
+    <string name="content_desc_reload">Recargar</string>
+    <string name="content_desc_clear_search">Limpiar búsqueda</string>
+    <string name="content_desc_offline_mode">Entrar en modo sin conexión local</string>
+
+    <!-- Onboarding: Artist Selection -->
+    <string name="artists_title">Elige 3 o más artistas</string>
+    <string name="artists_selected_count">%1$d seleccionados</string>
+    <string name="artists_search_placeholder">Buscar artistas o contenido…</string>
+    <string name="artists_suggested_title">Sugeridos para ti</string>
+    <string name="artists_suggested_swipe_hint">Desliza para explorar</string>
+    <string name="artists_add_action">+ Añadir</string>
+    <string name="artists_added_action">Añadido</string>
+    <string name="artists_continue_cta">Continuar</string>
+    <string name="artists_min_hint">Selecciona al menos %1$d más para continuar</string>
+    <string name="artists_search_empty">No encontramos artistas con esa búsqueda.</string>
+    <string name="home_local_recent_empty">Concede acceso al audio o añade canciones locales para llenar tu biblioteca sin conexión.</string>
+
+    <!-- Home Screen (Paso 3) -->
+    <string name="home_title">Tu música</string>
+    <string name="home_subtitle">Explora tus carátulas en rotación</string>
+    <string name="home_tab_music">Music</string>
+    <string name="home_tab_moments">Momentos</string>
+    <string name="home_tab_playlists">Playlists</string>
+    <string name="home_tab_local">Local</string>
+    <string name="home_recently_played">Escuchado recientemente</string>
+    <string name="home_tracks_count">%1$d pistas</string>
+    <string name="home_artists_section">Artistas</string>
+    <string name="home_hero_playlist_type">Playlist</string>
+    <string name="home_hero_song_type">Canción</string>
+    <string name="home_hero_tracks_rotation">Playlist · %1$d pistas en rotación</string>
+    <string name="home_search_title">Buscar en Zune</string>
+    <string name="home_search_hint">Canciones, artistas o tu biblioteca local…</string>
+    <string name="home_settings_title">Ajustes de Zune</string>
+    <string name="home_settings_theme">Apariencia editorial</string>
+    <string name="home_settings_opus">Priorizar audio OPUS de alta fidelidad</string>
+    <string name="home_settings_sponsorblock">Saltar segmentos publicitarios (SponsorBlock)</string>
+    <string name="home_settings_logout">Cambiar cuenta / Reiniciar bienvenida</string>
+    <string name="home_local_permission_title">Escanea tu música local</string>
+    <string name="home_local_permission_subtitle">Concede acceso a tu biblioteca de audio (MP3, FLAC, WAV, M4A, OGG, Opus) para reproducir sin conexión.</string>
+    <string name="home_local_permission_cta">Permitir acceso</string>
+    <string name="home_local_empty">No se encontraron archivos de audio locales en el dispositivo.</string>
+    <string name="home_menu_play_now">Reproducir ahora</string>
+    <string name="home_menu_add_queue">Añadir a la cola</string>
+    <string name="home_menu_add_to_playlist">Añadir a playlist</string>
+    <string name="home_menu_download_offline">Descargar offline</string>
+    <string name="home_menu_delete_download">Eliminar descarga</string>
+    <string name="home_menu_favorite">Favorita</string>
+    <string name="content_desc_search">Buscar música</string>
+    <string name="content_desc_settings">Ajustes</string>
+    <string name="content_desc_play">Reproducir</string>
+    <string name="content_desc_pause">Pausar</string>
+    <string name="content_desc_next">Siguiente pista</string>
+    <string name="content_desc_more_options">Más opciones</string>
+
+    <!-- Paso 4: Momentos, Playlists y Local -->
+    <string name="moments_section_title">Estados de ánimo y momentos</string>
+    <string name="moments_playing_prefix">En rotación · %1$s</string>
+    <string name="playlists_section_title">Tus playlists</string>
+    <string name="playlists_new_cta">+ Nueva playlist</string>
+    <string name="playlists_sync_account">Sincronizado en Room · %1$s</string>
+    <string name="playlists_sync_local">Biblioteca Room · Modo Local</string>
+    <string name="playlists_empty_title">Crea tu primera playlist híbrida</string>
+    <string name="playlists_empty_subtitle">Mezcla canciones descargadas en tu teléfono con pistas de YouTube Music en una sola lista.</string>
+    <string name="playlists_badge_hybrid">HÍBRIDA</string>
+    <string name="playlists_badge_local">LOCAL</string>
+    <string name="playlists_badge_ytm">YT MUSIC</string>
+    <string name="playlists_create_title">Nueva playlist híbrida</string>
+    <string name="playlists_name_hint">Nombre de la playlist</string>
+    <string name="playlists_desc_hint">Descripción opcional</string>
+    <string name="playlists_pick_tracks_label">Selecciona pistas locales o de YouTube Music</string>
+    <string name="playlists_save_cta">Guardar playlist</string>
+    <string name="playlists_pick_target_title">Añadir a playlist</string>
+    <string name="playlists_delete">Eliminar playlist</string>
+    <string name="local_section_title">Biblioteca local</string>
+    <string name="local_filter_all">Todas</string>
+    <string name="local_filter_device">Dispositivo</string>
+    <string name="local_filter_downloads">Descargas YT</string>
+    <string name="local_badge_yt_offline">YT OFFLINE</string>
+    <string name="local_refresh_desc">Actualizar biblioteca local</string>
+
+    <!-- Paso 5: Pantalla de Reproducción (Now Playing) -->
+    <string name="now_playing_queue_title">Cola de reproducción</string>
+    <string name="now_playing_queue_subtitle">%1$d pistas en cola</string>
+    <string name="now_playing_queue_empty">No hay pistas en la cola.</string>
+    <string name="now_playing_output_title">Salida de audio</string>
+    <string name="now_playing_output_subtitle">Dispositivos conectados en tiempo real</string>
+    <string name="now_playing_output_active">Activo</string>
+    <string name="now_playing_output_bluetooth_settings">Ajustes de Bluetooth</string>
+    <string name="content_desc_previous">Pista anterior</string>
+    <string name="content_desc_shuffle">Reproducción aleatoria</string>
+    <string name="content_desc_repeat">Modo de repetición</string>
+    <string name="content_desc_favorite_toggle">Marcar o quitar favorita</string>
+    <string name="content_desc_audio_output">Salida de audio</string>
+    <string name="content_desc_queue">Abrir cola de reproducción</string>
+    <string name="content_desc_remove_from_queue">Quitar de la cola</string>
+    <string name="content_desc_open_now_playing">Abrir pantalla de reproducción</string>
+    <string name="content_desc_lyrics">Alternar letras sincronizadas</string>
+    <string name="lyrics_loading">Buscando letras sincronizadas…</string>
+    <string name="lyrics_unavailable">No hay letras disponibles para esta pista.</string>
+    <string name="lyrics_instrumental">Pista instrumental</string>
+    <string name="lyrics_tap_hint">Toca cualquier verso para saltar</string>
+
+    <!-- Paso 6: Pantalla de Ajustes (SettingsScreen) -->
+    <string name="settings_title">Settings</string>
+    <string name="content_desc_back">Volver</string>
+    <string name="settings_section_account">Cuenta y YouTube Music</string>
+    <string name="settings_account_guest_name">Modo Local</string>
+    <string name="settings_account_guest_subtitle">Sin cuenta conectada</string>
+    <string name="settings_account_sign_in">Iniciar sesión</string>
+    <string name="settings_account_sign_out">Cerrar sesión</string>
+    <string name="settings_offline_title">Modo sin conexión</string>
+    <string name="settings_offline_subtitle">Solo álbumes y pistas descargadas</string>
+
+    <string name="settings_section_appearance">Personalización y Apariencia</string>
+    <string name="settings_accent_title">Color de acento</string>
+    <string name="settings_accent_magenta">Magenta Zune</string>
+    <string name="settings_accent_coral">Coral Zune</string>
+    <string name="settings_accent_orange">Naranja Zune</string>
+    <string name="settings_accent_gray">Gris Zune</string>
+    <string name="settings_theme_title">Tema de interfaz</string>
+    <string name="settings_theme_light_desc">Blanco nítido</string>
+    <string name="settings_theme_slate_desc">Pizarra nocturna</string>
+    <string name="settings_theme_amoled_desc">Negro absoluto</string>
+    <string name="settings_cover_gradient_title">Degradado de portada</string>
+    <string name="settings_cover_gradient_subtitle">Mezclar 70% de portada en reproductor</string>
+    <string name="settings_visualizer_title">Visualizador reactivo Zune</string>
+    <string name="settings_visualizer_subtitle">Ondas difuminadas al ritmo de graves y medios</string>
+
+    <string name="settings_section_playback">Reproducción</string>
+    <string name="settings_crossfade_title">Fundido cruzado</string>
+    <string name="settings_crossfade_value">%1$d s</string>
+    <string name="settings_quality_title">Calidad de audio</string>
+    <string name="settings_quality_low">Baja</string>
+    <string name="settings_quality_normal">Normal</string>
+    <string name="settings_quality_high">Alta</string>
+    <string name="settings_quality_low_desc">Ahorro de datos (96 kbps)</string>
+    <string name="settings_quality_normal_desc">Estándar (160 kbps)</string>
+    <string name="settings_quality_high_desc">Alta calidad (OPUS / FLAC)</string>
+    <string name="settings_gapless_title">Reproducción sin pausas</string>
+    <string name="settings_gapless_subtitle">Transiciones fluidas entre pistas</string>
+    <string name="settings_synced_lyrics_title">Letras sincronizadas</string>
+    <string name="settings_synced_lyrics_subtitle">Letras en tiempo real</string>
+
+    <string name="settings_section_lyrics">Estilo y animación de letras</string>
+    <string name="settings_lyrics_anim_title">Animación de\nLetras</string>
+    <string name="settings_lyrics_choose_hint">Elige un estilo abajo</string>
+    <string name="settings_lyrics_simple">Simple</string>
+    <string name="settings_lyrics_fade">Desvanecer</string>
+    <string name="settings_lyrics_fluid">Fluido</string>
+    <string name="settings_lyrics_floating_title">Letras flotantes</string>
+    <string name="settings_lyrics_floating_subtitle">Fondo suave en la línea activa</string>
+    <string name="settings_lyrics_translation_title">Traducción</string>
+    <string name="settings_lyrics_translation_subtitle">Mostrar línea traducida</string>
+    <string name="settings_lyrics_romanization_title">Romanización</string>
+    <string name="settings_lyrics_romanization_subtitle">Lectura fonética bajo la letra</string>
+    <string name="settings_lyrics_canvas_title">Canvas</string>
+    <string name="settings_lyrics_canvas_subtitle">Visuales y video en movimiento</string>
+
+    <string name="settings_section_layout">Diseño del reproductor</string>
+    <string name="settings_topbar_title">Barra superior en el reproductor</string>
+    <string name="settings_topbar_subtitle">Reloj e íconos sobre el reproductor abierto. Si está apagado, se extiende hasta arriba</string>
+    <string name="settings_bottombar_title">Barra inferior en el reproductor</string>
+    <string name="settings_bottombar_subtitle">Botones de navegación debajo del reproductor abierto</string>
+
+    <string name="settings_section_gestures">Gestos</string>
+    <string name="settings_swipe_right_title">Deslizar a la derecha</string>
+    <string name="settings_swipe_right_subtitle">Desliza una pista a la derecha</string>
+    <string name="settings_swipe_left_title">Deslizar a la izquierda</string>
+    <string name="settings_swipe_left_subtitle">Desliza una pista a la izquierda</string>
+    <string name="settings_swipe_action_library">Añadir o quitar de biblioteca</string>
+    <string name="settings_swipe_action_queue">Añadir a la cola</string>
+    <string name="settings_swipe_action_play_next">Reproducir siguiente</string>
+    <string name="settings_swipe_action_favorite">Marcar como favorita</string>
+    <string name="settings_swipe_action_none">Sin acción</string>
+    <string name="settings_swipe_dismiss_title">Deslizar para cerrar</string>
+    <string name="settings_swipe_dismiss_subtitle">Desliza hacia abajo en el reproductor</string>
+    <string name="settings_swipe_open_title">Abrir deslizando arriba</string>
+    <string name="settings_swipe_open_subtitle">Arrastra el minireproductor arriba</string>
+
+    <!-- Paso 6: Buscador (SearchScreen) -->
+    <string name="search_screen_title">Buscar</string>
+    <string name="search_filter_hybrid">Híbrido</string>
+    <string name="search_filter_local">Local</string>
+    <string name="search_filter_ytmusic">YouTube Music</string>
+    <string name="search_recent_suggestions">Explora rápido</string>
+    <string name="search_empty_prompt">Escribe un artista, canción o álbum para buscar en tu biblioteca local y en YouTube Music.</string>
+    <string name="search_no_results">No se encontraron pistas para \"%1$s\".</string>
+    <string name="search_results_count">%1$d resultados</string>
+</resources>
