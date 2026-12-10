@@ -531,6 +531,421 @@ class InnerTubeXStreamEngine @Inject constructor() {
     }
 
     /**
+     * Busca estrictamente contenido musical oficial en YouTube Music mediante `youtubei/v1/search`
+     * (`WEB_REMIX`), combinando en paralelo:
+     * 1. Filtro estricto de canciones (`params = SEARCH_PARAMS_SONGS` -> `filter = "songs"`),
+     *    evitando covers aficionados y videos generales no musicales.
+     * 2. Consulta general acotada al bloque "Resultado principal" (`musicCardShelfRenderer`) y
+     *    estante oficial de "Canciones" para destacar canciones oficiales de artistas verificados
+     *    y bandas sonoras en las primeras posiciones.
+     * Incluye respaldo automático anónimo ante HTTP 500/401/403 sin alterar la sesión del usuario.
+     */
+    suspend fun searchOfficialSongs(
+        query: String,
+        limit: Int = 20
+    ): Result<List<Track>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanedQuery = query.trim()
+            if (cleanedQuery.isEmpty()) return@runCatching emptyList()
+
+            val (strictSongs, topResults) = coroutineScope {
+                val strictDeferred = async {
+                    executeSearchWithFallback(
+                        query = cleanedQuery,
+                        params = SEARCH_PARAMS_SONGS,
+                        isStrictSongsFilter = true
+                    ).ifEmpty {
+                        executeSearchWithFallback(
+                            query = cleanedQuery,
+                            params = SEARCH_PARAMS_SONGS_ALT,
+                            isStrictSongsFilter = true
+                        )
+                    }
+                }
+                val topResultDeferred = async {
+                    executeSearchWithFallback(
+                        query = cleanedQuery,
+                        params = null,
+                        isStrictSongsFilter = false
+                    )
+                }
+                strictDeferred.await() to topResultDeferred.await()
+            }
+
+            InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
+                query = cleanedQuery,
+                strictSongsCandidates = strictSongs,
+                topResultCandidates = topResults,
+                limit = limit
+            )
+        }
+    }
+
+    private fun executeSearchWithFallback(
+        query: String,
+        params: String?,
+        isStrictSongsFilter: Boolean
+    ): List<ParsedOfficialSearchTrack> {
+        val loginAttempts = if (hasAuthenticatedSession()) listOf(true, false) else listOf(false)
+        for (useAuth in loginAttempts) {
+            val parsed = runCatching {
+                val rawJson = executeWebRemixSearch(
+                    query = query,
+                    params = params,
+                    authenticated = useAuth
+                )
+                InnerTubeOfficialSearchParser.parseSearchResponse(
+                    rawJson = rawJson,
+                    isStrictSongsFilter = isStrictSongsFilter
+                )
+            }.getOrNull()
+            if (!parsed.isNullOrEmpty()) {
+                return parsed
+            }
+        }
+        return emptyList()
+    }
+
+    /**
+     * Busca playlists oficiales destacadas y de la comunidad en YouTube Music (`WEB_REMIX`).
+     */
+    suspend fun searchPlaylists(
+        query: String,
+        limit: Int = 18
+    ): Result<List<RemoteYouTubePlaylist>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanedQuery = query.trim()
+            if (cleanedQuery.isEmpty()) return@runCatching emptyList()
+
+            val (featured, community) = coroutineScope {
+                val featuredDeferred = async {
+                    executeRawSearchWithFallback(cleanedQuery, SEARCH_PARAMS_FEATURED_PLAYLISTS) { raw ->
+                        InnerTubeCategorySearchParser.parsePlaylistSearchResponse(raw, limit)
+                    }
+                }
+                val communityDeferred = async {
+                    executeRawSearchWithFallback(cleanedQuery, SEARCH_PARAMS_PLAYLISTS) { raw ->
+                        InnerTubeCategorySearchParser.parsePlaylistSearchResponse(raw, limit)
+                    }
+                }
+                featuredDeferred.await() to communityDeferred.await()
+            }
+
+            val merged = LinkedHashMap<String, RemoteYouTubePlaylist>()
+            (featured + community).forEach { playlist ->
+                val key = playlist.browseId.removePrefix("VL").lowercase(Locale.ROOT)
+                if (key.isNotBlank()) merged.putIfAbsent(key, playlist)
+            }
+
+            if (merged.isEmpty()) {
+                val general = executeRawSearchWithFallback(cleanedQuery, null) { raw ->
+                    InnerTubeCategorySearchParser.parsePlaylistSearchResponse(raw, limit)
+                }
+                general.forEach { playlist ->
+                    val key = playlist.browseId.removePrefix("VL").lowercase(Locale.ROOT)
+                    if (key.isNotBlank()) merged.putIfAbsent(key, playlist)
+                }
+            }
+
+            merged.values.take(limit)
+        }
+    }
+
+    /**
+     * Busca perfiles oficiales de artistas en YouTube Music (`WEB_REMIX`).
+     */
+    suspend fun searchOfficialArtists(
+        query: String,
+        limit: Int = 18
+    ): Result<List<RemoteSearchArtist>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanedQuery = query.trim()
+            if (cleanedQuery.isEmpty()) return@runCatching emptyList()
+
+            val strictArtists = executeRawSearchWithFallback(cleanedQuery, SEARCH_PARAMS_ARTISTS) { raw ->
+                InnerTubeCategorySearchParser.parseArtistSearchResponse(raw, limit)
+            }.ifEmpty {
+                executeRawSearchWithFallback(cleanedQuery, SEARCH_PARAMS_ARTISTS_ALT) { raw ->
+                    InnerTubeCategorySearchParser.parseArtistSearchResponse(raw, limit)
+                }
+            }.ifEmpty {
+                executeRawSearchWithFallback(cleanedQuery, null) { raw ->
+                    InnerTubeCategorySearchParser.parseArtistSearchResponse(raw, limit)
+                }
+            }
+
+            strictArtists.take(limit)
+        }
+    }
+
+    /**
+     * Obtiene el perfil completo de un artista (`browse(UC...)`) con sus canciones principales
+     * y playlists relacionadas, enriqueciendo con `searchOfficialSongs` si el canal devuelve pocas pistas.
+     */
+    suspend fun fetchArtistDetail(
+        browseId: String,
+        fallbackName: String,
+        fallbackSubtitle: String = "",
+        fallbackAvatarUrl: String? = null,
+        maxTracks: Int = 25
+    ): Result<RemoteArtistDetail> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBrowseId = browseId.trim()
+            var detail: RemoteArtistDetail? = null
+
+            if (cleanBrowseId.startsWith("UC")) {
+                val loginAttempts = if (hasAuthenticatedSession()) listOf(true, false) else listOf(false)
+                for (useAuth in loginAttempts) {
+                    val parsed = runCatching {
+                        val rawJson = executeWebRemixBrowse(
+                            browseId = cleanBrowseId,
+                            params = null,
+                            authenticated = useAuth
+                        )
+                        InnerTubeCategorySearchParser.parseArtistDetailResponse(
+                            rawJson = rawJson,
+                            browseId = cleanBrowseId,
+                            fallbackName = fallbackName,
+                            fallbackSubtitle = fallbackSubtitle,
+                            fallbackAvatarUrl = fallbackAvatarUrl,
+                            maxTracks = maxTracks
+                        )
+                    }.getOrNull()
+                    if (parsed != null && (parsed.topTracks.isNotEmpty() || parsed.playlists.isNotEmpty())) {
+                        detail = parsed
+                        break
+                    }
+                }
+            }
+
+            val base = detail ?: RemoteArtistDetail(
+                browseId = cleanBrowseId,
+                name = fallbackName,
+                subtitle = fallbackSubtitle.ifBlank { "Artista" },
+                avatarUrl = fallbackAvatarUrl,
+                topTracks = emptyList(),
+                playlists = emptyList()
+            )
+
+            if (base.topTracks.size >= 8) {
+                return@runCatching base
+            }
+
+            val searchedSongs = searchOfficialSongs(query = base.name, limit = maxTracks)
+                .getOrDefault(emptyList())
+            val mergedTracks = (base.topTracks + searchedSongs)
+                .distinctBy { it.videoId ?: it.id }
+                .take(maxTracks)
+
+            base.copy(
+                avatarUrl = base.avatarUrl ?: mergedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                topTracks = mergedTracks
+            )
+        }
+    }
+
+    private fun <T> executeRawSearchWithFallback(
+        query: String,
+        params: String?,
+        parser: (String) -> List<T>
+    ): List<T> {
+        val loginAttempts = if (hasAuthenticatedSession()) listOf(true, false) else listOf(false)
+        for (useAuth in loginAttempts) {
+            val parsed = runCatching {
+                val rawJson = executeWebRemixSearch(
+                    query = query,
+                    params = params,
+                    authenticated = useAuth
+                )
+                parser(rawJson)
+            }.getOrNull()
+            if (!parsed.isNullOrEmpty()) {
+                return parsed
+            }
+        }
+        return emptyList()
+    }
+
+    /**
+     * Ejecuta una petición InnerTube `search` directa sobre `music.youtube.com/youtubei/v1/search`
+     * con `context.client` en `WEB_REMIX`, aplicando el filtro oficial de canciones cuando `params`
+     * está presente y omitiéndolo por completo cuando es nulo o vacío.
+     */
+    private fun executeWebRemixSearch(
+        query: String,
+        params: String?,
+        authenticated: Boolean
+    ): String {
+        val (hl, gl) = resolveWebRemixLocale()
+        val cleanParams = params?.trim()?.takeIf { it.isNotEmpty() }
+        val payloadJson = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", WEB_REMIX_CLIENT_NAME)
+                    put("clientVersion", WEB_REMIX_CLIENT_VERSION)
+                    put("hl", hl)
+                    put("gl", gl)
+                    if (authenticated) {
+                        val visitor = syncedVisitorData.trim()
+                        if (visitor.isNotBlank()) {
+                            put("visitorData", visitor)
+                        }
+                    }
+                }
+            }
+            put("query", query)
+            if (cleanParams != null) {
+                put("params", cleanParams)
+            }
+        }.toString()
+
+        return executeWebRemixPost(
+            url = YT_MUSIC_SEARCH_URL,
+            payloadJson = payloadJson,
+            hl = hl,
+            gl = gl,
+            authenticated = authenticated,
+            operationName = "search($query)"
+        )
+    }
+
+    /**
+     * Obtiene los éxitos musicales y "Top Tracks" populares correspondientes a la región del usuario
+     * (`gl` / `hl` del dispositivo) desde YouTube Music (`WEB_REMIX`):
+     * 1. Consulta el endpoint oficial de listas de éxitos `FEmusic_charts` (directo + playlist Top Songs regional).
+     * 2. Complementa con tendencias regionales en `FEmusic_explore` si faltan pistas.
+     * 3. Como respaldo final, busca canciones oficiales populares de la región (`Top 50 <País>`).
+     * Incluye respaldo automático anónimo ante HTTP 500/401/403 sin alterar la sesión del usuario.
+     */
+    suspend fun fetchRegionalTopTracks(
+        limit: Int = 24
+    ): Result<List<Track>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val collected = LinkedHashMap<String, Track>()
+            val (hl, gl) = resolveWebRemixLocale()
+            val loginAttempts = if (hasAuthenticatedSession()) listOf(true, false) else listOf(false)
+
+            // 1. Endpoint oficial de listas de éxitos regionales: FEmusic_charts
+            var chartsRawJson: String? = null
+            for (useAuth in loginAttempts) {
+                val raw = runCatching {
+                    executeWebRemixBrowse(
+                        browseId = BROWSE_CHARTS,
+                        params = null,
+                        authenticated = useAuth
+                    )
+                }.getOrNull()
+                if (!raw.isNullOrBlank()) {
+                    chartsRawJson = raw
+                    break
+                }
+            }
+
+            if (!chartsRawJson.isNullOrBlank()) {
+                val directTracks = InnerTubeLibraryParser.parseTracksFromBrowseResponse(
+                    rawJson = chartsRawJson,
+                    fallbackAlbum = "Éxitos $gl"
+                )
+                directTracks.forEach { track ->
+                    if (collected.size < limit && isValidIndividualTrack(track)) {
+                        collected.putIfAbsent(track.id, track)
+                    }
+                }
+
+                // Si FEmusic_charts expone playlists de "Top 100 / Canciones más escuchadas", extraer sus pistas
+                if (collected.size < limit) {
+                    val chartPlaylists = InnerTubeLibraryParser.parsePlaylistsBrowseResponse(chartsRawJson)
+                    val prioritizedChartPlaylist = chartPlaylists.firstOrNull { playlist ->
+                        val titleLower = playlist.title.lowercase(Locale.ROOT)
+                        "top" in titleLower ||
+                            "canciones" in titleLower ||
+                            "songs" in titleLower ||
+                            "éxitos" in titleLower ||
+                            "exitos" in titleLower ||
+                            "trending" in titleLower ||
+                            "tendencias" in titleLower
+                    } ?: chartPlaylists.firstOrNull()
+
+                    if (prioritizedChartPlaylist != null) {
+                        val chartDetail = fetchCuratedPlaylistDetail(
+                            browseId = prioritizedChartPlaylist.browseId,
+                            fallbackTitle = prioritizedChartPlaylist.title,
+                            maxTracks = limit
+                        ).getOrNull()
+                        chartDetail?.tracks.orEmpty().forEach { track ->
+                            if (collected.size < limit && isValidIndividualTrack(track)) {
+                                collected.putIfAbsent(track.id, track)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Respaldo regional desde FEmusic_explore (tendencias y canciones del momento para `gl`)
+            if (collected.size < limit) {
+                for (useAuth in loginAttempts) {
+                    val exploreRaw = runCatching {
+                        executeWebRemixBrowse(
+                            browseId = BROWSE_EXPLORE,
+                            params = null,
+                            authenticated = useAuth
+                        )
+                    }.getOrNull()
+                    if (!exploreRaw.isNullOrBlank()) {
+                        val exploreTracks = InnerTubeLibraryParser.parseTracksFromBrowseResponse(
+                            rawJson = exploreRaw,
+                            fallbackAlbum = "Tendencias $gl"
+                        )
+                        exploreTracks.forEach { track ->
+                            if (collected.size < limit && isValidIndividualTrack(track)) {
+                                collected.putIfAbsent(track.id, track)
+                            }
+                        }
+                        if (collected.size >= limit) break
+                    }
+                }
+            }
+
+            // 3. Respaldo garantizado: búsqueda oficial de éxitos de la región del dispositivo
+            if (collected.size < 9) {
+                val countryDisplay = Locale("", gl)
+                    .getDisplayCountry(Locale.getDefault())
+                    .takeIf { it.isNotBlank() && !it.equals(gl, ignoreCase = true) }
+                    ?: gl
+                val regionalQuery = if (hl == "es") {
+                    "Top 50 éxitos $countryDisplay"
+                } else {
+                    "Top 50 songs $countryDisplay"
+                }
+                val searched = searchOfficialSongs(query = regionalQuery, limit = limit)
+                    .getOrDefault(emptyList())
+                searched.forEach { track ->
+                    if (collected.size < limit && isValidIndividualTrack(track)) {
+                        collected.putIfAbsent(track.id, track)
+                    }
+                }
+            }
+
+            collected.values.take(limit)
+        }
+    }
+
+    private fun isValidIndividualTrack(track: Track): Boolean {
+        if (track.title.isBlank()) return false
+        val normalizedTitle = track.title.trim().lowercase(Locale.ROOT)
+        if (normalizedTitle == "tus me gusta" ||
+            normalizedTitle == "tus \"me gusta\"" ||
+            normalizedTitle == "música que me gusta" ||
+            normalizedTitle == "musica que me gusta" ||
+            normalizedTitle == "liked songs" ||
+            normalizedTitle == "liked music"
+        ) {
+            return false
+        }
+        return !track.videoId.isNullOrBlank() || track.mediaUri.isNotBlank()
+    }
+
+    /**
      * Ejecuta una petición InnerTube `browse` directa sobre `music.youtube.com/youtubei/v1/browse`
      * con `context.client` configurado en `WEB_REMIX` y un `clientVersion` vigente:
      * - Omite por completo la clave `params` del JSON cuando es nula o está vacía.
@@ -876,16 +1291,27 @@ class InnerTubeXStreamEngine @Inject constructor() {
         forceAlternateFormat: Boolean
     ): List<AudioQuality> {
         if (forceAlternateFormat) {
-            return if (preferOpus) {
-                listOf(AudioQuality.MP4, AudioQuality.AUTO, AudioQuality.HIGH)
-            } else {
-                listOf(AudioQuality.HIGH, AudioQuality.AUTO, AudioQuality.MP4)
+            return when (qualityPreset) {
+                AudioQualityPreset.LOW -> listOf(AudioQuality.MP4, AudioQuality.LOW, AudioQuality.AUTO)
+                AudioQualityPreset.NORMAL -> listOf(AudioQuality.AUTO, AudioQuality.MP4, AudioQuality.LOW)
+                AudioQualityPreset.HIGH -> if (preferOpus) {
+                    listOf(AudioQuality.MP4, AudioQuality.AUTO, AudioQuality.HIGH)
+                } else {
+                    listOf(AudioQuality.HIGH, AudioQuality.AUTO, AudioQuality.MP4)
+                }
             }
         }
-        return when {
-            qualityPreset == AudioQualityPreset.LOW -> listOf(AudioQuality.LOW, AudioQuality.AUTO, AudioQuality.MP4)
-            !preferOpus -> listOf(AudioQuality.MP4, AudioQuality.AUTO, AudioQuality.HIGH)
-            else -> listOf(AudioQuality.HIGH, AudioQuality.MP4, AudioQuality.AUTO)
+        return when (qualityPreset) {
+            // Baja (~48-64 kbps): prioriza el stream de menor bitrate para ahorro de datos
+            AudioQualityPreset.LOW -> listOf(AudioQuality.LOW, AudioQuality.MP4, AudioQuality.AUTO)
+            // Normal (~128 kbps): prioriza M4A/AAC estándar (itag 140 ~128 kbps) antes de escalar
+            AudioQualityPreset.NORMAL -> listOf(AudioQuality.MP4, AudioQuality.AUTO, AudioQuality.LOW)
+            // Alta: prioriza el mayor bitrate disponible (OPUS 160k / AAC 256k según códec preferido)
+            AudioQualityPreset.HIGH -> if (preferOpus) {
+                listOf(AudioQuality.HIGH, AudioQuality.AUTO, AudioQuality.MP4)
+            } else {
+                listOf(AudioQuality.MP4, AudioQuality.HIGH, AudioQuality.AUTO)
+            }
         }
     }
 
@@ -1147,7 +1573,14 @@ class InnerTubeXStreamEngine @Inject constructor() {
         private const val YT_WEB_ORIGIN = "https://www.youtube.com"
         private const val YT_MUSIC_ORIGIN = "https://music.youtube.com"
         private const val YT_MUSIC_BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
+        private const val YT_MUSIC_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
         private const val YT_MUSIC_NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
+        private const val SEARCH_PARAMS_SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
+        private const val SEARCH_PARAMS_SONGS_ALT = "EgWKAQIIAQ=="
+        private const val SEARCH_PARAMS_PLAYLISTS = "EgWKAQIoAWoKEAkQBRAKEAMQBA=="
+        private const val SEARCH_PARAMS_FEATURED_PLAYLISTS = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ="
+        private const val SEARCH_PARAMS_ARTISTS = "EgWKAQIgAWoKEAkQBRAKEAMQBA=="
+        private const val SEARCH_PARAMS_ARTISTS_ALT = "EgWKAQIgAQ=="
         private const val WEB_REMIX_CLIENT_NAME = "WEB_REMIX"
         private const val WEB_REMIX_CLIENT_ID = "67"
         private const val WEB_REMIX_CLIENT_VERSION = "1.20250514.01.00"
@@ -1160,5 +1593,6 @@ class InnerTubeXStreamEngine @Inject constructor() {
         private const val BROWSE_HISTORY = "FEmusic_history"
         private const val BROWSE_MOODS_AND_GENRES = "FEmusic_moods_and_genres"
         private const val BROWSE_EXPLORE = "FEmusic_explore"
+        private const val BROWSE_CHARTS = "FEmusic_charts"
     }
 }

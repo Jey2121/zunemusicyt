@@ -129,6 +129,10 @@ fun SwipeableTrackRow(
         enableDismissFromEndToStart = canSwipeLeft,
         backgroundContent = {
             val direction = dismissState.dismissDirection
+            if (direction == SwipeToDismissBoxValue.Settled) {
+                Box(modifier = Modifier.fillMaxSize())
+                return@SwipeToDismissBox
+            }
             val isRightSwipe = direction == SwipeToDismissBoxValue.StartToEnd
             val isLeftSwipe = direction == SwipeToDismissBoxValue.EndToStart
             val activeAction = when (direction) {

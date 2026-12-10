@@ -1328,7 +1328,8 @@ fun CreateHybridPlaylistSheet(
                 ) {
                     itemsIndexed(
                         items = availableTracks,
-                        key = { _, track -> track.id }
+                        key = { _, track -> track.id },
+                        contentType = { _, _ -> "playlist_picker_track_row" }
                     ) { _, track ->
                         val checked = track.id in selectedTrackIds
                         Row(

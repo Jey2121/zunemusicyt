@@ -148,7 +148,8 @@ fun HomeQuickSearchSheet(
             ) {
                 itemsIndexed(
                     items = results,
-                    key = { _, track -> track.id }
+                    key = { _, track -> track.id },
+                    contentType = { _, _ -> "overlay_track_row" }
                 ) { index, track ->
                     val isCurrent = track.id == activeTrackId
                     Row(

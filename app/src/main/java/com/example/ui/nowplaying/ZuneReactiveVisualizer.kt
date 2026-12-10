@@ -3,18 +3,13 @@ package com.example.ui.nowplaying
 import android.graphics.BlurMaskFilter
 import android.graphics.LinearGradient
 import android.graphics.Shader
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -29,96 +24,209 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.audio.AudioSpectrumSnapshot
+import com.example.playback.LocalSpectrumFlow
+import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZunePalette
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.sin
+
+private const val VISUALIZER_POINTS = 11
+
+/**
+ * Estado mutable interno fuera de Snapshot para amortiguar espectro y fase a 60 fps sin
+ * provocar recomposiciones ni asignaciones en cada fotograma.
+ */
+private class VisualizerRenderState {
+    @Volatile
+    var latestSnapshot: AudioSpectrumSnapshot = AudioSpectrumSnapshot.EMPTY
+
+    var activeGain: Float = 0.14f
+    var smoothedBass: Float = 0f
+    var smoothedMid: Float = 0f
+    var phase: Float = 0f
+
+    val pointsX = FloatArray(VISUALIZER_POINTS)
+    val pointsY = FloatArray(VISUALIZER_POINTS)
+    val backBandInfluences = FloatArray(5)
+    val midBandInfluences = FloatArray(5)
+    val frontBandInfluences = FloatArray(5)
+}
+
+/**
+ * Caché de objetos nativos ([BlurMaskFilter] y [LinearGradient]) indexada por dimensiones
+ * del lienzo para garantizar 0 asignaciones por fotograma dentro de `Canvas`.
+ */
+private class VisualizerPaintCache(
+    private val magentaArgb: Int,
+    private val deepPinkArgb: Int,
+    private val coralArgb: Int,
+    private val orangeArgb: Int
+) {
+    val backPaint = Paint().asFrameworkPaint().apply { isAntiAlias = true }
+    val midPaint = Paint().asFrameworkPaint().apply { isAntiAlias = true }
+    val frontPaint = Paint().asFrameworkPaint().apply { isAntiAlias = true }
+
+    val backPath = Path()
+    val midPath = Path()
+    val frontPath = Path()
+
+    private var cachedWidth = -1f
+    private var cachedHeight = -1f
+    private var cachedDensity = -1f
+
+    fun ensureConfigured(width: Float, height: Float, density: Float) {
+        if (width == cachedWidth && height == cachedHeight && density == cachedDensity) return
+        cachedWidth = width
+        cachedHeight = height
+        cachedDensity = density
+
+        // Radios optimizados para GPU móvil (mantienen el brillo difuminado sin saturar el fill-rate)
+        backPaint.maskFilter = BlurMaskFilter((14f * density).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+        midPaint.maskFilter = BlurMaskFilter((8.5f * density).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+        frontPaint.maskFilter = BlurMaskFilter((4.5f * density).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+
+        backPaint.shader = LinearGradient(
+            0f, height, width, 0f,
+            intArrayOf(magentaArgb, deepPinkArgb, coralArgb, orangeArgb),
+            floatArrayOf(0f, 0.36f, 0.72f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        midPaint.shader = LinearGradient(
+            0f, height * 0.5f, width, height * 0.5f,
+            intArrayOf(magentaArgb, coralArgb, orangeArgb),
+            floatArrayOf(0f, 0.48f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        frontPaint.shader = LinearGradient(
+            0f, height * 0.65f, width, height * 0.35f,
+            intArrayOf(deepPinkArgb, magentaArgb, orangeArgb),
+            floatArrayOf(0f, 0.32f, 1f),
+            Shader.TileMode.CLAMP
+        )
+    }
+}
 
 /**
  * Visualizador de Audio Reactivo estilo Zune dibujado en Compose [Canvas] mediante curvas de Bézier
  * en capas difuminadas con [BlurMaskFilter] y el gradiente icónico Zune (`#EC008C` -> `#F7941D`).
  *
- * Reacciona en tiempo real a graves y medios provenientes de [com.example.audio.ZuneSpectrumAudioProcessor]
- * y desciende suavemente hacia el borde inferior cuando la reproducción está en pausa.
+ * Optimizado para dispositivos físicos:
+ * - Observa [LocalSpectrumFlow] de forma aislada (solo activa el FFT cuando el visualizador está montado).
+ * - Actualiza fase y suavizado exclusivamente en fase de dibujo (`Canvas`) con cero recomposiciones
+ *   y cero asignaciones por fotograma.
+ * - Respeta [LocalAnimationConfig] (si las animaciones están desactivadas, muestra un halo estático).
  */
 @Composable
 fun ZuneReactiveVisualizer(
-    spectrum: AudioSpectrumSnapshot,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
     height: Dp = 84.dp
 ) {
-    // Factor global de visibilidad: se eleva al reproducir y desciende suavemente al pausar
-    val activeGain by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0.14f,
-        animationSpec = if (isPlaying) {
-            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
-        } else {
-            tween(durationMillis = 680, easing = FastOutSlowInEasing)
-        },
-        label = "zune_visualizer_gain"
-    )
+    val spectrumFlow = LocalSpectrumFlow.current
+    val animConfig = LocalAnimationConfig.current
+    val renderState = remember { VisualizerRenderState() }
 
-    // Graves suavizados (impulsan la capa difuminada trasera de mayor volumen)
-    val bassTarget = if (isPlaying) {
-        if (spectrum.isReceivingAudio) {
-            (0.24f + spectrum.bass * 0.76f).coerceIn(0.24f, 1f)
-        } else {
-            0.34f
-        }
-    } else {
-        0f
+    val magentaArgb = remember { ZunePalette.Magenta.toArgb() }
+    val deepPinkArgb = 0xFFE8267E.toInt()
+    val coralArgb = 0xFFFF5E5B.toInt()
+    val orangeArgb = remember { ZunePalette.Orange.toArgb() }
+
+    val paintCache = remember(magentaArgb, orangeArgb) {
+        VisualizerPaintCache(
+            magentaArgb = magentaArgb,
+            deepPinkArgb = deepPinkArgb,
+            coralArgb = coralArgb,
+            orangeArgb = orangeArgb
+        )
     }
-    val animatedBass by animateFloatAsState(
-        targetValue = bassTarget,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-        label = "zune_visualizer_bass"
-    )
 
-    // Medios suavizados (impulsan las crestas frontales más ágiles y luminosas)
-    val midTarget = if (isPlaying) {
-        if (spectrum.isReceivingAudio) {
-            (0.18f + (spectrum.lowMid * 0.45f + spectrum.mid * 0.55f) * 0.82f).coerceIn(0.18f, 1f)
-        } else {
-            0.28f
+    // Solo suscribimos el flujo FFT mientras la reproducción y las animaciones estén activas.
+    // Cuando no está suscrito, ZuneSpectrumAudioProcessor omite por completo el cálculo FFT.
+    LaunchedEffect(spectrumFlow, isPlaying, animConfig.enabled) {
+        if (!isPlaying || !animConfig.enabled) {
+            renderState.latestSnapshot = AudioSpectrumSnapshot.EMPTY
+            return@LaunchedEffect
         }
-    } else {
-        0f
+        spectrumFlow.collect { snapshot ->
+            renderState.latestSnapshot = snapshot
+        }
     }
-    val animatedMid by animateFloatAsState(
-        targetValue = midTarget,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
-        label = "zune_visualizer_mid"
-    )
 
-    // Reloj de fase orgánico que se detiene limpiamente al pausar
-    var phase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+    // Reloj de dibujo leído únicamente dentro de Canvas (0 recomposiciones del Composable)
+    var frameTick by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(isPlaying, animConfig.enabled, animConfig.speedMultiplier) {
+        if (!animConfig.enabled) {
+            renderState.activeGain = if (isPlaying) 0.52f else 0.14f
+            renderState.smoothedBass = if (isPlaying) 0.34f else 0f
+            renderState.smoothedMid = if (isPlaying) 0.28f else 0f
+            frameTick++
+            return@LaunchedEffect
+        }
+
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
-                if (lastNanos != 0L) {
-                    val dtSeconds = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    val velocity = 1.45f + animatedBass * 1.15f + animatedMid * 0.85f
-                    phase = (phase + dtSeconds * velocity) % (2f * PI.toFloat() * 16f)
+                val dt = if (lastNanos == 0L) {
+                    1f / 60f
+                } else {
+                    ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                 }
                 lastNanos = frameNanos
+
+                val snap = renderState.latestSnapshot
+                val gainTarget = if (isPlaying) 1f else 0.14f
+                val bassTarget = if (isPlaying) {
+                    if (snap.isReceivingAudio) {
+                        (0.24f + snap.bass * 0.76f).coerceIn(0.24f, 1f)
+                    } else {
+                        0.34f
+                    }
+                } else {
+                    0f
+                }
+                val midTarget = if (isPlaying) {
+                    if (snap.isReceivingAudio) {
+                        (0.18f + (snap.lowMid * 0.45f + snap.mid * 0.55f) * 0.82f).coerceIn(0.18f, 1f)
+                    } else {
+                        0.28f
+                    }
+                } else {
+                    0f
+                }
+
+                // Suavizado exponencial independiente del framerate
+                val gainAlpha = 1f - exp(-dt * (if (isPlaying) 7.5f else 4.2f))
+                val bandAlpha = 1f - exp(-dt * 12f)
+                renderState.activeGain += (gainTarget - renderState.activeGain) * gainAlpha
+                renderState.smoothedBass += (bassTarget - renderState.smoothedBass) * bandAlpha
+                renderState.smoothedMid += (midTarget - renderState.smoothedMid) * bandAlpha
+
+                if (isPlaying) {
+                    val velocity = (1.45f + renderState.smoothedBass * 1.15f + renderState.smoothedMid * 0.85f) *
+                        animConfig.speedMultiplier
+                    renderState.phase = (renderState.phase + dt * velocity) % (2f * PI.toFloat() * 16f)
+                }
+
+                frameTick++
+            }
+
+            // Al pausar, detenemos el bucle en cuanto las olas hayan descendido por completo
+            if (!isPlaying &&
+                abs(renderState.activeGain - 0.14f) < 0.004f &&
+                renderState.smoothedBass < 0.004f &&
+                renderState.smoothedMid < 0.004f
+            ) {
+                renderState.activeGain = 0.14f
+                renderState.smoothedBass = 0f
+                renderState.smoothedMid = 0f
+                frameTick++
+                break
             }
         }
     }
-
-    val backPaint = remember { Paint().asFrameworkPaint().apply { isAntiAlias = true } }
-    val midPaint = remember { Paint().asFrameworkPaint().apply { isAntiAlias = true } }
-    val frontPaint = remember { Paint().asFrameworkPaint().apply { isAntiAlias = true } }
-
-    val backPath = remember { Path() }
-    val midPath = remember { Path() }
-    val frontPath = remember { Path() }
-
-    val magentaArgb = ZunePalette.Magenta.toArgb()
-    val deepPinkArgb = 0xFFE8267E.toInt()
-    val coralArgb = 0xFFFF5E5B.toInt()
-    val orangeArgb = ZunePalette.Orange.toArgb()
 
     Canvas(
         modifier = modifier
@@ -126,121 +234,108 @@ fun ZuneReactiveVisualizer(
             .height(height)
             .testTag("now_playing_reactive_visualizer")
     ) {
+        // Lectura en fase de dibujo para invalidar solo el Canvas sin recomponer el árbol
+        @Suppress("UNUSED_EXPRESSION")
+        frameTick
+
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
 
-        val bands = spectrum.bands
+        paintCache.ensureConfigured(w, h, density)
+
+        val activeGain = renderState.activeGain
+        val animatedBass = renderState.smoothedBass
+        val animatedMid = renderState.smoothedMid
+        val phase = renderState.phase
+        val bands = renderState.latestSnapshot.bands
+
         fun bandAt(index: Int): Float {
             if (!isPlaying) return 0f
-            return bands.getOrElse(index) { 0f }
+            return if (index < bands.size) bands[index] else 0f
         }
 
         // Capa 1 (fondo): Halo amplio y difuminado reactivo principalmente a graves
-        val backBlur = (24.dp.toPx()).coerceAtLeast(1f)
-        backPaint.maskFilter = BlurMaskFilter(backBlur, BlurMaskFilter.Blur.NORMAL)
-        backPaint.alpha = ((0.58f + animatedBass * 0.28f) * activeGain * 255f).toInt().coerceIn(28, 235)
-        backPaint.shader = LinearGradient(
-            0f,
-            h,
-            w,
-            0f,
-            intArrayOf(magentaArgb, deepPinkArgb, coralArgb, orangeArgb),
-            floatArrayOf(0f, 0.36f, 0.72f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        paintCache.backPaint.alpha =
+            ((0.58f + animatedBass * 0.28f) * activeGain * 255f).toInt().coerceIn(28, 235)
+        val backBands = renderState.backBandInfluences
+        backBands[0] = bandAt(0) * 0.9f + animatedBass * 0.35f
+        backBands[1] = bandAt(1) * 0.95f + animatedBass * 0.30f
+        backBands[2] = bandAt(2) * 0.85f + animatedMid * 0.25f
+        backBands[3] = bandAt(3) * 0.80f + animatedBass * 0.25f
+        backBands[4] = bandAt(4) * 0.75f + animatedMid * 0.25f
 
         buildBezierWavePath(
-            path = backPath,
+            path = paintCache.backPath,
             width = w,
             height = h,
             baseLiftRatio = (0.14f + animatedBass * 0.56f) * activeGain,
             waveAmplitude = h * (0.10f + animatedBass * 0.24f) * activeGain,
             phase = phase * 0.78f,
             frequency = 1.35f,
-            bandInfluences = floatArrayOf(
-                bandAt(0) * 0.9f + animatedBass * 0.35f,
-                bandAt(1) * 0.95f + animatedBass * 0.30f,
-                bandAt(2) * 0.85f + animatedMid * 0.25f,
-                bandAt(3) * 0.80f + animatedBass * 0.25f,
-                bandAt(4) * 0.75f + animatedMid * 0.25f
-            )
+            bandInfluences = backBands,
+            pointsX = renderState.pointsX,
+            pointsY = renderState.pointsY
         )
 
         // Capa 2 (intermedia): Cuerpo vibrante magenta -> naranja reactivo a graves y medios
-        val midBlur = (15.dp.toPx()).coerceAtLeast(1f)
-        midPaint.maskFilter = BlurMaskFilter(midBlur, BlurMaskFilter.Blur.NORMAL)
-        midPaint.alpha = ((0.68f + animatedMid * 0.24f) * activeGain * 255f).toInt().coerceIn(34, 245)
-        midPaint.shader = LinearGradient(
-            0f,
-            h * 0.5f,
-            w,
-            h * 0.5f,
-            intArrayOf(magentaArgb, coralArgb, orangeArgb),
-            floatArrayOf(0f, 0.48f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        paintCache.midPaint.alpha =
+            ((0.68f + animatedMid * 0.24f) * activeGain * 255f).toInt().coerceIn(34, 245)
+        val midBands = renderState.midBandInfluences
+        midBands[0] = bandAt(1) * 0.85f + animatedBass * 0.25f
+        midBands[1] = bandAt(2) * 0.95f + animatedMid * 0.30f
+        midBands[2] = bandAt(3) * 1.00f + animatedMid * 0.35f
+        midBands[3] = bandAt(4) * 0.95f + animatedMid * 0.30f
+        midBands[4] = bandAt(5) * 0.85f + animatedMid * 0.25f
 
         buildBezierWavePath(
-            path = midPath,
+            path = paintCache.midPath,
             width = w,
             height = h,
-            baseLiftRatio = (0.10f + (animatedBass * 0.40f + animatedMid * 0.48f) * 0.54f) * activeGain,
-            waveAmplitude = h * (0.08f + animatedMid * 0.22f) * activeGain,
-            phase = -phase * 1.12f + 1.3f,
-            frequency = 1.95f,
-            bandInfluences = floatArrayOf(
-                bandAt(1) * 0.75f + animatedMid * 0.25f,
-                bandAt(3) * 0.90f + animatedMid * 0.30f,
-                bandAt(4) * 0.95f + animatedBass * 0.25f,
-                bandAt(5) * 0.85f + animatedMid * 0.30f,
-                bandAt(2) * 0.75f + animatedBass * 0.20f
-            )
+            baseLiftRatio = (0.10f + (animatedBass * 0.35f + animatedMid * 0.65f) * 0.48f) * activeGain,
+            waveAmplitude = h * (0.09f + animatedMid * 0.22f) * activeGain,
+            phase = -phase * 1.12f + 1.4f,
+            frequency = 1.85f,
+            bandInfluences = midBands,
+            pointsX = renderState.pointsX,
+            pointsY = renderState.pointsY
         )
 
-        // Capa 3 (frente): Cresta luminosa más definida cercana al borde inferior (medios/presencia)
-        val frontBlur = (8.dp.toPx()).coerceAtLeast(1f)
-        frontPaint.maskFilter = BlurMaskFilter(frontBlur, BlurMaskFilter.Blur.NORMAL)
-        frontPaint.alpha = ((0.76f + animatedMid * 0.20f) * activeGain * 255f).toInt().coerceIn(42, 255)
-        frontPaint.shader = LinearGradient(
-            0f,
-            h,
-            w,
-            h * 0.4f,
-            intArrayOf(deepPinkArgb, magentaArgb, orangeArgb),
-            floatArrayOf(0f, 0.32f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        // Capa 3 (frontal): Cresta luminosa más nítida y rápida en medios-agudos
+        paintCache.frontPaint.alpha =
+            ((0.76f + animatedMid * 0.20f) * activeGain * 255f).toInt().coerceIn(40, 250)
+        val frontBands = renderState.frontBandInfluences
+        frontBands[0] = bandAt(2) * 0.85f + animatedMid * 0.25f
+        frontBands[1] = bandAt(4) * 0.95f + animatedMid * 0.32f
+        frontBands[2] = bandAt(5) * 1.05f + animatedMid * 0.35f
+        frontBands[3] = bandAt(6) * 0.95f + animatedMid * 0.28f
+        frontBands[4] = bandAt(7) * 0.85f + animatedMid * 0.22f
 
         buildBezierWavePath(
-            path = frontPath,
+            path = paintCache.frontPath,
             width = w,
             height = h,
-            baseLiftRatio = (0.06f + animatedMid * 0.38f) * activeGain,
-            waveAmplitude = h * (0.05f + animatedMid * 0.16f) * activeGain,
-            phase = phase * 1.48f + 2.6f,
+            baseLiftRatio = (0.07f + animatedMid * 0.38f) * activeGain,
+            waveAmplitude = h * (0.07f + animatedMid * 0.18f) * activeGain,
+            phase = phase * 1.55f + 2.9f,
             frequency = 2.45f,
-            bandInfluences = floatArrayOf(
-                bandAt(2) * 0.7f,
-                bandAt(4) * 0.85f,
-                bandAt(5) * 0.95f,
-                bandAt(6) * 0.85f,
-                bandAt(7) * 0.75f
-            )
+            bandInfluences = frontBands,
+            pointsX = renderState.pointsX,
+            pointsY = renderState.pointsY
         )
 
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
-            native.drawPath(backPath.asAndroidPath(), backPaint)
-            native.drawPath(midPath.asAndroidPath(), midPaint)
-            native.drawPath(frontPath.asAndroidPath(), frontPaint)
+            native.drawPath(paintCache.backPath.asAndroidPath(), paintCache.backPaint)
+            native.drawPath(paintCache.midPath.asAndroidPath(), paintCache.midPaint)
+            native.drawPath(paintCache.frontPath.asAndroidPath(), paintCache.frontPaint)
         }
     }
 }
 
 /**
- * Construye una onda orgánica cerrada hasta el borde inferior utilizando segmentos cúbicos de Bézier
- * modulados por fase temporal y energía real de bandas espectrales.
+ * Construye una silueta orgánica continua anclada al borde inferior utilizando curvas de Bézier
+ * cuadráticas reutilizando búferes preasignados (`pointsX`, `pointsY`) para 0 asignaciones por frame.
  */
 private fun buildBezierWavePath(
     path: Path,
@@ -250,45 +345,47 @@ private fun buildBezierWavePath(
     waveAmplitude: Float,
     phase: Float,
     frequency: Float,
-    bandInfluences: FloatArray
+    bandInfluences: FloatArray,
+    pointsX: FloatArray,
+    pointsY: FloatArray
 ) {
     path.reset()
-    val segments = bandInfluences.size - 1
-    if (segments <= 0) return
-
-    val bleed = width * 0.08f
-    val totalSpan = width + bleed * 2f
-    val stepX = totalSpan / segments
-    val baseY = height * (1f - baseLiftRatio.coerceIn(0.03f, 0.86f))
-
-    val pointsX = FloatArray(segments + 1)
-    val pointsY = FloatArray(segments + 1)
+    val segments = VISUALIZER_POINTS - 1
+    val baseY = height * (1f - baseLiftRatio.coerceIn(0.03f, 0.78f))
+    val overscan = width * 0.08f
+    val span = width + overscan * 2f
 
     for (i in 0..segments) {
-        val x = -bleed + i * stepX
-        val normalized = i.toFloat() / segments.toFloat()
-        // Envolvente suave para acentuar el flujo natural sin cortar bruscamente en los bordes
-        val organicSin = sin(normalized * PI.toFloat() * frequency + phase)
-        val harmonicSin = sin(normalized * PI.toFloat() * (frequency * 1.8f) - phase * 0.7f) * 0.38f
-        val energyLift = bandInfluences[i].coerceIn(0f, 1f) * height * 0.22f
-        val y = (baseY - (organicSin + harmonicSin) * waveAmplitude - energyLift)
-            .coerceIn(height * 0.08f, height * 0.98f)
+        val t = i.toFloat() / segments.toFloat()
+        val x = -overscan + span * t
+
+        // Envolvente suave para acentuar el movimiento orgánico hacia el centro sin cortar los bordes
+        val centerEnvelope = 0.55f + 0.45f * sin(t * PI.toFloat())
+        val bandPos = (t * (bandInfluences.size - 1)).coerceIn(0f, (bandInfluences.size - 1).toFloat())
+        val b0 = bandPos.toInt().coerceIn(0, bandInfluences.lastIndex)
+        val b1 = (b0 + 1).coerceIn(0, bandInfluences.lastIndex)
+        val frac = bandPos - b0
+        val bandEnergy = bandInfluences[b0] * (1f - frac) + bandInfluences[b1] * frac
+
+        val primaryWave = sin(t * PI.toFloat() * 2f * frequency + phase)
+        val secondaryWave = sin(t * PI.toFloat() * 3.4f * frequency - phase * 0.65f) * 0.42f
+        val yOffset = (primaryWave + secondaryWave) * waveAmplitude * centerEnvelope +
+            bandEnergy * height * 0.24f * centerEnvelope
+
         pointsX[i] = x
-        pointsY[i] = y
+        pointsY[i] = (baseY - yOffset).coerceIn(height * 0.08f, height * 0.98f)
     }
 
-    path.moveTo(-bleed, height + 24f)
+    path.moveTo(-overscan, height + 16f)
     path.lineTo(pointsX[0], pointsY[0])
 
     for (i in 0 until segments) {
-        val x0 = pointsX[i]
-        val y0 = pointsY[i]
-        val x1 = pointsX[i + 1]
-        val y1 = pointsY[i + 1]
-        val ctrlX = (x0 + x1) * 0.5f
-        path.cubicTo(ctrlX, y0, ctrlX, y1, x1, y1)
+        val midX = (pointsX[i] + pointsX[i + 1]) * 0.5f
+        val midY = (pointsY[i] + pointsY[i + 1]) * 0.5f
+        path.quadraticTo(pointsX[i], pointsY[i], midX, midY)
     }
 
-    path.lineTo(width + bleed, height + 24f)
+    path.lineTo(pointsX[segments], pointsY[segments])
+    path.lineTo(width + overscan, height + 16f)
     path.close()
 }

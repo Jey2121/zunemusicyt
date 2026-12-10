@@ -782,9 +782,9 @@ private fun DrawScope.drawEditorialArchesArtwork() {
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun GoogleYtMusicWebViewOverlay(
+internal fun GoogleYtMusicWebViewOverlay(
     initialUrl: String,
-    emailHint: String,
+    emailHint: String = "",
     onDismiss: () -> Unit,
     onSessionCaptured: (CapturedGoogleSession) -> Unit
 ) {
@@ -1086,14 +1086,22 @@ private fun GoogleYtMusicWebViewOverlay(
     }
 }
 
-private fun buildGoogleSignInUrl(emailHint: String): String {
-    val builder = Uri.parse("https://accounts.google.com/ServiceLogin").buildUpon()
+internal fun buildGoogleSignInUrl(
+    emailHint: String = "",
+    forceAccountPicker: Boolean = false
+): String {
+    val baseUrl = if (forceAccountPicker) {
+        "https://accounts.google.com/AccountChooser"
+    } else {
+        "https://accounts.google.com/ServiceLogin"
+    }
+    val builder = Uri.parse(baseUrl).buildUpon()
         .appendQueryParameter("service", "youtube")
         .appendQueryParameter("uilel", "3")
-        .appendQueryParameter("passive", "true")
+        .appendQueryParameter("passive", if (forceAccountPicker) "false" else "true")
         .appendQueryParameter("continue", "https://music.youtube.com/")
     val cleanEmail = emailHint.trim()
-    if (cleanEmail.contains("@") && !cleanEmail.contains(" ")) {
+    if (!forceAccountPicker && cleanEmail.contains("@") && !cleanEmail.contains(" ")) {
         builder.appendQueryParameter("Email", cleanEmail)
     }
     return builder.build().toString()

@@ -200,6 +200,10 @@ class ZunePlaybackCache @Inject constructor() {
         resolvedStreams.remove(videoId)
     }
 
+    fun clearAllStreams() {
+        resolvedStreams.clear()
+    }
+
     fun recordPlayedTrack(track: Track) {
         val updated = (listOf(track) + _recentTracks.value.filterNot { it.id == track.id }).take(25)
         _recentTracks.value = updated

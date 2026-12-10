@@ -95,17 +95,22 @@ class ZuneSpectrumAudioProcessor @Inject constructor() : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        // Creamos una vista de solo lectura independiente antes de consumir inputBuffer,
-        // garantizando que el 100% de los bytes PCM lleguen intactos al AudioTrack incluso
-        // si el análisis FFT encuentra un búfer inusual.
-        val readOnlySlice = inputBuffer.asReadOnlyBuffer().order(ByteOrder.nativeOrder())
+        // Solo ejecutamos el análisis FFT cuando hay un observador activo (ej. NowPlayingScreen abierto
+        // con el visualizador activado). Así evitamos CPU innecesario y asignaciones en el hilo de audio.
+        val hasSubscribers = _spectrumFlow.subscriptionCount.value > 0
+        val nowMs = if (hasSubscribers) SystemClock.elapsedRealtime() else 0L
+        val shouldAnalyze = hasSubscribers && (nowMs - lastEmitMs >= EMIT_INTERVAL_MS)
+        val readOnlySlice = if (shouldAnalyze) {
+            inputBuffer.asReadOnlyBuffer().order(ByteOrder.nativeOrder())
+        } else {
+            null
+        }
 
         val outputBuffer = replaceOutputBuffer(remaining)
         outputBuffer.put(inputBuffer)
         outputBuffer.flip()
 
-        val nowMs = SystemClock.elapsedRealtime()
-        if (nowMs - lastEmitMs >= EMIT_INTERVAL_MS) {
+        if (readOnlySlice != null) {
             lastEmitMs = nowMs
             runCatching {
                 analyzePcmWindow(readOnlySlice, readOnlySlice.position(), readOnlySlice.remaining())

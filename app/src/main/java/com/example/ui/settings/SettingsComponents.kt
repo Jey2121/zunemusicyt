@@ -1,18 +1,9 @@
 package com.example.ui.settings
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -51,10 +42,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,7 +57,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -76,18 +64,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.local.preferences.LyricsAnimationStyle
 import com.example.data.local.preferences.TrackSwipeAction
+import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
@@ -153,13 +139,14 @@ internal fun ZuneSettingsSwitch(
     testTag: String,
     modifier: Modifier = Modifier
 ) {
+    val animConfig = LocalAnimationConfig.current
     val trackColor by animateColorAsState(
         targetValue = if (checked) {
             MaterialTheme.colorScheme.primary
         } else {
             MaterialTheme.colorScheme.surfaceContainerHighest
         },
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = animConfig.scaledTween(baseMs = 160),
         label = "zune_switch_track"
     )
     val thumbColor by animateColorAsState(
@@ -168,12 +155,12 @@ internal fun ZuneSettingsSwitch(
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = animConfig.scaledTween(baseMs = 160),
         label = "zune_switch_thumb"
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 18.dp else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = animConfig.scaledSpring(stiffness = Spring.StiffnessMedium),
         label = "zune_switch_offset"
     )
 
@@ -419,178 +406,14 @@ internal fun CrossfadeGradientSlider(
 }
 
 /**
- * Vista previa animada en vivo del estilo de letras sincronizadas (`Simple`, `Desvanecer`, `Fluido`).
- */
-@Composable
-internal fun AnimatedLyricsPreviewCard(
-    style: LyricsAnimationStyle,
-    floatingHighlight: Boolean,
-    showTranslation: Boolean,
-    showRomanization: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val lines = remember {
-        listOf(
-            Triple("Luces de neón", "Neon lights glow", "lu-ses de ne-ón"),
-            Triple("Pulso solar en la oscuridad", "Solar pulse in the dark", "pul-so so-lar"),
-            Triple("Vuelve a elevar en la ciudad", "Rising over the city", "vuel-ve a e-le-var")
-        )
-    }
-    var activeLineIndex by remember { mutableIntStateOf(1) }
-
-    LaunchedEffect(style) {
-        val stepDelay = when (style) {
-            LyricsAnimationStyle.SIMPLE -> 1_700L
-            LyricsAnimationStyle.FADE -> 1_900L
-            LyricsAnimationStyle.FLUID -> 1_500L
-        }
-        while (true) {
-            delay(stepDelay)
-            activeLineIndex = (activeLineIndex + 1) % lines.size
-        }
-    }
-
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val softGlow = ZuneTheme.colors.softPink
-
-    Surface(
-        modifier = modifier
-            .width(176.dp)
-            .height(114.dp)
-            .testTag("settings_lyrics_live_preview"),
-        shape = RoundedCornerShape(16.dp),
-        color = surfaceColor,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceContainerHigh)
-    ) {
-        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            AnimatedContent(
-                targetState = activeLineIndex,
-                transitionSpec = {
-                    when (style) {
-                        LyricsAnimationStyle.SIMPLE -> {
-                            fadeIn(tween(120)) togetherWith fadeOut(tween(100))
-                        }
-                        LyricsAnimationStyle.FADE -> {
-                            fadeIn(tween(520, easing = FastOutSlowInEasing)) togetherWith
-                                fadeOut(tween(420, easing = FastOutSlowInEasing))
-                        }
-                        LyricsAnimationStyle.FLUID -> {
-                            (slideInVertically(
-                                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
-                                initialOffsetY = { it / 3 }
-                            ) + fadeIn(tween(340))) togetherWith
-                                (slideOutVertically(
-                                    animationSpec = tween(260),
-                                    targetOffsetY = { -it / 4 }
-                                ) + fadeOut(tween(240)))
-                        }
-                    }
-                },
-                label = "lyrics_preview_anim"
-            ) { currentIdx ->
-                val prevIdx = (currentIdx - 1 + lines.size) % lines.size
-                val nextIdx = (currentIdx + 1) % lines.size
-                val activeScale by animateFloatAsState(
-                    targetValue = if (style == LyricsAnimationStyle.FLUID) 1.03f else 1f,
-                    animationSpec = spring(stiffness = Spring.StiffnessLow),
-                    label = "lyrics_scale"
-                )
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = lines[prevIdx].first,
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 11.sp,
-                        color = ZuneTheme.colors.mutedMeta.copy(alpha = 0.48f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                scaleX = activeScale
-                                scaleY = activeScale
-                            }
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (floatingHighlight) softGlow else Color.Transparent)
-                            .padding(
-                                horizontal = if (floatingHighlight) 6.dp else 0.dp,
-                                vertical = if (floatingHighlight) 3.dp else 0.dp
-                            )
-                    ) {
-                        Text(
-                            text = lines[currentIdx].first,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp,
-                            lineHeight = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (showTranslation) {
-                            Text(
-                                text = lines[currentIdx].second,
-                                fontFamily = ZuneBodyFontFamily,
-                                fontSize = 9.5.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        } else if (showRomanization) {
-                            Text(
-                                text = lines[currentIdx].third,
-                                fontFamily = ZuneBodyFontFamily,
-                                fontSize = 9.5.sp,
-                                color = ZuneTheme.colors.mutedMeta,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = lines[nextIdx].first,
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp,
-                        color = ZuneTheme.colors.mutedMeta.copy(alpha = 0.72f),
-                        textAlign = TextAlign.End,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(22.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, surfaceColor.copy(alpha = 0.92f))
-                        )
-                    )
-            )
-        }
-    }
-}
-
-/**
  * Mini-wireframe de la barra superior del reproductor.
  */
 @Composable
 internal fun PlayerTopBarWireframe(enabled: Boolean) {
+    val animConfig = LocalAnimationConfig.current
     val barAlpha by animateFloatAsState(
         targetValue = if (enabled) 1f else 0.22f,
-        animationSpec = tween(200),
+        animationSpec = animConfig.scaledTween(200),
         label = "topbar_wireframe_alpha"
     )
     Surface(
@@ -661,13 +484,14 @@ internal fun PlayerTopBarWireframe(enabled: Boolean) {
  */
 @Composable
 internal fun PlayerBottomBarWireframe(enabled: Boolean) {
+    val animConfig = LocalAnimationConfig.current
     val barColor by animateColorAsState(
         targetValue = if (enabled) {
             ZuneTheme.colors.softPink
         } else {
             MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
         },
-        animationSpec = tween(200),
+        animationSpec = animConfig.scaledTween(200),
         label = "bottombar_wireframe_bg"
     )
     Surface(

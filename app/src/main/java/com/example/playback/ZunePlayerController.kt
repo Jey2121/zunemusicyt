@@ -46,6 +46,9 @@ class ZunePlayerController @Inject constructor(
     private val _playbackState = MutableStateFlow(PlaybackUiState())
     val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
 
+    private val _playbackPositionMs = MutableStateFlow(0L)
+    val playbackPositionMs: StateFlow<Long> = _playbackPositionMs.asStateFlow()
+
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
@@ -213,7 +216,7 @@ class ZunePlayerController @Inject constructor(
         val duration = mediaController?.duration?.takeIf { it > 0L }
             ?: _playbackState.value.durationMs
         val clamped = positionMs.coerceIn(0L, duration.coerceAtLeast(0L))
-        _playbackState.update { it.copy(positionMs = clamped) }
+        _playbackPositionMs.value = clamped
         runWhenConnected { controller ->
             if (controller.mediaItemCount > 0) {
                 controller.seekTo(clamped)
@@ -444,6 +447,9 @@ class ZunePlayerController @Inject constructor(
             ?: activeTrack?.durationMs
             ?: 0L
 
+        val currentPos = controller.currentPosition.coerceAtLeast(0L)
+        _playbackPositionMs.value = currentPos
+
         _playbackState.update { state ->
             state.copy(
                 currentTrack = activeTrack ?: state.currentTrack,
@@ -451,7 +457,7 @@ class ZunePlayerController @Inject constructor(
                 currentIndex = currentIdx,
                 isPlaying = controller.isPlaying,
                 isBuffering = controller.playbackState == Player.STATE_BUFFERING,
-                positionMs = controller.currentPosition.coerceAtLeast(0L),
+                positionMs = currentPos,
                 durationMs = duration,
                 isShuffleEnabled = controller.shuffleModeEnabled,
                 repeatMode = when (controller.repeatMode) {
@@ -472,11 +478,14 @@ class ZunePlayerController @Inject constructor(
                 val controller = mediaController
                 if (controller == null || !controller.isPlaying) break
                 val pos = controller.currentPosition.coerceAtLeast(0L)
+                _playbackPositionMs.value = pos
                 val dur = controller.duration.takeIf { it > 0L }
                     ?: _playbackState.value.currentTrack?.durationMs
                     ?: 0L
-                _playbackState.update { state ->
-                    state.copy(positionMs = pos, durationMs = dur)
+                if (dur != _playbackState.value.durationMs) {
+                    _playbackState.update { state ->
+                        state.copy(durationMs = dur)
+                    }
                 }
                 delay(250L)
             }

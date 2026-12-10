@@ -48,9 +48,11 @@
     <string name="home_subtitle">Explora tus carátulas en rotación</string>
     <string name="home_tab_music">Music</string>
     <string name="home_tab_moments">Momentos</string>
-    <string name="home_tab_playlists">Playlists</string>
+    <string name="home_tab_playlists">Colección</string>
     <string name="home_tab_local">Local</string>
     <string name="home_recently_played">Escuchado recientemente</string>
+    <string name="home_most_played">Más escuchadas</string>
+    <string name="home_most_played_empty">No se pudieron cargar los éxitos populares de tu región.</string>
     <string name="home_tracks_count">%1$d pistas</string>
     <string name="home_artists_section">Artistas</string>
     <string name="home_hero_playlist_type">Playlist</string>
@@ -123,6 +125,30 @@
     <string name="local_badge_yt_offline">YT OFFLINE</string>
     <string name="local_refresh_desc">Actualizar biblioteca local</string>
 
+    <!-- Pestaña Colección y Vista de Detalle -->
+    <string name="collection_filter_all">Todo</string>
+    <string name="collection_filter_history">Historial</string>
+    <string name="collection_filter_genres">Géneros</string>
+    <string name="collection_songs">Canciones</string>
+    <string name="collection_playlists">Listas de reproducción</string>
+    <string name="collection_albums">Álbumes</string>
+    <string name="collection_artists">Artistas</string>
+    <string name="collection_recently_added">Añadido recientemente</string>
+    <string name="collection_liked_songs">Tus \"me gusta\"</string>
+    <string name="collection_search_hint">Buscar en %1$s…</string>
+    <string name="collection_sort_date_added">Fecha añadida</string>
+    <string name="collection_sort_title">Título</string>
+    <string name="collection_sort_artist">Artista</string>
+    <string name="collection_sort_duration">Duración</string>
+    <string name="collection_liked_empty">Marca canciones con el ícono de corazón para guardarlas en Tus \"me gusta\".</string>
+    <string name="collection_history_empty">Tu historial aparecerá aquí conforme reproduzcas canciones.</string>
+    <string name="collection_songs_empty">Aún no hay canciones disponibles en este apartado.</string>
+    <string name="collection_albums_empty">Aún no hay álbumes agrupados en tu colección.</string>
+    <string name="collection_artists_empty">Aún no hay artistas disponibles en tu colección.</string>
+    <string name="collection_genres_empty">Aún no hay géneros disponibles en tu colección.</string>
+    <string name="collection_genre_ytm_subtitle">YouTube Music · Playlists curadas</string>
+    <string name="collection_genre_explore_subtitle">Explorar pistas de este género</string>
+
     <!-- Paso 5: Pantalla de Reproducción (Now Playing) -->
     <string name="now_playing_queue_title">Cola de reproducción</string>
     <string name="now_playing_queue_subtitle">%1$d pistas en cola</string>
@@ -157,13 +183,16 @@
     <!-- Paso 6: Pantalla de Ajustes (SettingsScreen) -->
     <string name="settings_title">Settings</string>
     <string name="content_desc_back">Volver</string>
-    <string name="settings_section_account">Cuenta y YouTube Music</string>
-    <string name="settings_account_guest_name">Modo Local</string>
-    <string name="settings_account_guest_subtitle">Sin cuenta conectada</string>
+    <string name="settings_section_account">Cuenta YTMusic</string>
+    <string name="settings_account_guest_name">Invitado</string>
+    <string name="settings_account_guest_subtitle">Inicia sesión para sincronizar YouTube Music</string>
+    <string name="settings_account_signed_in_fallback">Usuario YTMusic</string>
+    <string name="settings_account_ytmusic_connected">Cuenta de YouTube Music conectada</string>
     <string name="settings_account_sign_in">Iniciar sesión</string>
+    <string name="settings_account_switch">Cambiar cuenta</string>
     <string name="settings_account_sign_out">Cerrar sesión</string>
     <string name="settings_offline_title">Modo sin conexión</string>
-    <string name="settings_offline_subtitle">Solo álbumes y pistas descargadas</string>
+    <string name="settings_offline_subtitle">Solo álbumes descargados</string>
 
     <string name="settings_section_appearance">Personalización y Apariencia</string>
     <string name="settings_accent_title">Color de acento</string>
@@ -187,28 +216,24 @@
     <string name="settings_quality_low">Baja</string>
     <string name="settings_quality_normal">Normal</string>
     <string name="settings_quality_high">Alta</string>
-    <string name="settings_quality_low_desc">Ahorro de datos (96 kbps)</string>
-    <string name="settings_quality_normal_desc">Estándar (160 kbps)</string>
-    <string name="settings_quality_high_desc">Alta calidad (OPUS / FLAC)</string>
+    <string name="settings_quality_low_desc">Ahorro de datos (~48–64 kbps)</string>
+    <string name="settings_quality_normal_desc">Estándar (~128 kbps)</string>
+    <string name="settings_quality_high_desc">Máxima calidad (OPUS / AAC)</string>
     <string name="settings_gapless_title">Reproducción sin pausas</string>
     <string name="settings_gapless_subtitle">Transiciones fluidas entre pistas</string>
     <string name="settings_synced_lyrics_title">Letras sincronizadas</string>
     <string name="settings_synced_lyrics_subtitle">Letras en tiempo real</string>
-
-    <string name="settings_section_lyrics">Estilo y animación de letras</string>
-    <string name="settings_lyrics_anim_title">Animación de\nLetras</string>
-    <string name="settings_lyrics_choose_hint">Elige un estilo abajo</string>
-    <string name="settings_lyrics_simple">Simple</string>
-    <string name="settings_lyrics_fade">Desvanecer</string>
-    <string name="settings_lyrics_fluid">Fluido</string>
     <string name="settings_lyrics_floating_title">Letras flotantes</string>
     <string name="settings_lyrics_floating_subtitle">Fondo suave en la línea activa</string>
-    <string name="settings_lyrics_translation_title">Traducción</string>
-    <string name="settings_lyrics_translation_subtitle">Mostrar línea traducida</string>
-    <string name="settings_lyrics_romanization_title">Romanización</string>
-    <string name="settings_lyrics_romanization_subtitle">Lectura fonética bajo la letra</string>
     <string name="settings_lyrics_canvas_title">Canvas</string>
     <string name="settings_lyrics_canvas_subtitle">Visuales y video en movimiento</string>
+    <string name="settings_animations_title">Animaciones</string>
+    <string name="settings_animations_subtitle">Sigue la velocidad de animación de tu teléfono</string>
+    <string name="settings_animations_off">Off</string>
+    <string name="settings_animations_preview_desc">Vista previa de la velocidad de animación</string>
+    <string name="settings_animation_speed_title">Velocidad de animación</string>
+    <string name="settings_animation_speed_slower">más lento</string>
+    <string name="settings_animation_speed_faster">más rápido</string>
 
     <string name="settings_section_layout">Diseño del reproductor</string>
     <string name="settings_topbar_title">Barra superior en el reproductor</string>
@@ -232,16 +257,34 @@
     <string name="settings_swipe_dismiss_subtitle">Desliza hacia abajo en el reproductor</string>
     <string name="settings_swipe_open_title">Abrir deslizando arriba</string>
     <string name="settings_swipe_open_subtitle">Arrastra el minireproductor arriba</string>
-    <string name="settings_mini_player_swipe_title">Gestos en la barra del reproductor</string>
-    <string name="settings_mini_player_swipe_subtitle">Desliza hacia los lados en el mini-reproductor para cambiar de canción</string>
 
-    <!-- Paso 6: Buscador (SearchScreen) -->
+    <!-- Paso 6: Buscador (SearchScreen y ArtistDetailScreen) -->
     <string name="search_screen_title">Buscar</string>
-    <string name="search_filter_hybrid">Híbrido</string>
+    <string name="search_filter_songs">Canciones</string>
+    <string name="search_filter_playlists">Playlists</string>
+    <string name="search_filter_artists">Artistas</string>
     <string name="search_filter_local">Local</string>
-    <string name="search_filter_ytmusic">YouTube Music</string>
     <string name="search_recent_suggestions">Explora rápido</string>
-    <string name="search_empty_prompt">Escribe un artista, canción o álbum para buscar en tu biblioteca local y en YouTube Music.</string>
-    <string name="search_no_results">No se encontraron pistas para \"%1$s\".</string>
-    <string name="search_results_count">%1$d resultados</string>
+    <string name="search_empty_prompt">Busca canciones oficiales, playlists, artistas o música guardada en tu dispositivo.</string>
+    <string name="search_offline_notice">Modo sin conexión activo. Desactívalo en Ajustes para buscar en YouTube Music o cambia a Local.</string>
+    <string name="search_view_local_results">Ver resultados locales</string>
+    <string name="search_no_results">No se encontraron canciones oficiales para \"%1$s\".</string>
+    <string name="search_no_playlists">No se encontraron playlists para \"%1$s\".</string>
+    <string name="search_no_artists">No se encontraron artistas para \"%1$s\".</string>
+    <string name="search_no_local_results">No se encontraron canciones locales para \"%1$s\".</string>
+    <string name="search_results_count">%1$d canciones oficiales</string>
+    <string name="search_local_results_count">%1$d canciones locales</string>
+    <string name="search_top_result">Resultado principal</string>
+    <string name="search_more_songs">Más canciones oficiales</string>
+    <string name="search_section_saved_playlists">Tus playlists</string>
+    <string name="search_section_ytm_playlists">YouTube Music</string>
+    <string name="search_section_artists">Perfiles de artistas</string>
+    <string name="search_badge_saved_playlist">TU LISTA</string>
+    <string name="search_playlist_track_count">%1$d canciones</string>
+    <string name="search_artist_default_subtitle">Artista</string>
+    <string name="artist_detail_play">Reproducir</string>
+    <string name="artist_detail_shuffle">Reproducción aleatoria</string>
+    <string name="artist_detail_top_songs">Canciones principales</string>
+    <string name="artist_detail_playlists">Playlists y selecciones</string>
+    <string name="artist_detail_retry">Reintentar</string>
 </resources>

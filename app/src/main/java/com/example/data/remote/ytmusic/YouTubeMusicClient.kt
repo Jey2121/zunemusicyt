@@ -335,6 +335,18 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     /**
+     * Obtiene los Top Tracks y éxitos populares de YouTube Music correspondientes a la región
+     * (`gl` / configuración regional del dispositivo) del usuario.
+     */
+    suspend fun fetchRegionalTopTracks(limit: Int = 24): Result<List<Track>> =
+        withContext(ioDispatcher) {
+            refreshAuthSnapshotIfEmpty()
+            innerTubeXStreamEngine.fetchRegionalTopTracks(limit = limit).also {
+                persistActiveVisitorDataIfNeeded()
+            }
+        }
+
+    /**
      * Precalienta el motor InnerTubeX (visitorData + caché de cifrado) para acelerar el inicio
      * del primer stream online.
      */
@@ -617,7 +629,10 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     /**
-     * Busca canciones en YouTube Music filtrando resultados en vivo o elementos no reproducibles.
+     * Busca canciones oficiales en YouTube Music priorizando estrictamente el motor InnerTube
+     * (`WEB_REMIX` con filtro `songs` + Resultado principal verificado y ranking por relevancia y
+     * popularidad). Solo si InnerTube directo falla o no devuelve pistas, utiliza NewPipeExtractor
+     * (`MUSIC_SONGS`) aplicando el mismo ordenamiento oficial y carátulas de alta resolución.
      */
     suspend fun searchTracks(
         query: String,
@@ -627,6 +642,18 @@ class YouTubeMusicClient @Inject constructor(
         val cleanedQuery = query.trim()
         if (cleanedQuery.isEmpty()) {
             return@withContext Result.success(emptyList())
+        }
+
+        if (filter == YtMusicSearchFilter.SONGS) {
+            refreshAuthSnapshotIfEmpty()
+            val officialTracks = innerTubeXStreamEngine
+                .searchOfficialSongs(query = cleanedQuery, limit = limit)
+                .getOrNull()
+                .orEmpty()
+            if (officialTracks.isNotEmpty()) {
+                persistActiveVisitorDataIfNeeded()
+                return@withContext Result.success(officialTracks)
+            }
         }
 
         runCatching {
@@ -639,15 +666,107 @@ class YouTubeMusicClient @Inject constructor(
             )
             val searchInfo = SearchInfo.getInfo(youtubeService, queryHandler)
 
-            searchInfo.relatedItems
+            val mappedWithScore = searchInfo.relatedItems
                 .filterIsInstance<StreamInfoItem>()
                 .filter { item ->
                     item.streamType == StreamType.AUDIO_STREAM ||
                         item.streamType == StreamType.VIDEO_STREAM
                 }
                 .filter { item -> item.duration > 0L && !item.url.isNullOrBlank() }
+                .mapIndexedNotNull { idx, item ->
+                    val track = mapSearchItemToTrack(item) ?: return@mapIndexedNotNull null
+                    val score = InnerTubeOfficialSearchParser.scoreFallbackTrack(
+                        query = cleanedQuery,
+                        track = track,
+                        isUploaderVerified = item.isUploaderVerified,
+                        viewCount = item.viewCount,
+                        position = idx
+                    )
+                    track to score
+                }
+
+            mappedWithScore
+                .sortedByDescending { it.second }
+                .distinctBy { it.first.id }
                 .take(limit)
-                .mapNotNull { item -> mapSearchItemToTrack(item) }
+                .map { it.first }
+        }
+    }
+
+    /**
+     * Busca playlists oficiales y de la comunidad en YouTube Music (`WEB_REMIX`).
+     */
+    suspend fun searchPlaylists(
+        query: String,
+        limit: Int = 18
+    ): Result<List<RemoteYouTubePlaylist>> = withContext(ioDispatcher) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.searchPlaylists(query = cleanedQuery, limit = limit).also {
+            persistActiveVisitorDataIfNeeded()
+        }
+    }
+
+    /**
+     * Busca perfiles oficiales de artistas en YouTube Music priorizando InnerTube (`WEB_REMIX`),
+     * con respaldo automático a NewPipeExtractor (`MUSIC_ARTISTS`).
+     */
+    suspend fun searchOfficialArtists(
+        query: String,
+        limit: Int = 18
+    ): Result<List<RemoteSearchArtist>> = withContext(ioDispatcher) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
+
+        refreshAuthSnapshotIfEmpty()
+        val innerTubeArtists = innerTubeXStreamEngine
+            .searchOfficialArtists(query = cleanedQuery, limit = limit)
+            .getOrNull()
+            .orEmpty()
+        if (innerTubeArtists.isNotEmpty()) {
+            persistActiveVisitorDataIfNeeded()
+            return@withContext Result.success(innerTubeArtists)
+        }
+
+        searchArtists(query = cleanedQuery, limit = limit).map { fallbackArtists ->
+            fallbackArtists.map { artist ->
+                val browseId = artist.channelUrl
+                    ?.substringAfter("/channel/", missingDelimiterValue = "")
+                    ?.substringBefore('?')
+                    ?.substringBefore('/')
+                    ?.takeIf { it.startsWith("UC") }
+                    .orEmpty()
+                RemoteSearchArtist(
+                    browseId = browseId.ifBlank { artist.id },
+                    name = artist.name,
+                    subtitle = artist.genre.ifBlank { "Artista" },
+                    avatarUrl = InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(artist.avatarUrl)
+                        ?: artist.avatarUrl
+                )
+            }
+        }
+    }
+
+    /**
+     * Obtiene el detalle completo de un artista (cabecera, top canciones y playlists relacionadas).
+     */
+    suspend fun fetchArtistDetail(
+        browseId: String,
+        fallbackName: String,
+        fallbackSubtitle: String = "",
+        fallbackAvatarUrl: String? = null,
+        maxTracks: Int = 25
+    ): Result<RemoteArtistDetail> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.fetchArtistDetail(
+            browseId = browseId,
+            fallbackName = fallbackName,
+            fallbackSubtitle = fallbackSubtitle,
+            fallbackAvatarUrl = fallbackAvatarUrl,
+            maxTracks = maxTracks
+        ).also {
+            persistActiveVisitorDataIfNeeded()
         }
     }
 
@@ -744,10 +863,12 @@ class YouTubeMusicClient @Inject constructor(
         videoIdOrUrl: String,
         preferOpus: Boolean = true,
         includeSponsorSegments: Boolean = true,
-        forceAlternateFormat: Boolean = false
+        forceAlternateFormat: Boolean = false,
+        qualityPreset: AudioQualityPreset = cachedAudioQuality
     ): Result<ResolvedAudioStream> = withContext(ioDispatcher) {
         runCatching {
             refreshAuthSnapshotIfEmpty()
+            cachedAudioQuality = qualityPreset
             val videoId = extractVideoId(videoIdOrUrl)
                 ?: throw IllegalArgumentException("No se pudo extraer el videoId de: $videoIdOrUrl")
 
@@ -763,14 +884,15 @@ class YouTubeMusicClient @Inject constructor(
             val innerTubeResult = innerTubeXStreamEngine.extractDirectAudioStream(
                 videoId = videoId,
                 preferOpus = preferOpus,
-                qualityPreset = cachedAudioQuality,
+                qualityPreset = qualityPreset,
                 forceAlternateFormat = forceAlternateFormat
             )
 
             val resolvedBase = innerTubeResult.getOrNull()
                 ?: resolveWithNewPipeFallback(
                     videoId = videoId,
-                    preferOpus = if (forceAlternateFormat) !preferOpus else preferOpus
+                    preferOpus = if (forceAlternateFormat) !preferOpus else preferOpus,
+                    qualityPreset = qualityPreset
                 )
 
             // Asegura registro de cabeceras exactas para OkHttpDataSource y descargas offline
@@ -805,7 +927,8 @@ class YouTubeMusicClient @Inject constructor(
      */
     private suspend fun resolveWithNewPipeFallback(
         videoId: String,
-        preferOpus: Boolean
+        preferOpus: Boolean,
+        qualityPreset: AudioQualityPreset
     ): ResolvedAudioStream = coroutineScope {
         ensureInitialized()
         val watchUrl = buildWatchUrl(videoId)
@@ -816,7 +939,8 @@ class YouTubeMusicClient @Inject constructor(
         val streamInfo = streamInfoDeferred.await()
         val candidates = buildOrderedStreamCandidates(
             streamInfo = streamInfo,
-            preferOpus = preferOpus
+            preferOpus = preferOpus,
+            qualityPreset = qualityPreset
         )
         if (candidates.isEmpty()) {
             throw IllegalStateException("No se encontró ningún stream de audio directo para $videoId")
@@ -854,7 +978,8 @@ class YouTubeMusicClient @Inject constructor(
     suspend fun refreshExpiredAudioStream(
         videoIdOrUrl: String,
         preferOpus: Boolean = true,
-        forceAlternateFormat: Boolean = false
+        forceAlternateFormat: Boolean = false,
+        qualityPreset: AudioQualityPreset = cachedAudioQuality
     ): Result<ResolvedAudioStream> {
         extractVideoId(videoIdOrUrl)?.let { id ->
             innerTubeXStreamEngine.clearCachedHeadersForVideo(id)
@@ -863,7 +988,8 @@ class YouTubeMusicClient @Inject constructor(
             videoIdOrUrl = videoIdOrUrl,
             preferOpus = preferOpus,
             includeSponsorSegments = getCachedSponsorSegments(videoIdOrUrl) == null,
-            forceAlternateFormat = forceAlternateFormat
+            forceAlternateFormat = forceAlternateFormat,
+            qualityPreset = qualityPreset
         )
     }
 
@@ -872,10 +998,15 @@ class YouTubeMusicClient @Inject constructor(
      */
     suspend fun resolveTrackForPlayback(
         track: Track,
-        preferOpus: Boolean = true
+        preferOpus: Boolean = true,
+        qualityPreset: AudioQualityPreset = cachedAudioQuality
     ): Result<Pair<Track, ResolvedAudioStream>> {
         val target = track.videoId ?: track.mediaUri
-        return resolveDirectAudioStream(videoIdOrUrl = target, preferOpus = preferOpus).map { resolved ->
+        return resolveDirectAudioStream(
+            videoIdOrUrl = target,
+            preferOpus = preferOpus,
+            qualityPreset = qualityPreset
+        ).map { resolved ->
             val updatedTrack = track.copy(
                 streamUrl = resolved.streamUrl,
                 mimeType = resolved.mimeType,
@@ -1050,7 +1181,8 @@ class YouTubeMusicClient @Inject constructor(
      */
     private fun buildOrderedStreamCandidates(
         streamInfo: StreamInfo,
-        preferOpus: Boolean
+        preferOpus: Boolean,
+        qualityPreset: AudioQualityPreset
     ): List<CandidateAudioSource> {
         val candidates = mutableListOf<CandidateAudioSource>()
 
@@ -1068,10 +1200,14 @@ class YouTubeMusicClient @Inject constructor(
             if (isSurroundOrExotic) return@forEach
 
             val isProgressive = stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
-            val isPreferredCodec = if (preferOpus) {
-                fmt == AudioFormat.OPUS
-            } else {
-                fmt == AudioFormat.M4A || fmt == AudioFormat.AAC
+            val isPreferredCodec = when (qualityPreset) {
+                AudioQualityPreset.LOW -> fmt == AudioFormat.OPUS || fmt == AudioFormat.M4A || fmt == AudioFormat.AAC
+                AudioQualityPreset.NORMAL -> fmt == AudioFormat.M4A || fmt == AudioFormat.AAC || fmt == AudioFormat.OPUS
+                AudioQualityPreset.HIGH -> if (preferOpus) {
+                    fmt == AudioFormat.OPUS
+                } else {
+                    fmt == AudioFormat.M4A || fmt == AudioFormat.AAC
+                }
             }
             val isStandardStereoCodec = fmt == AudioFormat.OPUS ||
                 fmt == AudioFormat.M4A ||
@@ -1082,16 +1218,35 @@ class YouTubeMusicClient @Inject constructor(
             val isDescriptiveOrDubbed = stream.audioTrackType == AudioTrackType.DESCRIPTIVE ||
                 stream.audioTrackType == AudioTrackType.DUBBED
             val bitrateKbps = normalizeBitrateKbps(stream.averageBitrate)
+            val effectiveBitrate = bitrateKbps.takeIf { it > 0 } ?: 128
 
             var score = 0
             if (isProgressive) score += 1_000
             if (isStandardStereoCodec) score += 400
-            if (isPreferredCodec) score += 250
+            if (isPreferredCodec) score += if (qualityPreset == AudioQualityPreset.HIGH) 180 else 60
             if (isOriginalAudio) score += 150
             if (isDescriptiveOrDubbed) score -= 500
             if (stream.audioLocale == null) score += 25
-            // Favorece streams con bitrate estéreo real (96..256 kbps) sin sobrevalorar anomalías
-            score += bitrateKbps.coerceIn(0, 320)
+
+            // Puntaje por bitrate adaptado al preset real seleccionado en Configuración
+            score += when (qualityPreset) {
+                AudioQualityPreset.LOW -> {
+                    // Prioriza ~48-64 kbps para ahorro de datos; penaliza bitrates altos
+                    val distanceFromTarget = kotlin.math.abs(effectiveBitrate - 56)
+                    val rangeBonus = if (effectiveBitrate in 32..80) 320 else 0
+                    rangeBonus + (260 - distanceFromTarget * 2).coerceIn(-250, 260)
+                }
+                AudioQualityPreset.NORMAL -> {
+                    // Prioriza ~128 kbps estándar (ventana 96-144 kbps)
+                    val distanceFromTarget = kotlin.math.abs(effectiveBitrate - 128)
+                    val rangeBonus = if (effectiveBitrate in 96..144) 320 else 0
+                    rangeBonus + (260 - distanceFromTarget * 2).coerceIn(-220, 260)
+                }
+                AudioQualityPreset.HIGH -> {
+                    // Prioriza el mayor bitrate estéreo disponible (OPUS 160k / AAC 256k+)
+                    effectiveBitrate.coerceIn(0, 512) * 2
+                }
+            }
 
             val cleanMime = resolveCleanContainerMime(
                 rawMime = stream.format?.mimeType,
@@ -1208,13 +1363,16 @@ class YouTubeMusicClient @Inject constructor(
     private fun mapSearchItemToTrack(item: StreamInfoItem): Track? {
         val url = item.url ?: return null
         val videoId = extractVideoId(url) ?: return null
-        val bestThumbnail = item.thumbnails
-            .orEmpty()
-            .maxByOrNull { it.width.coerceAtLeast(0) * it.height.coerceAtLeast(0) }
-            ?.url
+        val bestThumbnail = InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(
+            item.thumbnails
+                .orEmpty()
+                .maxByOrNull { it.width.coerceAtLeast(0) * it.height.coerceAtLeast(0) }
+                ?.url
+        )
 
         val rawArtist = item.uploaderName?.trim().orEmpty()
             .removeSuffix(" - Topic")
+            .removeSuffix(" - Tema")
             .trim()
             .ifEmpty { UNKNOWN_ARTIST }
 

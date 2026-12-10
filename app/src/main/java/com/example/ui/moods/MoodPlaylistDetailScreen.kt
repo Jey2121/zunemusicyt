@@ -189,7 +189,7 @@ fun MoodPlaylistDetailScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                item(key = "playlist_detail_top_bar") {
+                item(key = "playlist_detail_top_bar", contentType = "top_bar") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -217,7 +217,7 @@ fun MoodPlaylistDetailScreen(
                     }
                 }
 
-                item(key = "playlist_detail_hero") {
+                item(key = "playlist_detail_hero", contentType = "playlist_hero") {
                     CuratedPlaylistHeroHeader(
                         title = state.title,
                         subtitle = state.subtitle,
@@ -242,7 +242,7 @@ fun MoodPlaylistDetailScreen(
                     )
                 }
 
-                item(key = "playlist_detail_divider") {
+                item(key = "playlist_detail_divider", contentType = "divider") {
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         thickness = 1.dp,
@@ -306,7 +306,8 @@ fun MoodPlaylistDetailScreen(
                     else -> {
                         itemsIndexed(
                             items = state.tracks,
-                            key = { index, track -> "${track.id}_$index" }
+                            key = { index, track -> "${track.id}_$index" },
+                            contentType = { _, _ -> "mood_playlist_track_row" }
                         ) { index, track ->
                             val isCurrent = track.id == playback.currentTrack?.id
                             Box(modifier = Modifier.padding(horizontal = 16.dp)) {

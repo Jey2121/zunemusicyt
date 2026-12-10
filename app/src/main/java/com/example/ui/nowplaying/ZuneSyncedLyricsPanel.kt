@@ -1,8 +1,9 @@
 package com.example.ui.nowplaying
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -49,18 +50,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.lyrics.LyricLine
 import com.example.domain.model.Track
+import com.example.playback.LocalPlaybackPositionFlow
 import com.example.ui.home.LyricsUiState
+import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
@@ -80,7 +83,6 @@ import com.example.ui.theme.ZuneTheme
 internal fun ZuneSyncedLyricsPanel(
     track: Track,
     lyricsState: LyricsUiState,
-    positionMs: Long,
     preferences: ZuneUserPreferences,
     zoneHeight: Dp,
     onSeekTo: (Long) -> Unit,
@@ -95,9 +97,12 @@ internal fun ZuneSyncedLyricsPanel(
     val isEffectivelyLoading = lyricsState.isLoading || isTrackMismatch || lyricsState.trackId == null
     val isSyncedMode = lyricsState.isSynced && lyricsState.lines.isNotEmpty()
 
-    val activeLineIndex by remember(lyricsState.lines, positionMs, isSyncedMode) {
+    // Solo observamos el flujo de posición aquí (y derivamos el índice activo) para que únicamente
+    // se recomponga el bloque de 3 líneas al cambiar de verso, no cada 250 ms.
+    val livePositionMs by LocalPlaybackPositionFlow.current.collectAsStateWithLifecycle()
+    val activeLineIndex by remember(lyricsState.lines, isSyncedMode) {
         derivedStateOf {
-            if (isSyncedMode) findActiveLyricIndex(lyricsState.lines, positionMs) else -1
+            if (isSyncedMode) findActiveLyricIndex(lyricsState.lines, livePositionMs) else -1
         }
     }
 
@@ -237,8 +242,7 @@ internal fun ZuneSyncedLyricsPanel(
                         activeIndex = activeLineIndex.coerceIn(0, lyricsState.lines.lastIndex),
                         activeLineColor = activeLineColor,
                         adjacentLineColor = adjacentLineColor,
-                        showTranslation = preferences.lyricsTranslationEnabled,
-                        showRomanization = preferences.lyricsRomanizationEnabled,
+                        floatingHighlight = preferences.floatingLyricsEnabled,
                         onSeekTo = onSeekTo
                     )
                 }
@@ -248,9 +252,6 @@ internal fun ZuneSyncedLyricsPanel(
                         trackId = track.id,
                         lines = lyricsState.lines,
                         primaryColor = activeLineColor,
-                        secondaryColor = adjacentLineColor,
-                        showTranslation = preferences.lyricsTranslationEnabled,
-                        showRomanization = preferences.lyricsRomanizationEnabled,
                         scrollHeight = (zoneHeight - 54.dp).coerceIn(96.dp, 132.dp)
                     )
                 }
@@ -284,23 +285,27 @@ private fun SyncedThreeLineFocusBlock(
     activeIndex: Int,
     activeLineColor: Color,
     adjacentLineColor: Color,
-    showTranslation: Boolean,
-    showRomanization: Boolean,
+    floatingHighlight: Boolean,
     onSeekTo: (Long) -> Unit
 ) {
+    val animConfig = LocalAnimationConfig.current
     AnimatedContent(
         targetState = activeIndex,
         transitionSpec = {
-            val movingForward = targetState >= initialState
-            val enter = slideInVertically(
-                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
-                initialOffsetY = { fullHeight -> if (movingForward) fullHeight / 3 else -fullHeight / 3 }
-            ) + fadeIn(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
-            val exit = slideOutVertically(
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                targetOffsetY = { fullHeight -> if (movingForward) -fullHeight / 3 else fullHeight / 3 }
-            ) + fadeOut(animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing))
-            enter togetherWith exit
+            if (!animConfig.enabled) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                val movingForward = targetState >= initialState
+                val enter = slideInVertically(
+                    animationSpec = animConfig.scaledTween(280, FastOutSlowInEasing),
+                    initialOffsetY = { fullHeight -> if (movingForward) fullHeight / 3 else -fullHeight / 3 }
+                ) + fadeIn(animationSpec = animConfig.scaledTween(240, FastOutSlowInEasing))
+                val exit = slideOutVertically(
+                    animationSpec = animConfig.scaledTween(220, FastOutSlowInEasing),
+                    targetOffsetY = { fullHeight -> if (movingForward) -fullHeight / 3 else fullHeight / 3 }
+                ) + fadeOut(animationSpec = animConfig.scaledTween(160, FastOutSlowInEasing))
+                enter togetherWith exit
+            }
         },
         label = "now_playing_3line_lyrics_transition",
         modifier = Modifier
@@ -326,10 +331,18 @@ private fun SyncedThreeLineFocusBlock(
 
             // Línea actual activa (grande, negrita, alto contraste)
             if (currentLine != null) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (floatingHighlight) ZuneTheme.colors.softPink else Color.Transparent
+                        )
+                        .padding(
+                            horizontal = if (floatingHighlight) 12.dp else 0.dp,
+                            vertical = if (floatingHighlight) 5.dp else 0.dp
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = currentLine.text,
@@ -346,35 +359,6 @@ private fun SyncedThreeLineFocusBlock(
                             .fillMaxWidth()
                             .testTag("now_playing_lyric_active")
                     )
-
-                    if (showRomanization && !currentLine.romanizedText.isNullOrBlank()) {
-                        Text(
-                            text = currentLine.romanizedText,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontStyle = FontStyle.Italic,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            textAlign = TextAlign.Center,
-                            color = adjacentLineColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (showTranslation && !currentLine.translatedText.isNullOrBlank()) {
-                        Text(
-                            text = currentLine.translatedText,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.5.sp,
-                            lineHeight = 16.sp,
-                            textAlign = TextAlign.Center,
-                            color = adjacentLineColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
 
@@ -433,9 +417,6 @@ private fun StaticPlainLyricsScrollBlock(
     trackId: String,
     lines: List<LyricLine>,
     primaryColor: Color,
-    secondaryColor: Color,
-    showTranslation: Boolean,
-    showRomanization: Boolean,
     scrollHeight: Dp
 ) {
     val listState = rememberLazyListState()
@@ -458,49 +439,21 @@ private fun StaticPlainLyricsScrollBlock(
     ) {
         itemsIndexed(
             items = lines,
-            key = { index, line -> "${index}_${line.text.hashCode()}" }
+            key = { index, line -> "${index}_${line.text.hashCode()}" },
+            contentType = { _, _ -> "plain_lyric_line" }
         ) { index, line ->
-            Column(
+            Text(
+                text = line.text,
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 15.5.sp,
+                lineHeight = 21.sp,
+                textAlign = TextAlign.Center,
+                color = primaryColor.copy(alpha = 0.92f),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("now_playing_lyric_line_$index"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = line.text,
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 15.5.sp,
-                    lineHeight = 21.sp,
-                    textAlign = TextAlign.Center,
-                    color = primaryColor.copy(alpha = 0.92f)
-                )
-
-                if (showRomanization && !line.romanizedText.isNullOrBlank()) {
-                    Text(
-                        text = line.romanizedText,
-                        fontFamily = ZuneBodyFontFamily,
-                        fontStyle = FontStyle.Italic,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        textAlign = TextAlign.Center,
-                        color = secondaryColor
-                    )
-                }
-
-                if (showTranslation && !line.translatedText.isNullOrBlank()) {
-                    Text(
-                        text = line.translatedText,
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 12.5.sp,
-                        lineHeight = 16.sp,
-                        textAlign = TextAlign.Center,
-                        color = secondaryColor
-                    )
-                }
-            }
+                    .testTag("now_playing_lyric_line_$index")
+            )
         }
     }
 }

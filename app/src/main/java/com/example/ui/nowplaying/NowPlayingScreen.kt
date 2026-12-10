@@ -3,12 +3,12 @@ package com.example.ui.nowplaying
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -18,9 +18,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -83,6 +85,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -94,6 +99,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -104,24 +110,25 @@ import com.example.R
 import com.example.audio.AudioOutputDeviceInfo
 import com.example.audio.AudioOutputState
 import com.example.audio.AudioOutputType
-import com.example.audio.AudioSpectrumSnapshot
 import com.example.data.local.preferences.ZuneUserPreferences
-import com.example.data.lyrics.ZuneLyricsRepository
 import com.example.data.repository.HybridPlaylist
 import com.example.domain.model.AudioFormat
 import com.example.domain.model.Track
 import com.example.domain.model.TrackSource
+import com.example.playback.LocalPlaybackPositionFlow
 import com.example.ui.home.AddToPlaylistPickerSheet
 import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.home.LyricsUiState
 import com.example.ui.home.PlaybackUiState
 import com.example.ui.home.ZuneRepeatMode
+import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -140,7 +147,6 @@ import kotlin.math.abs
 @Composable
 fun NowPlayingScreen(
     playback: PlaybackUiState,
-    spectrum: AudioSpectrumSnapshot,
     audioOutputState: AudioOutputState,
     lyricsState: LyricsUiState = LyricsUiState(),
     preferences: ZuneUserPreferences = ZuneUserPreferences(),
@@ -181,23 +187,11 @@ fun NowPlayingScreen(
     var pendingQueueTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
 
-    // Combina las letras recibidas del ViewModel con cualquier enriquecimiento reactivo
-    // (traducción / romanización) completado silenciosamente por ZuneLyricsRepository
-    val liveEnrichedLyrics by ZuneLyricsRepository.liveEnrichedLyricsFlow.collectAsStateWithLifecycle()
-    val effectiveLyricsState = remember(lyricsState, liveEnrichedLyrics, track.id) {
-        val enriched = liveEnrichedLyrics
-        when {
-            enriched != null && enriched.trackId == track.id && (enriched.lines.isNotEmpty() || enriched.isInstrumental) -> {
-                lyricsState.copy(
-                    trackId = enriched.trackId,
-                    lines = enriched.lines,
-                    isSynced = enriched.isSynced,
-                    isInstrumental = enriched.isInstrumental,
-                    isLoading = false
-                )
-            }
-            lyricsState.trackId == track.id -> lyricsState
-            else -> LyricsUiState(
+    val effectiveLyricsState = remember(lyricsState, track.id) {
+        if (lyricsState.trackId == track.id) {
+            lyricsState
+        } else {
+            LyricsUiState(
                 trackId = track.id,
                 isLoading = true
             )
@@ -226,13 +220,94 @@ fun NowPlayingScreen(
     // Cierre natural con el gesto Atrás del sistema
     BackHandler(onBack = onDismiss)
 
-    // Gesto vertical hacia abajo para descartar (activo únicamente cuando swipeDownToDismissPlayer == true)
-    val dragOffsetY = remember { Animatable(0f) }
-    val dismissThresholdPx = with(density) { 128.dp.toPx() }
+    // Gesto vertical hacia abajo para descartar con bloqueo de orientación + NestedScrollConnection:
+    // responde 1:1 sin lanzar corrutinas por píxel y coopera sin conflictos con HorizontalPager y letras.
+    val animConfig = LocalAnimationConfig.current
+    val latestAnimConfig by rememberUpdatedState(animConfig)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestSwipeDownEnabled by rememberUpdatedState(preferences.swipeDownToDismissPlayer)
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    val dismissThresholdPx = with(density) { 108.dp.toPx() }
+    val dismissVelocityPx = with(density) { 820.dp.toPx() }
+
+    val handleVerticalSettle: (Float) -> Unit = remember(dismissThresholdPx, dismissVelocityPx) {
+        { velocityY ->
+            if (dragOffsetY >= dismissThresholdPx || (dragOffsetY > 18f && velocityY >= dismissVelocityPx)) {
+                settleJob?.cancel()
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                latestOnDismiss()
+            } else if (dragOffsetY > 0f) {
+                val startValue = dragOffsetY
+                settleJob?.cancel()
+                settleJob = coroutineScope.launch {
+                    val cfg = latestAnimConfig
+                    if (!cfg.enabled) {
+                        dragOffsetY = 0f
+                    } else {
+                        animate(
+                            initialValue = startValue,
+                            targetValue = 0f,
+                            animationSpec = cfg.scaledSpring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ) { value, _ ->
+                            dragOffsetY = value
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val verticalDragState = rememberDraggableState { delta ->
+        if (!latestSwipeDownEnabled) return@rememberDraggableState
+        settleJob?.cancel()
+        dragOffsetY = (dragOffsetY + delta).coerceAtLeast(0f)
+    }
+
+    val dismissNestedScrollConnection = remember(handleVerticalSettle) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!latestSwipeDownEnabled || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (dragOffsetY > 0f && available.y < 0f) {
+                    settleJob?.cancel()
+                    val previous = dragOffsetY
+                    dragOffsetY = (previous + available.y).coerceAtLeast(0f)
+                    return Offset(0f, dragOffsetY - previous)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!latestSwipeDownEnabled || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (available.y > 0f) {
+                    settleJob?.cancel()
+                    dragOffsetY = (dragOffsetY + available.y).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (latestSwipeDownEnabled && dragOffsetY > 0f) {
+                    handleVerticalSettle(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
 
     LaunchedEffect(preferences.swipeDownToDismissPlayer) {
-        if (!preferences.swipeDownToDismissPlayer && dragOffsetY.value != 0f) {
-            dragOffsetY.snapTo(0f)
+        if (!preferences.swipeDownToDismissPlayer && dragOffsetY != 0f) {
+            settleJob?.cancel()
+            dragOffsetY = 0f
         }
     }
 
@@ -335,11 +410,11 @@ fun NowPlayingScreen(
             )
             isProgrammaticPagerSync = true
             try {
-                if (abs(targetPage - artworkPagerState.currentPage) <= 2) {
+                if (animConfig.enabled && abs(targetPage - artworkPagerState.currentPage) <= 2) {
                     artworkPagerState.animateScrollToPage(
                         page = targetPage,
-                        animationSpec = tween(
-                            durationMillis = 320,
+                        animationSpec = animConfig.scaledTween(
+                            baseMs = 320,
                             easing = FastOutSlowInEasing
                         )
                     )
@@ -366,51 +441,23 @@ fun NowPlayingScreen(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                translationY = if (preferences.swipeDownToDismissPlayer) {
-                    dragOffsetY.value.coerceAtLeast(0f)
+                val activeOffset = if (preferences.swipeDownToDismissPlayer) {
+                    dragOffsetY.coerceAtLeast(0f)
                 } else {
                     0f
                 }
-                val progress = (dragOffsetY.value / (dismissThresholdPx * 3f)).coerceIn(0f, 1f)
+                translationY = activeOffset
+                val progress = (activeOffset / (dismissThresholdPx * 3f)).coerceIn(0f, 1f)
                 alpha = if (preferences.swipeDownToDismissPlayer) 1f - progress * 0.22f else 1f
             }
             .background(backgroundColor)
-            .then(
-                if (preferences.swipeDownToDismissPlayer) {
-                    Modifier.pointerInput(preferences.swipeDownToDismissPlayer) {
-                        detectVerticalDragGestures(
-                            onVerticalDrag = { _, dragAmount ->
-                                val nextOffset = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
-                                coroutineScope.launch {
-                                    dragOffsetY.snapTo(nextOffset)
-                                }
-                            },
-                            onDragEnd = {
-                                if (dragOffsetY.value >= dismissThresholdPx) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onDismiss()
-                                } else {
-                                    coroutineScope.launch {
-                                        dragOffsetY.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            )
-                                        )
-                                    }
-                                }
-                            },
-                            onDragCancel = {
-                                coroutineScope.launch {
-                                    dragOffsetY.animateTo(0f)
-                                }
-                            }
-                        )
-                    }
-                } else {
-                    Modifier
-                }
+            .nestedScroll(dismissNestedScrollConnection)
+            .draggable(
+                state = verticalDragState,
+                orientation = Orientation.Vertical,
+                enabled = preferences.swipeDownToDismissPlayer,
+                onDragStarted = { settleJob?.cancel() },
+                onDragStopped = { velocity -> handleVerticalSettle(velocity) }
             )
             .testTag("now_playing_screen")
     ) {
@@ -424,7 +471,6 @@ fun NowPlayingScreen(
             // Visualizador reactivo en capas difuminadas anclado al borde inferior (controlado desde Ajustes)
             if (preferences.reactiveVisualizerEnabled) {
                 ZuneReactiveVisualizer(
-                    spectrum = spectrum,
                     isPlaying = playback.isPlaying,
                     height = visualizerHeight,
                     modifier = Modifier
@@ -458,7 +504,7 @@ fun NowPlayingScreen(
                             state = artworkPagerState,
                             pagerSnapDistance = PagerSnapDistance.atMost(1),
                             snapPositionalThreshold = 0.28f,
-                            snapAnimationSpec = spring(
+                            snapAnimationSpec = animConfig.scaledSpring(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
                                 stiffness = Spring.StiffnessMediumLow
                             )
@@ -494,7 +540,7 @@ fun NowPlayingScreen(
                                 AsyncImage(
                                     model = ImageRequest.Builder(context)
                                         .data(pageTrack.artworkUri)
-                                        .crossfade(160)
+                                        .crossfade(animConfig.scaledDuration(160))
                                         .build(),
                                     contentDescription = pageTrack.title,
                                     contentScale = ContentScale.Crop,
@@ -530,8 +576,16 @@ fun NowPlayingScreen(
                     // Bloque de letras integrado en el tercio inferior de la carátula (solo visible vía botón de Letras)
                     androidx.compose.animation.AnimatedVisibility(
                         visible = isLyricsVisible,
-                        enter = fadeIn(animationSpec = tween(durationMillis = 240)),
-                        exit = fadeOut(animationSpec = tween(durationMillis = 190)),
+                        enter = if (animConfig.enabled) {
+                            fadeIn(animationSpec = animConfig.scaledTween(240))
+                        } else {
+                            EnterTransition.None
+                        },
+                        exit = if (animConfig.enabled) {
+                            fadeOut(animationSpec = animConfig.scaledTween(190))
+                        } else {
+                            ExitTransition.None
+                        },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
@@ -539,7 +593,6 @@ fun NowPlayingScreen(
                         ZuneSyncedLyricsPanel(
                             track = track,
                             lyricsState = effectiveLyricsState,
-                            positionMs = playback.positionMs,
                             preferences = preferences,
                             zoneHeight = lyricsZoneHeight,
                             onSeekTo = onSeekTo,
@@ -576,20 +629,24 @@ fun NowPlayingScreen(
                             targetState = track,
                             contentKey = { it.id },
                             transitionSpec = {
-                                val goingNext = coverTransitionDirection >= 0
-                                val enter = slideInHorizontally(
-                                    animationSpec = tween(280, easing = FastOutSlowInEasing),
-                                    initialOffsetX = { width ->
-                                        if (goingNext) (width / 6) else -(width / 6)
-                                    }
-                                ) + fadeIn(tween(240, easing = FastOutSlowInEasing))
-                                val exit = slideOutHorizontally(
-                                    animationSpec = tween(200, easing = FastOutSlowInEasing),
-                                    targetOffsetX = { width ->
-                                        if (goingNext) -(width / 6) else (width / 6)
-                                    }
-                                ) + fadeOut(tween(160, easing = FastOutSlowInEasing))
-                                enter togetherWith exit
+                                if (!animConfig.enabled) {
+                                    EnterTransition.None togetherWith ExitTransition.None
+                                } else {
+                                    val goingNext = coverTransitionDirection >= 0
+                                    val enter = slideInHorizontally(
+                                        animationSpec = animConfig.scaledTween(280, FastOutSlowInEasing),
+                                        initialOffsetX = { width ->
+                                            if (goingNext) (width / 6) else -(width / 6)
+                                        }
+                                    ) + fadeIn(animConfig.scaledTween(240, FastOutSlowInEasing))
+                                    val exit = slideOutHorizontally(
+                                        animationSpec = animConfig.scaledTween(200, FastOutSlowInEasing),
+                                        targetOffsetX = { width ->
+                                            if (goingNext) -(width / 6) else (width / 6)
+                                        }
+                                    ) + fadeOut(animConfig.scaledTween(160, FastOutSlowInEasing))
+                                    enter togetherWith exit
+                                }
                             },
                             label = "now_playing_metadata_transition",
                             modifier = Modifier.weight(1f)
@@ -667,7 +724,6 @@ fun NowPlayingScreen(
 
                     // Barra de progreso interactiva con gradiente Zune y tiempos monospace
                     ZuneInteractiveProgressBar(
-                        positionMs = playback.positionMs,
                         durationMs = playback.durationMs.coerceAtLeast(track.durationMs),
                         onSeekTo = onSeekTo
                     )
@@ -831,10 +887,11 @@ fun NowPlayingScreen(
  */
 @Composable
 private fun ZuneInteractiveProgressBar(
-    positionMs: Long,
     durationMs: Long,
     onSeekTo: (Long) -> Unit
 ) {
+    // Aislamiento total: únicamente esta barra observa los ticks de 250 ms del reproductor.
+    val positionMs by LocalPlaybackPositionFlow.current.collectAsStateWithLifecycle()
     val safeDuration = durationMs.coerceAtLeast(1L)
     val liveFraction = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
 
@@ -849,9 +906,10 @@ private fun ZuneInteractiveProgressBar(
         positionMs
     }
 
+    val animConfig = LocalAnimationConfig.current
     val thumbRadius by animateDpAsState(
         targetValue = if (isDragging) 10.dp else 8.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = animConfig.scaledSpring(stiffness = Spring.StiffnessMedium),
         label = "zune_progress_thumb_radius"
     )
     val inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(
@@ -1239,15 +1297,6 @@ private fun NowPlayingScreenPreview() {
                 positionMs = 165_000L,
                 durationMs = 222_000L,
                 repeatMode = ZuneRepeatMode.ALL
-            ),
-            spectrum = AudioSpectrumSnapshot(
-                bass = 0.72f,
-                lowMid = 0.58f,
-                mid = 0.64f,
-                highMid = 0.41f,
-                overall = 0.62f,
-                bands = listOf(0.75f, 0.68f, 0.55f, 0.62f, 0.70f, 0.50f, 0.40f, 0.32f),
-                isReceivingAudio = true
             ),
             audioOutputState = AudioOutputState(
                 activeDevice = AudioOutputDeviceInfo(

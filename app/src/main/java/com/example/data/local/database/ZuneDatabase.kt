@@ -173,18 +173,24 @@ data class RecentlyPlayedEntity(
 
 @Dao
 interface HistoryDao {
-    @Query("SELECT * FROM recently_played_history ORDER BY playedAtEpochMs DESC LIMIT :limit")
+    @Query("SELECT * FROM recently_played_history WHERE playedAtEpochMs > 0 ORDER BY playedAtEpochMs DESC LIMIT :limit")
     fun observeRecentlyPlayed(limit: Int = 30): Flow<List<RecentlyPlayedEntity>>
+
+    @Query("SELECT * FROM recently_played_history WHERE isFavorite = 1 ORDER BY playedAtEpochMs DESC")
+    fun observeFavoriteTracks(): Flow<List<RecentlyPlayedEntity>>
+
+    @Query("SELECT * FROM recently_played_history WHERE trackId = :trackId LIMIT 1")
+    suspend fun getById(trackId: String): RecentlyPlayedEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRecentlyPlayed(entity: RecentlyPlayedEntity)
 
     @Query("UPDATE recently_played_history SET isFavorite = :isFavorite WHERE trackId = :trackId")
-    suspend fun updateFavorite(trackId: String, isFavorite: Boolean)
+    suspend fun updateFavorite(trackId: String, isFavorite: Boolean): Int
 
     @Query(
-        "DELETE FROM recently_played_history WHERE trackId NOT IN (" +
-            "SELECT trackId FROM recently_played_history ORDER BY playedAtEpochMs DESC LIMIT :keepCount" +
+        "DELETE FROM recently_played_history WHERE isFavorite = 0 AND trackId NOT IN (" +
+            "SELECT trackId FROM recently_played_history WHERE playedAtEpochMs > 0 ORDER BY playedAtEpochMs DESC LIMIT :keepCount" +
             ")"
     )
     suspend fun trimHistory(keepCount: Int = 60)

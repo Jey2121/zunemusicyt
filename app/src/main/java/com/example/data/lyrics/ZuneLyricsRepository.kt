@@ -7,33 +7,17 @@ import android.text.Html
 import androidx.compose.runtime.Immutable
 import com.example.data.local.database.LyricsCacheDao
 import com.example.data.local.database.LyricsCacheEntity
-import com.example.data.local.preferences.ZunePreferencesDataStore
 import com.example.data.remote.ytmusic.YouTubeMusicClient
 import com.example.domain.model.AudioFormat
 import com.example.domain.model.Track
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,16 +33,13 @@ import javax.inject.Singleton
 import kotlin.math.abs
 
 /**
- * Línea individual de letra sincronizada o plana con soporte opcional para traducción y romanización.
+ * Línea individual de letra sincronizada o plana.
  */
 @Immutable
 @Serializable
 data class LyricLine(
     val timestampMs: Long,
-    val text: String,
-    val translatedText: String? = null,
-    val romanizedText: String? = null,
-    val translatedLang: String? = null
+    val text: String
 )
 
 /**
@@ -84,28 +65,14 @@ data class TrackLyrics(
  *    o FLAC (Vorbis Comment LYRICS/UNSYNCEDLYRICS).
  * 3. LRCLIB API (`https://lrclib.net/api/get` con respaldo `/api/search`) vía `OkHttpClient`.
  * 4. YouTube Music (subtítulos/letras cronometradas vía `YouTubeMusicClient` / NewPipeExtractor).
- *
- * Además, conecta silenciosamente los interruptores de preferencias:
- * - `lyricsRomanizationEnabled`: genera y cachea en Room la transliteración fonética (`romanizedText`)
- *   para versos con escritura no latina (japonés, coreano, chino, cirílico, árabe, hebreo, griego, etc.).
- * - `lyricsTranslationEnabled`: traduce silenciosamente en segundo plano los versos cuyo idioma difiere
- *   del idioma del dispositivo (`Locale.getDefault().language`) y guarda el resultado en Room.
  */
 @Singleton
 class ZuneLyricsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val lyricsCacheDao: LyricsCacheDao,
-    private val youTubeMusicClient: YouTubeMusicClient,
-    private val preferencesDataStore: ZunePreferencesDataStore
+    private val youTubeMusicClient: YouTubeMusicClient
 ) {
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
-    private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
-
-    @Volatile
-    private var lastActiveTrack: Track? = null
-
-    @Volatile
-    private var lastAllowNetwork: Boolean = true
 
     private val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -121,62 +88,15 @@ class ZuneLyricsRepository @Inject constructor(
         coerceInputValues = true
     }
 
-    init {
-        observeLyricEnrichmentPreferences()
-    }
-
     /**
-     * Observa cambios en `lyricsTranslationEnabled` y `lyricsRomanizationEnabled` para enriquecer
-     * automáticamente en segundo plano la pista activa si el usuario activa alguno de los interruptores
-     * mientras la canción ya está cargada.
-     */
-    private fun observeLyricEnrichmentPreferences() {
-        backgroundScope.launch {
-            preferencesDataStore.preferencesFlow
-                .map { prefs ->
-                    Triple(
-                        prefs.lyricsTranslationEnabled,
-                        prefs.lyricsRomanizationEnabled,
-                        prefs.isOfflineMode
-                    )
-                }
-                .distinctUntilChanged()
-                .collectLatest { (translationEnabled, romanizationEnabled, offlineOnly) ->
-                    val track = lastActiveTrack ?: return@collectLatest
-                    if (!translationEnabled && !romanizationEnabled) return@collectLatest
-                    val allowNet = lastAllowNetwork && !offlineOnly
-                    runCatching {
-                        val enriched = resolveLyricsForTrack(
-                            track = track,
-                            allowNetwork = allowNet,
-                            enableTranslation = translationEnabled,
-                            enableRomanization = romanizationEnabled
-                        )
-                        _liveEnrichedLyricsFlow.value = enriched
-                    }
-                }
-        }
-    }
-
-    /**
-     * Resuelve las letras de [track] siguiendo la cascada automática silenciosa, aplicando
-     * romanización y traducción automática según `ZunePreferencesDataStore` y almacenando todo
-     * en la caché de Room.
+     * Resuelve las letras de [track] siguiendo la cascada automática silenciosa y almacenando
+     * el resultado en la caché de Room.
      */
     suspend fun resolveLyricsForTrack(
         track: Track,
         allowNetwork: Boolean = true,
-        enableTranslation: Boolean? = null,
-        enableRomanization: Boolean? = null,
         forceRefresh: Boolean = false
     ): TrackLyrics = withContext(ioDispatcher) {
-        lastActiveTrack = track
-        lastAllowNetwork = allowNetwork
-
-        val prefs = runCatching { preferencesDataStore.preferencesFlow.first() }.getOrNull()
-        val wantsTranslation = enableTranslation ?: (prefs?.lyricsTranslationEnabled ?: false)
-        val wantsRomanization = enableRomanization ?: (prefs?.lyricsRomanizationEnabled ?: false)
-        val targetLang = resolveDeviceLanguageCode()
         val cacheKey = buildCacheKey(track)
 
         // 0. Caché en Room (si forceRefresh es true, omite entradas vacías negativas para reintentar)
@@ -187,96 +107,52 @@ class ZuneLyricsRepository @Inject constructor(
             }.getOrDefault(emptyList())
 
             if (cachedLines.isNotEmpty() || cached.isInstrumental) {
-                val baseLyrics = TrackLyrics(
+                return@withContext TrackLyrics(
                     trackId = track.id,
                     lines = cachedLines,
                     isSynced = cached.isSynced,
                     isInstrumental = cached.isInstrumental
                 )
-                val (enrichedLines, didMutate) = enrichLinesIfRequested(
-                    lines = baseLyrics.lines,
-                    wantsRomanization = wantsRomanization,
-                    wantsTranslation = wantsTranslation,
-                    targetLang = targetLang,
-                    allowNetwork = allowNetwork
-                )
-                val finalLyrics = baseLyrics.copy(lines = enrichedLines)
-                if (didMutate) {
-                    persistCache(cacheKey, finalLyrics)
-                }
-                _liveEnrichedLyricsFlow.value = finalLyrics
-                return@withContext finalLyrics
             }
 
             if (!allowNetwork || !forceRefresh) {
-                val emptyCached = TrackLyrics(
+                return@withContext TrackLyrics(
                     trackId = track.id,
                     lines = emptyList(),
                     isSynced = false,
                     isInstrumental = false
                 )
-                _liveEnrichedLyricsFlow.value = emptyCached
-                return@withContext emptyCached
             }
         }
 
         // 1. Local: archivo .lrc hermano o letras embebidas en MP3/FLAC
         val localResult = resolveLocalLyrics(track)
         if (localResult != null && localResult.lines.isNotEmpty()) {
-            val (enrichedLines, _) = enrichLinesIfRequested(
-                lines = localResult.lines,
-                wantsRomanization = wantsRomanization,
-                wantsTranslation = wantsTranslation,
-                targetLang = targetLang,
-                allowNetwork = allowNetwork
-            )
-            val finalLyrics = localResult.copy(lines = enrichedLines)
-            persistCache(cacheKey, finalLyrics)
-            _liveEnrichedLyricsFlow.value = finalLyrics
-            return@withContext finalLyrics
+            persistCache(cacheKey, localResult)
+            return@withContext localResult
         }
 
         if (!allowNetwork) {
-            val emptyOffline = TrackLyrics(
+            return@withContext TrackLyrics(
                 trackId = track.id,
                 lines = emptyList(),
                 isSynced = false,
                 isInstrumental = false
             )
-            _liveEnrichedLyricsFlow.value = emptyOffline
-            return@withContext emptyOffline
         }
 
         // 2. LRCLIB API (https://lrclib.net/api/get -> fallback /api/search)
         val lrclibResult = resolveFromLrclib(track)
         if (lrclibResult != null && (lrclibResult.lines.isNotEmpty() || lrclibResult.isInstrumental)) {
-            val (enrichedLines, _) = enrichLinesIfRequested(
-                lines = lrclibResult.lines,
-                wantsRomanization = wantsRomanization,
-                wantsTranslation = wantsTranslation,
-                targetLang = targetLang,
-                allowNetwork = allowNetwork
-            )
-            val finalLyrics = lrclibResult.copy(lines = enrichedLines)
-            persistCache(cacheKey, finalLyrics)
-            _liveEnrichedLyricsFlow.value = finalLyrics
-            return@withContext finalLyrics
+            persistCache(cacheKey, lrclibResult)
+            return@withContext lrclibResult
         }
 
         // 3. YouTube Music (subtítulos/letras cronometradas)
         val ytResult = resolveFromYouTubeMusic(track)
         if (ytResult != null && ytResult.lines.isNotEmpty()) {
-            val (enrichedLines, _) = enrichLinesIfRequested(
-                lines = ytResult.lines,
-                wantsRomanization = wantsRomanization,
-                wantsTranslation = wantsTranslation,
-                targetLang = targetLang,
-                allowNetwork = allowNetwork
-            )
-            val finalLyrics = ytResult.copy(lines = enrichedLines)
-            persistCache(cacheKey, finalLyrics)
-            _liveEnrichedLyricsFlow.value = finalLyrics
-            return@withContext finalLyrics
+            persistCache(cacheKey, ytResult)
+            return@withContext ytResult
         }
 
         val empty = TrackLyrics(
@@ -286,322 +162,7 @@ class ZuneLyricsRepository @Inject constructor(
             isInstrumental = false
         )
         persistCache(cacheKey, empty)
-        _liveEnrichedLyricsFlow.value = empty
         empty
-    }
-
-    // -------------------------------------------------------------------------
-    // Enriquecimiento silencioso: Romanización y Traducción con caché en Room
-    // -------------------------------------------------------------------------
-
-    private fun enrichLinesIfRequested(
-        lines: List<LyricLine>,
-        wantsRomanization: Boolean,
-        wantsTranslation: Boolean,
-        targetLang: String,
-        allowNetwork: Boolean
-    ): Pair<List<LyricLine>, Boolean> {
-        if (lines.isEmpty()) return lines to false
-
-        var current = lines
-        var mutated = false
-
-        // 1. Romanización automática para caracteres no latinos
-        if (wantsRomanization) {
-            val (romanized, romChanged) = applyRomanization(current, allowNetwork = allowNetwork)
-            if (romChanged) {
-                current = romanized
-                mutated = true
-            }
-        }
-
-        // 2. Traducción silenciosa si el idioma difiere del idioma del dispositivo
-        if (wantsTranslation && allowNetwork) {
-            val (translated, transChanged) = applySilentTranslation(current, targetLang = targetLang)
-            if (transChanged) {
-                current = translated
-                mutated = true
-            }
-        }
-
-        return current to mutated
-    }
-
-    private fun applyRomanization(
-        lines: List<LyricLine>,
-        allowNetwork: Boolean
-    ): Pair<List<LyricLine>, Boolean> {
-        var changed = false
-        val localPass = lines.map { line ->
-            if (!line.romanizedText.isNullOrBlank()) {
-                line
-            } else if (!containsNonLatinScript(line.text)) {
-                line
-            } else {
-                val localTranslit = romanizeOnDevice(line.text)
-                if (!localTranslit.isNullOrBlank() && !containsComplexIdeographicScript(localTranslit)) {
-                    changed = true
-                    line.copy(romanizedText = localTranslit)
-                } else {
-                    line
-                }
-            }
-        }
-
-        // Para Kanji japonés, Hanzi chino, tailandés o devanagari, completa silenciosamente vía red
-        if (!allowNetwork) return localPass to changed
-
-        val indicesNeedingRemoteRom = localPass.indices.filter { idx ->
-            val line = localPass[idx]
-            line.romanizedText.isNullOrBlank() && containsNonLatinScript(line.text)
-        }
-        if (indicesNeedingRemoteRom.isEmpty()) return localPass to changed
-
-        val updated = localPass.toMutableList()
-        val batches = indicesNeedingRemoteRom.chunked(ROMANIZE_BATCH_SIZE)
-        for (batchIndices in batches) {
-            val sourceTexts = batchIndices.map { updated[it].text }
-            val remoteResults = fetchRemoteRomanizationBatch(sourceTexts)
-            if (remoteResults != null) {
-                batchIndices.forEachIndexed { localIdx, lineIdx ->
-                    val rom = remoteResults.getOrNull(localIdx)?.trim()
-                    if (!rom.isNullOrBlank() && !rom.equals(updated[lineIdx].text, ignoreCase = true)) {
-                        updated[lineIdx] = updated[lineIdx].copy(romanizedText = rom)
-                        changed = true
-                    }
-                }
-            } else {
-                // Respaldo local parcial si la red falla
-                for (lineIdx in batchIndices) {
-                    val fallback = romanizeOnDevice(updated[lineIdx].text)
-                    if (!fallback.isNullOrBlank()) {
-                        updated[lineIdx] = updated[lineIdx].copy(romanizedText = fallback)
-                        changed = true
-                    }
-                }
-            }
-        }
-
-        return updated to changed
-    }
-
-    private fun applySilentTranslation(
-        lines: List<LyricLine>,
-        targetLang: String
-    ): Pair<List<LyricLine>, Boolean> {
-        val cleanTargetLang = normalizeLanguageCode(targetLang)
-        if (cleanTargetLang.isBlank()) return lines to false
-
-        val indicesNeedingTranslation = lines.indices.filter { idx ->
-            val line = lines[idx]
-            val alreadyCachedForLang = !line.translatedText.isNullOrBlank() &&
-                (line.translatedLang == null || line.translatedLang.equals(cleanTargetLang, ignoreCase = true))
-            !alreadyCachedForLang && line.text.any { it.isLetter() }
-        }
-
-        if (indicesNeedingTranslation.isEmpty()) return lines to false
-
-        // Comprueba rápidamente el idioma de la letra con una muestra antes de traducir todos los lotes
-        val sampleText = indicesNeedingTranslation
-            .take(5)
-            .joinToString("\n") { lines[it].text }
-        val sampleProbe = fetchRemoteTranslationBatch(
-            sourceLines = listOf(sampleText),
-            targetLang = cleanTargetLang
-        )
-        val detectedLang = sampleProbe?.detectedSourceLang?.let(::normalizeLanguageCode)
-        if (detectedLang != null && detectedLang.equals(cleanTargetLang, ignoreCase = true)) {
-            return lines to false
-        }
-
-        val updated = lines.toMutableList()
-        var changed = false
-
-        val batches = buildCharLimitedBatches(indicesNeedingTranslation, updated, MAX_TRANSLATE_BATCH_CHARS, TRANSLATE_BATCH_SIZE)
-        for (batchIndices in batches) {
-            val batchTexts = batchIndices.map { updated[it].text }
-            val batchResult = fetchRemoteTranslationBatch(batchTexts, cleanTargetLang) ?: continue
-            val batchDetected = batchResult.detectedSourceLang?.let(::normalizeLanguageCode)
-            if (batchDetected != null && batchDetected.equals(cleanTargetLang, ignoreCase = true)) {
-                continue
-            }
-
-            batchIndices.forEachIndexed { localIdx, lineIdx ->
-                val translated = batchResult.translatedLines.getOrNull(localIdx)?.trim()
-                val original = updated[lineIdx].text.trim()
-                if (!translated.isNullOrBlank() && !isEffectivelySameText(original, translated)) {
-                    updated[lineIdx] = updated[lineIdx].copy(
-                        translatedText = translated,
-                        translatedLang = cleanTargetLang
-                    )
-                    changed = true
-                }
-            }
-        }
-
-        return updated to changed
-    }
-
-    private fun buildCharLimitedBatches(
-        indices: List<Int>,
-        lines: List<LyricLine>,
-        maxChars: Int,
-        maxLines: Int
-    ): List<List<Int>> {
-        val result = mutableListOf<List<Int>>()
-        var currentBatch = mutableListOf<Int>()
-        var currentChars = 0
-
-        for (idx in indices) {
-            val lineLen = lines[idx].text.length + 2
-            if (currentBatch.isNotEmpty() && (currentBatch.size >= maxLines || currentChars + lineLen > maxChars)) {
-                result += currentBatch
-                currentBatch = mutableListOf()
-                currentChars = 0
-            }
-            currentBatch += idx
-            currentChars += lineLen
-        }
-        if (currentBatch.isNotEmpty()) {
-            result += currentBatch
-        }
-        return result
-    }
-
-    private data class RemoteTranslationBatch(
-        val detectedSourceLang: String?,
-        val translatedLines: List<String>
-    )
-
-    /**
-     * Traduce silenciosamente un lote de versos usando el endpoint gratuito de traducción
-     * (`translate.googleapis.com/translate_a/single`), preservando la alineación línea por línea.
-     */
-    private fun fetchRemoteTranslationBatch(
-        sourceLines: List<String>,
-        targetLang: String
-    ): RemoteTranslationBatch? {
-        if (sourceLines.isEmpty()) return null
-        return runCatching {
-            val payload = sourceLines.joinToString("\n")
-            val url = TRANSLATE_ENDPOINT.toHttpUrl().newBuilder()
-                .addQueryParameter("client", "gtx")
-                .addQueryParameter("sl", "auto")
-                .addQueryParameter("tl", targetLang)
-                .addQueryParameter("dt", "t")
-                .addQueryParameter("q", payload)
-                .build()
-
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", LRCLIB_USER_AGENT)
-                .header("Accept", "application/json")
-                .get()
-                .build()
-
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@runCatching null
-                val body = response.body.string()
-                if (body.isBlank()) return@runCatching null
-
-                val root = json.parseToJsonElement(body).jsonArray
-                val detectedLang = root.getOrNull(2)?.let { elem ->
-                    (elem as? JsonPrimitive)?.contentOrNull
-                }
-                val sentences = root.getOrNull(0)?.jsonArray ?: return@runCatching null
-                val combined = StringBuilder()
-                for (entry in sentences) {
-                    val arr = entry as? JsonArray ?: continue
-                    val chunk = arr.getOrNull(0)?.jsonPrimitive?.contentOrNull
-                    if (!chunk.isNullOrEmpty()) {
-                        combined.append(chunk)
-                    }
-                }
-                val splitLines = combined.toString().split("\n")
-                val aligned = if (splitLines.size == sourceLines.size) {
-                    splitLines
-                } else {
-                    sourceLines.indices.map { i -> splitLines.getOrNull(i).orEmpty() }
-                }
-                RemoteTranslationBatch(
-                    detectedSourceLang = detectedLang,
-                    translatedLines = aligned
-                )
-            }
-        }.getOrNull()
-    }
-
-    /**
-     * Obtiene silenciosamente la romanización fonética (`dt=rm`) para versos en escrituras
-     * ideográficas o complejas (japonés con kanji, chino, tailandés, devanagari, etc.).
-     */
-    private fun fetchRemoteRomanizationBatch(sourceLines: List<String>): List<String>? {
-        if (sourceLines.isEmpty()) return null
-        return runCatching {
-            val payload = sourceLines.joinToString("\n")
-            val url = TRANSLATE_ENDPOINT.toHttpUrl().newBuilder()
-                .addQueryParameter("client", "gtx")
-                .addQueryParameter("sl", "auto")
-                .addQueryParameter("tl", "en")
-                .addQueryParameter("dt", "rm")
-                .addQueryParameter("q", payload)
-                .build()
-
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", LRCLIB_USER_AGENT)
-                .header("Accept", "application/json")
-                .get()
-                .build()
-
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@runCatching null
-                val body = response.body.string()
-                if (body.isBlank()) return@runCatching null
-
-                val root = json.parseToJsonElement(body).jsonArray
-                val sentences = root.getOrNull(0)?.jsonArray ?: return@runCatching null
-                val combined = StringBuilder()
-                for (entry in sentences) {
-                    val arr = entry as? JsonArray ?: continue
-                    val rom = arr.getOrNull(3)?.jsonPrimitive?.contentOrNull
-                        ?: arr.getOrNull(2)?.jsonPrimitive?.contentOrNull
-                    if (!rom.isNullOrBlank()) {
-                        if (combined.isNotEmpty() && !combined.endsWith("\n")) {
-                            combined.append("\n")
-                        }
-                        combined.append(rom)
-                    }
-                }
-                val rawRom = combined.toString().trim()
-                if (rawRom.isEmpty()) return@runCatching null
-
-                val splitLines = rawRom.split("\n")
-                if (splitLines.size == sourceLines.size) {
-                    splitLines
-                } else {
-                    sourceLines.indices.map { i -> splitLines.getOrNull(i).orEmpty() }
-                }
-            }
-        }.getOrNull()
-    }
-
-    private fun resolveDeviceLanguageCode(): String {
-        val raw = Locale.getDefault().language.orEmpty()
-        return normalizeLanguageCode(raw).ifBlank { "es" }
-    }
-
-    private fun normalizeLanguageCode(raw: String): String {
-        return raw.trim()
-            .lowercase(Locale.ROOT)
-            .substringBefore('-')
-            .substringBefore('_')
-    }
-
-    private fun isEffectivelySameText(original: String, translated: String): Boolean {
-        val cleanA = original.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), "")
-        val cleanB = translated.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), "")
-        return cleanA.isNotEmpty() && cleanA == cleanB
     }
 
     private suspend fun persistCache(cacheKey: String, result: TrackLyrics) {
@@ -1396,7 +957,7 @@ class ZuneLyricsRepository @Inject constructor(
     }
 
     // -------------------------------------------------------------------------
-    // Parser LRC / Texto plano + Transliteración fonética en dispositivo
+    // Parser LRC / Texto plano
     // -------------------------------------------------------------------------
 
     private fun parseLrcOrPlain(raw: String, durationMs: Long): Pair<List<LyricLine>, Boolean> {
@@ -1453,11 +1014,10 @@ class ZuneLyricsRepository @Inject constructor(
         val collapsed = mutableListOf<LyricLine>()
         for ((ts, text) in sorted) {
             val prev = collapsed.lastOrNull()
-            if (prev != null && prev.timestampMs == ts && prev.translatedText == null && !prev.text.equals(text, ignoreCase = true)) {
-                collapsed[collapsed.lastIndex] = prev.copy(translatedText = text)
-            } else {
-                collapsed += LyricLine(timestampMs = ts, text = text)
+            if (prev != null && prev.timestampMs == ts && prev.text.equals(text, ignoreCase = true)) {
+                continue
             }
+            collapsed += LyricLine(timestampMs = ts, text = text)
         }
         return collapsed
     }
@@ -1510,97 +1070,6 @@ class ZuneLyricsRepository @Inject constructor(
             .removeSuffix(" - Topic")
             .replace(Regex("\\s+"), " ")
             .trim()
-    }
-
-    /**
-     * Detecta si el texto contiene caracteres de sistemas de escritura no latinos
-     * (japonés, coreano, chino, cirílico, árabe, hebreo, griego, tailandés, devanagari, etc.).
-     */
-    private fun containsNonLatinScript(text: String): Boolean {
-        return text.any { ch ->
-            ch in '\uAC00'..'\uD7A3' || // Coreano Hangul
-                ch in '\u3040'..'\u30FF' || // Japonés Hiragana / Katakana
-                ch in '\u4E00'..'\u9FFF' || // Chino / Kanji CJK
-                ch in '\u0400'..'\u04FF' || // Cirílico
-                ch in '\u0600'..'\u06FF' || // Árabe
-                ch in '\u0590'..'\u05FF' || // Hebreo
-                ch in '\u0370'..'\u03FF' || // Griego
-                ch in '\u0E00'..'\u0E7F' || // Tailandés
-                ch in '\u0900'..'\u097F' // Devanagari
-        }
-    }
-
-    private fun containsComplexIdeographicScript(text: String): Boolean {
-        return text.any { ch ->
-            ch in '\u4E00'..'\u9FFF' || // CJK Kanji / Hanzi
-                ch in '\u0E00'..'\u0E7F' || // Tailandés
-                ch in '\u0900'..'\u097F' // Devanagari
-        }
-    }
-
-    /**
-     * Transliterador fonético ligero en dispositivo para coreano (Hangul), japonés (Hiragana/Katakana),
-     * cirílico, griego, árabe y hebreo.
-     */
-    private fun romanizeOnDevice(text: String): String? {
-        var hasTransliterableScript = false
-        val out = StringBuilder(text.length * 2)
-
-        for (ch in text) {
-            when {
-                ch in '\uAC00'..'\uD7A3' -> {
-                    hasTransliterableScript = true
-                    val code = ch.code - 0xAC00
-                    val lead = code / (21 * 28)
-                    val vowel = (code % (21 * 28)) / 28
-                    val tail = code % 28
-                    out.append(HANGUL_LEADS[lead])
-                    out.append(HANGUL_VOWELS[vowel])
-                    out.append(HANGUL_TAILS[tail])
-                }
-                ch in '\u3040'..'\u309F' || ch in '\u30A0'..'\u30FF' -> {
-                    hasTransliterableScript = true
-                    val normalized = if (ch in '\u30A1'..'\u30F6') (ch.code - 0x60).toChar() else ch
-                    val mapped = HIRAGANA_MAP[normalized]
-                    if (mapped != null) out.append(mapped) else out.append(ch)
-                }
-                ch in '\u0400'..'\u04FF' -> {
-                    hasTransliterableScript = true
-                    val lower = ch.lowercaseChar()
-                    val mapped = CYRILLIC_MAP[lower]
-                    if (mapped != null) {
-                        out.append(if (ch.isUpperCase()) mapped.replaceFirstChar { it.uppercase() } else mapped)
-                    } else {
-                        out.append(ch)
-                    }
-                }
-                ch in '\u0370'..'\u03FF' -> {
-                    hasTransliterableScript = true
-                    val lower = ch.lowercaseChar()
-                    val mapped = GREEK_MAP[lower]
-                    if (mapped != null) {
-                        out.append(if (ch.isUpperCase()) mapped.replaceFirstChar { it.uppercase() } else mapped)
-                    } else {
-                        out.append(ch)
-                    }
-                }
-                ch in '\u0600'..'\u06FF' -> {
-                    hasTransliterableScript = true
-                    val mapped = ARABIC_MAP[ch]
-                    if (mapped != null) out.append(mapped) else out.append(ch)
-                }
-                ch in '\u0590'..'\u05FF' -> {
-                    hasTransliterableScript = true
-                    val mapped = HEBREW_MAP[ch]
-                    if (mapped != null) out.append(mapped) else out.append(ch)
-                }
-                else -> out.append(ch)
-            }
-        }
-
-        if (!hasTransliterableScript) return null
-        val normalized = out.toString().replace(Regex("\\s+"), " ").trim()
-        return normalized.takeIf { it.isNotBlank() && !it.equals(text, ignoreCase = true) }
     }
 
     // -------------------------------------------------------------------------
@@ -1687,23 +1156,9 @@ class ZuneLyricsRepository @Inject constructor(
     )
 
     companion object {
-        private val _liveEnrichedLyricsFlow = MutableStateFlow<TrackLyrics?>(null)
-
-        /**
-         * Flujo reactivo interno con la versión más reciente (traducida y/o romanizada) de las
-         * letras de la pista activa, permitiendo actualizaciones instantáneas en `NowPlayingScreen`
-         * al activar los interruptores de Ajustes sin recargar la canción.
-         */
-        val liveEnrichedLyricsFlow: StateFlow<TrackLyrics?> = _liveEnrichedLyricsFlow.asStateFlow()
-
         private const val LRCLIB_GET_URL = "https://lrclib.net/api/get"
         private const val LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
-        private const val TRANSLATE_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
         private const val LRCLIB_USER_AGENT = "ZuneMusicAndroid/1.0"
-
-        private const val TRANSLATE_BATCH_SIZE = 14
-        private const val MAX_TRANSLATE_BATCH_CHARS = 750
-        private const val ROMANIZE_BATCH_SIZE = 12
 
         private const val MAX_TAG_READ_BYTES = 1_048_576 // 1 MB
         private const val POSITIVE_CACHE_TTL_MS = 14L * 24L * 60L * 60L * 1000L // 14 días
@@ -1719,74 +1174,5 @@ class ZuneLyricsRepository @Inject constructor(
         private val YT_P_MILLIS_REGEX = Regex("<p\\b[^>]*\\bt=\"(\\d+)\"[^>]*>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         private val YT_TEXT_SEC_REGEX = Regex("<text\\b[^>]*\\bstart=\"([\\d.]+)\"[^>]*>(.*?)</text>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         private val TTML_BEGIN_REGEX = Regex("<p\\b[^>]*\\bbegin=\"([^\"]+)\"[^>]*>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-
-        private val HANGUL_LEADS = arrayOf(
-            "g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"
-        )
-        private val HANGUL_VOWELS = arrayOf(
-            "a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"
-        )
-        private val HANGUL_TAILS = arrayOf(
-            "", "k", "k", "k", "n", "n", "n", "t", "l", "l", "l", "l", "l", "l", "l", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"
-        )
-
-        private val HIRAGANA_MAP = mapOf(
-            'あ' to "a", 'い' to "i", 'う' to "u", 'え' to "e", 'お' to "o",
-            'か' to "ka", 'き' to "ki", 'く' to "ku", 'け' to "ke", 'こ' to "ko",
-            'さ' to "sa", 'し' to "shi", 'す' to "su", 'せ' to "se", 'そ' to "so",
-            'た' to "ta", 'ち' to "chi", 'つ' to "tsu", 'て' to "te", 'と' to "to",
-            'な' to "na", 'に' to "ni", 'ぬ' to "nu", 'ね' to "ne", 'の' to "no",
-            'は' to "ha", 'ひ' to "hi", 'ふ' to "fu", 'へ' to "he", 'ほ' to "ho",
-            'ま' to "ma", 'み' to "mi", 'む' to "mu", 'め' to "me", 'も' to "mo",
-            'や' to "ya", 'ゆ' to "yu", 'よ' to "yo",
-            'ら' to "ra", 'り' to "ri", 'る' to "ru", 'れ' to "re", 'ろ' to "ro",
-            'わ' to "wa", 'を' to "o", 'ん' to "n",
-            'が' to "ga", 'ぎ' to "gi", 'ぐ' to "gu", 'げ' to "ge", 'ご' to "go",
-            'ざ' to "za", 'じ' to "ji", 'ず' to "zu", 'ぜ' to "ze", 'ぞ' to "zo",
-            'だ' to "da", 'ぢ' to "ji", 'づ' to "zu", 'で' to "de", 'ど' to "do",
-            'ば' to "ba", 'び' to "bi", 'ぶ' to "bu", 'べ' to "be", 'ぼ' to "bo",
-            'ぱ' to "pa", 'ぴ' to "pi", 'ぷ' to "pu", 'ぺ' to "pe", 'ぽ' to "po",
-            'ぁ' to "a", 'ぃ' to "i", 'ぅ' to "u", 'ぇ' to "e", 'ぉ' to "o",
-            'ゃ' to "ya", 'ゅ' to "yu", 'ょ' to "yo", 'っ' to "", 'ー' to "-"
-        )
-
-        private val CYRILLIC_MAP = mapOf(
-            'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d",
-            'е' to "e", 'ё' to "yo", 'ж' to "zh", 'з' to "z", 'и' to "i",
-            'й' to "y", 'к' to "k", 'л' to "l", 'м' to "m", 'н' to "n",
-            'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t",
-            'у' to "u", 'ф' to "f", 'х' to "kh", 'ц' to "ts", 'ч' to "ch",
-            'ш' to "sh", 'щ' to "shch", 'ъ' to "", 'ы' to "y", 'ь' to "",
-            'э' to "e", 'ю' to "yu", 'я' to "ya"
-        )
-
-        private val GREEK_MAP = mapOf(
-            'α' to "a", 'ά' to "a", 'β' to "v", 'γ' to "g", 'δ' to "d",
-            'ε' to "e", 'έ' to "e", 'ζ' to "z", 'η' to "i", 'ή' to "i",
-            'θ' to "th", 'ι' to "i", 'ί' to "i", 'κ' to "k", 'λ' to "l",
-            'μ' to "m", 'ν' to "n", 'ξ' to "x", 'ο' to "o", 'ό' to "o",
-            'π' to "p", 'ρ' to "r", 'σ' to "s", 'ς' to "s", 'τ' to "t",
-            'υ' to "y", 'ύ' to "y", 'φ' to "f", 'χ' to "ch", 'ψ' to "ps",
-            'ω' to "o", 'ώ' to "o"
-        )
-
-        private val ARABIC_MAP = mapOf(
-            'ا' to "a", 'أ' to "a", 'إ' to "i", 'آ' to "aa", 'ب' to "b",
-            'ت' to "t", 'ث' to "th", 'ج' to "j", 'ح' to "h", 'خ' to "kh",
-            'د' to "d", 'ذ' to "dh", 'ر' to "r", 'ز' to "z", 'س' to "s",
-            'ش' to "sh", 'ص' to "s", 'ض' to "d", 'ط' to "t", 'ظ' to "z",
-            'ع' to "a", 'غ' to "gh", 'ف' to "f", 'ق' to "q", 'ك' to "k",
-            'ل' to "l", 'م' to "m", 'ن' to "n", 'ه' to "h", 'ة' to "a",
-            'و' to "w", 'ي' to "y", 'ى' to "a", 'ء' to "'", 'ئ' to "y", 'ؤ' to "w"
-        )
-
-        private val HEBREW_MAP = mapOf(
-            'א' to "a", 'ב' to "b", 'ג' to "g", 'ד' to "d", 'ה' to "h",
-            'ו' to "v", 'ז' to "z", 'ח' to "ch", 'ט' to "t", 'י' to "y",
-            'כ' to "k", 'ך' to "kh", 'ל' to "l", 'מ' to "m", 'ם' to "m",
-            'נ' to "n", 'ן' to "n", 'ס' to "s", 'ע' to "a", 'פ' to "p",
-            'ף' to "f", 'צ' to "ts", 'ץ' to "ts", 'ק' to "k", 'ר' to "r",
-            'ש' to "sh", 'ת' to "t"
-        )
     }
 }

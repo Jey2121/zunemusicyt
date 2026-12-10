@@ -162,7 +162,7 @@ fun MoodCategoryDetailScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                item(key = "mood_detail_header") {
+                item(key = "mood_detail_header", contentType = "mood_header") {
                     MoodDetailEditorialHeader(
                         title = state.title.ifBlank { state.mood?.title.orEmpty() },
                         totalPlaylists = state.totalPlaylists,
@@ -173,7 +173,7 @@ fun MoodCategoryDetailScreen(
 
                 when {
                     state.isLoading -> {
-                        item(key = "mood_detail_loading") {
+                        item(key = "mood_detail_loading", contentType = "mood_loading") {
                             MoodDetailLoadingCard(
                                 moodTitle = state.title.ifBlank { state.mood?.title.orEmpty() }
                             )
@@ -181,7 +181,7 @@ fun MoodCategoryDetailScreen(
                     }
 
                     !state.errorMessage.isNullOrBlank() && state.sections.isEmpty() -> {
-                        item(key = "mood_detail_error") {
+                        item(key = "mood_detail_error", contentType = "mood_error") {
                             MoodDetailErrorCard(
                                 message = state.errorMessage,
                                 onRetry = onRetry
@@ -190,7 +190,7 @@ fun MoodCategoryDetailScreen(
                     }
 
                     state.sections.isEmpty() -> {
-                        item(key = "mood_detail_empty") {
+                        item(key = "mood_detail_empty", contentType = "mood_empty") {
                             MoodDetailErrorCard(
                                 message = stringResource(R.string.mood_detail_empty),
                                 onRetry = onRetry
@@ -200,7 +200,10 @@ fun MoodCategoryDetailScreen(
 
                     else -> {
                         state.sections.forEachIndexed { sectionIndex, section ->
-                            item(key = "mood_section_${sectionIndex}_${section.title}") {
+                            item(
+                                key = "mood_section_${sectionIndex}_${section.title}",
+                                contentType = "mood_playlist_section"
+                            ) {
                                 MoodCuratedPlaylistSectionBlock(
                                     section = section,
                                     sectionIndex = sectionIndex,

@@ -1,0 +1,604 @@
+package com.example.ui.collection
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.example.R
+import com.example.ui.home.EditorialArtworkCanvas
+import com.example.ui.home.HomeUiState
+import com.example.ui.theme.ZuneBodyFontFamily
+import com.example.ui.theme.ZunePalette
+import com.example.ui.theme.ZuneTheme
+import com.example.ui.theme.ZuneThemeMode
+
+/**
+ * Pestaña "Colección" rediseñada en `HomeScreen`:
+ * - Barra superior de filtros tipo píldora con únicamente: "Todo", "Historial" y "Géneros".
+ * - Cuadrícula 2x2: Canciones, Listas de reproducción, Álbumes y Artistas.
+ * - Dos tarjetas anchas inferiores: Añadido recientemente y Tus "me gusta".
+ * Totalmente adaptada a los temas Claro, Pizarra y AMOLED y al gradiente Zono (`#EC008C` -> `#F7941D`).
+ */
+@Composable
+fun CollectionTabContent(
+    uiState: HomeUiState,
+    isOfflineMode: Boolean,
+    onOpenCategory: (CollectionCategory) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val overview = remember(
+        uiState.localTracks,
+        uiState.downloadedEntries,
+        uiState.playlists,
+        uiState.artists,
+        uiState.favoriteTracks,
+        uiState.listeningHistory,
+        uiState.recentlyPlayed,
+        uiState.moodMoments,
+        isOfflineMode
+    ) {
+        buildCollectionOverviewData(uiState = uiState, isOfflineMode = isOfflineMode)
+    }
+
+    val songsCovers = remember(overview.allSongs) {
+        overview.allSongs.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(2)
+    }
+    val playlistCovers = remember(overview.playlists) {
+        overview.playlists.flatMap { it.coverUris }.distinct().take(2)
+    }
+    val albumCovers = remember(overview.albums) {
+        overview.albums.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(2)
+    }
+    val artistAvatars = remember(overview.artists) {
+        overview.artists.mapNotNull { it.avatarUrl?.takeIf(String::isNotBlank) }.distinct().take(2)
+    }
+    val recentAddedCovers = remember(overview.recentlyAdded) {
+        overview.recentlyAdded.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(2)
+    }
+    val likedBackCover = remember(overview.likedSongs, overview.allSongs) {
+        overview.likedSongs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+            ?: overview.allSongs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .testTag("home_collection_tab_content"),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Barra superior de filtros tipo píldora (únicamente "Todo", "Historial" y "Géneros")
+        CollectionFilterPillBar(
+            onSelectAll = { /* Ya estamos en la vista general "Todo" */ },
+            onOpenHistory = { onOpenCategory(CollectionCategory.HISTORY) },
+            onOpenGenres = { onOpenCategory(CollectionCategory.GENRES) }
+        )
+
+        // 2. Cuadrícula 2x2: Fila 1 (Canciones + Listas de reproducción)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            CollectionSummaryCard(
+                title = stringResource(R.string.collection_songs),
+                count = overview.allSongs.size,
+                onClick = { onOpenCategory(CollectionCategory.SONGS) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(136.dp)
+                    .testTag("collection_card_songs")
+            ) {
+                StackedTiltedThumbnails(
+                    artworkUris = songsCovers,
+                    fallbackStyleStart = 0,
+                    isWide = false
+                )
+            }
+
+            CollectionSummaryCard(
+                title = stringResource(R.string.collection_playlists),
+                count = overview.playlists.size,
+                onClick = { onOpenCategory(CollectionCategory.PLAYLISTS) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(136.dp)
+                    .testTag("collection_card_playlists")
+            ) {
+                StackedTiltedThumbnails(
+                    artworkUris = playlistCovers,
+                    fallbackStyleStart = 2,
+                    isWide = false
+                )
+            }
+        }
+
+        // 3. Cuadrícula 2x2: Fila 2 (Álbumes + Artistas)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            CollectionSummaryCard(
+                title = stringResource(R.string.collection_albums),
+                count = overview.albums.size,
+                onClick = { onOpenCategory(CollectionCategory.ALBUMS) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(136.dp)
+                    .testTag("collection_card_albums")
+            ) {
+                StackedTiltedThumbnails(
+                    artworkUris = albumCovers,
+                    fallbackStyleStart = 4,
+                    isWide = false
+                )
+            }
+
+            CollectionSummaryCard(
+                title = stringResource(R.string.collection_artists),
+                count = overview.artists.size,
+                onClick = { onOpenCategory(CollectionCategory.ARTISTS) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(136.dp)
+                    .testTag("collection_card_artists")
+            ) {
+                StackedCircularArtistThumbnails(
+                    avatarUris = artistAvatars,
+                    fallbackStyleStart = 1
+                )
+            }
+        }
+
+        // 4. Tarjeta ancha inferior 1: Añadido recientemente
+        CollectionSummaryCard(
+            title = stringResource(R.string.collection_recently_added),
+            count = overview.recentlyAdded.size,
+            onClick = { onOpenCategory(CollectionCategory.RECENTLY_ADDED) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(126.dp)
+                .testTag("collection_card_recently_added")
+        ) {
+            StackedTiltedThumbnails(
+                artworkUris = recentAddedCovers,
+                fallbackStyleStart = 3,
+                isWide = true
+            )
+        }
+
+        // 5. Tarjeta ancha inferior 2: Tus "me gusta"
+        CollectionSummaryCard(
+            title = stringResource(R.string.collection_liked_songs),
+            count = overview.likedSongs.size,
+            onClick = { onOpenCategory(CollectionCategory.LIKED_SONGS) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(126.dp)
+                .testTag("collection_card_liked_songs")
+        ) {
+            LikedSongsStackedThumbnails(backArtworkUri = likedBackCover)
+        }
+    }
+}
+
+@Composable
+private fun CollectionFilterPillBar(
+    onSelectAll: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenGenres: () -> Unit
+) {
+    val zuneColors = ZuneTheme.colors
+    val trayColor = when (zuneColors.themeMode) {
+        ZuneThemeMode.LIGHT -> Color(0xFFF3EFF2)
+        ZuneThemeMode.SLATE -> Color(0xFF1A1F2B)
+        ZuneThemeMode.AMOLED -> Color(0xFF101014)
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = trayColor,
+        border = BorderStroke(0.75.dp, zuneColors.hairlineDivider.copy(alpha = 0.7f)),
+        modifier = Modifier.testTag("collection_filter_bar")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CollectionFilterPillChip(
+                label = stringResource(R.string.collection_filter_all),
+                selected = true,
+                onClick = onSelectAll,
+                testTag = "collection_filter_all"
+            )
+            CollectionFilterPillChip(
+                label = stringResource(R.string.collection_filter_history),
+                selected = false,
+                onClick = onOpenHistory,
+                testTag = "collection_filter_history"
+            )
+            CollectionFilterPillChip(
+                label = stringResource(R.string.collection_filter_genres),
+                selected = false,
+                onClick = onOpenGenres,
+                testTag = "collection_filter_genres"
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollectionFilterPillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val zuneColors = ZuneTheme.colors
+    val unselectedFill = when (zuneColors.themeMode) {
+        ZuneThemeMode.LIGHT -> Color.White.copy(alpha = 0.85f)
+        ZuneThemeMode.SLATE -> Color(0xFF252B3B)
+        ZuneThemeMode.AMOLED -> Color(0xFF1B1B21)
+    }
+
+    Box(
+        modifier = Modifier
+            .height(40.dp)
+            .clip(CircleShape)
+            .then(
+                if (selected) {
+                    Modifier.background(zuneColors.accentHorizontalGradient)
+                } else {
+                    Modifier.background(unselectedFill)
+                }
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontFamily = ZuneBodyFontFamily,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontSize = 14.sp,
+            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun CollectionSummaryCard(
+    title: String,
+    count: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailingThumbnails: @Composable () -> Unit
+) {
+    val zuneColors = ZuneTheme.colors
+    val cardShape = RoundedCornerShape(24.dp)
+    val cardContainerColor = when (zuneColors.themeMode) {
+        ZuneThemeMode.LIGHT -> Color(0xFFF6F2F5)
+        ZuneThemeMode.SLATE -> Color(0xFF1D2230)
+        ZuneThemeMode.AMOLED -> Color(0xFF101014)
+    }
+    val countColor = when (zuneColors.themeMode) {
+        ZuneThemeMode.LIGHT -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f)
+        ZuneThemeMode.SLATE -> Color(0xFF9EA5B8)
+        ZuneThemeMode.AMOLED -> Color(0xFF9696A2)
+    }
+
+    Surface(
+        modifier = modifier
+            .clip(cardShape)
+            .clickable(onClick = onClick),
+        shape = cardShape,
+        color = cardContainerColor,
+        border = BorderStroke(
+            width = 0.75.dp,
+            color = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.55f else 0.8f)
+        )
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Miniaturas apiladas / inclinadas recortadas limpiamente contra la esquina inferior derecha
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+            ) {
+                trailingThumbnails()
+            }
+
+            // Título superior y contador grande inferior izquierdo
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = title,
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    letterSpacing = (-0.3).sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = count.toString(),
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 36.sp,
+                    lineHeight = 38.sp,
+                    letterSpacing = (-1.0).sp,
+                    color = countColor,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StackedTiltedThumbnails(
+    artworkUris: List<String>,
+    fallbackStyleStart: Int,
+    isWide: Boolean
+) {
+    val context = LocalContext.current
+    val thumbSize = if (isWide) 78.dp else 62.dp
+    val containerWidth = if (isWide) 144.dp else 104.dp
+    val containerHeight = if (isWide) 84.dp else 68.dp
+    val thumbShape = RoundedCornerShape(14.dp)
+    val backUri = artworkUris.getOrNull(1)
+    val frontUri = artworkUris.getOrNull(0)
+
+    Box(
+        modifier = Modifier.size(width = containerWidth, height = containerHeight),
+        contentAlignment = Alignment.BottomEnd
+    ) {
+        // Miniatura trasera inclinada hacia la izquierda
+        Box(
+            modifier = Modifier
+                .offset(x = if (isWide) (-46).dp else (-32).dp, y = 10.dp)
+                .rotate(-8f)
+                .size(thumbSize)
+                .clip(thumbShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            EditorialArtworkCanvas(
+                styleIndex = fallbackStyleStart + 1,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!backUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(backUri)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            // Velo suave de profundidad en la tarjeta trasera
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.24f))
+            )
+        }
+
+        // Miniatura frontal inclinada ligeramente a la derecha
+        Box(
+            modifier = Modifier
+                .offset(x = (-4).dp, y = 8.dp)
+                .rotate(5f)
+                .size(thumbSize)
+                .shadow(6.dp, thumbShape, clip = false)
+                .clip(thumbShape)
+                .border(0.75.dp, Color.White.copy(alpha = 0.16f), thumbShape)
+        ) {
+            EditorialArtworkCanvas(
+                styleIndex = fallbackStyleStart,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!frontUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(frontUri)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StackedCircularArtistThumbnails(
+    avatarUris: List<String>,
+    fallbackStyleStart: Int
+) {
+    val context = LocalContext.current
+    val backUri = avatarUris.getOrNull(1)
+    val frontUri = avatarUris.getOrNull(0)
+
+    Box(
+        modifier = Modifier.size(width = 104.dp, height = 68.dp),
+        contentAlignment = Alignment.BottomEnd
+    ) {
+        // Avatar trasero circular
+        Box(
+            modifier = Modifier
+                .offset(x = (-32).dp, y = 10.dp)
+                .size(60.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            EditorialArtworkCanvas(
+                styleIndex = fallbackStyleStart + 2,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!backUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(backUri)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.22f))
+            )
+        }
+
+        // Avatar frontal circular superpuesto
+        Box(
+            modifier = Modifier
+                .offset(x = (-4).dp, y = 10.dp)
+                .size(62.dp)
+                .shadow(6.dp, CircleShape, clip = false)
+                .clip(CircleShape)
+                .border(1.5.dp, MaterialTheme.colorScheme.surface.copy(alpha = 0.35f), CircleShape)
+        ) {
+            EditorialArtworkCanvas(
+                styleIndex = fallbackStyleStart,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!frontUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(frontUri)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LikedSongsStackedThumbnails(
+    backArtworkUri: String?
+) {
+    val context = LocalContext.current
+    val thumbShape = RoundedCornerShape(16.dp)
+    val zonoHeartGradient = remember {
+        Brush.linearGradient(
+            colors = listOf(
+                ZunePalette.Magenta,
+                Color(0xFFE0356B),
+                ZunePalette.Orange
+            )
+        )
+    }
+
+    Box(
+        modifier = Modifier.size(width = 148.dp, height = 86.dp),
+        contentAlignment = Alignment.BottomEnd
+    ) {
+        // Carátula trasera inclinada
+        Box(
+            modifier = Modifier
+                .offset(x = (-48).dp, y = 10.dp)
+                .rotate(-8f)
+                .size(78.dp)
+                .clip(thumbShape)
+        ) {
+            EditorialArtworkCanvas(
+                styleIndex = 5,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!backArtworkUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(backArtworkUri)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
+            )
+        }
+
+        // Tarjeta destacada frontal con degradado Zono (#EC008C -> #F7941D) y corazón blanco
+        Box(
+            modifier = Modifier
+                .offset(x = (-4).dp, y = 8.dp)
+                .rotate(6f)
+                .size(80.dp)
+                .shadow(8.dp, thumbShape, clip = false)
+                .clip(thumbShape)
+                .background(zonoHeartGradient)
+                .border(0.8.dp, Color.White.copy(alpha = 0.25f), thumbShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.FavoriteBorder,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier
+                    .size(34.dp)
+                    .offset(x = 2.dp, y = (-2).dp)
+            )
+        }
+    }
+}

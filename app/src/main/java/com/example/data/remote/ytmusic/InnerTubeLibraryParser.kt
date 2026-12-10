@@ -865,7 +865,7 @@ object InnerTubeLibraryParser {
                 }
             }
         }
-        return bestUrl
+        return InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(bestUrl)
     }
 
     fun parseDurationMs(durationText: String?): Long {

@@ -4,22 +4,25 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,7 +40,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
@@ -47,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -68,7 +74,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,11 +86,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -95,6 +106,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -105,11 +117,16 @@ import com.example.data.repository.MoodMoment
 import com.example.domain.model.AudioFormat
 import com.example.domain.model.Track
 import com.example.domain.model.TrackSource
+import com.example.playback.LocalPlaybackPositionFlow
+import com.example.ui.collection.CollectionCategory
+import com.example.ui.collection.CollectionTabContent
+import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 import com.example.ui.theme.ZuneThemeMode
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -150,7 +167,9 @@ fun HomeScreen(
     onClearStatusMessage: () -> Unit,
     onNotifyMessage: (String) -> Unit = {},
     onRetryRecentlyPlayed: () -> Unit = onRefreshLocalLibrary,
+    onRetryMostPlayed: () -> Unit = {},
     onRetryMoodCategories: () -> Unit = {},
+    onOpenCollectionCategory: (CollectionCategory) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
@@ -189,10 +208,12 @@ fun HomeScreen(
     val combinedPlaylistCandidates = remember(
         uiState.allOfflineEntries,
         uiState.recentlyPlayed,
+        uiState.mostPlayedTracks,
         uiState.activeMoodTracks
     ) {
         (uiState.allOfflineEntries.map { it.track } +
             uiState.recentlyPlayed +
+            uiState.mostPlayedTracks +
             uiState.activeMoodTracks).distinctBy { it.id }
     }
 
@@ -215,11 +236,17 @@ fun HomeScreen(
             }
         }
     ) { innerPadding ->
+        val homeListState = rememberLazyListState()
+        val isHeroVisible by remember {
+            derivedStateOf { homeListState.firstVisibleItemIndex == 0 }
+        }
+
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
+                state = homeListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 640.dp),
@@ -228,9 +255,10 @@ fun HomeScreen(
                 )
             ) {
                 // 1 y 2. Carrusel Hero automático + Header flotante + Bloque "Tu música" (Slide 1 intacto) / Sugerencias inmersivas (Slides 2+) + Chips
-                item(key = "hero_and_editorial") {
+                item(key = "hero_and_editorial", contentType = "home_hero") {
                     HomeHeroCarousel(
                         slides = uiState.heroSlides,
+                        isViewportVisible = isHeroVisible,
                         onSearchClick = onOpenSearch,
                         onSettingsClick = onOpenSettings,
                         onPlaySuggestion = onPlayHeroSuggestion,
@@ -248,7 +276,7 @@ fun HomeScreen(
                     )
                 }
 
-                item(key = "editorial_divider") {
+                item(key = "editorial_divider", contentType = "divider") {
                     HorizontalDivider(
                         modifier = Modifier.padding(top = 12.dp, bottom = 14.dp),
                         thickness = 0.75.dp,
@@ -259,24 +287,25 @@ fun HomeScreen(
                 // Contenido dinámico según la pestaña activa
                 when (activeTab) {
                     HomeTab.MUSIC -> {
-                        item(key = "recently_played_section") {
+                        item(key = "recently_played_section", contentType = "recent_carousel") {
                             val effectiveRecentTracks = remember(
                                 uiState.recentlyPlayed,
                                 uiState.allOfflineEntries
                             ) {
-                                uiState.recentlyPlayed.ifEmpty {
-                                    uiState.allOfflineEntries.map { it.track }.take(15)
-                                }
+                                uiState.recentlyPlayed
+                                    .ifEmpty { uiState.allOfflineEntries.map { it.track }.take(15) }
+                                    .filter(::isIndividualRecentTrack)
                             }
                             RecentlyPlayedSection(
                                 tracks = effectiveRecentTracks,
                                 activeTrackId = uiState.playback.currentTrack?.id,
                                 isPlaying = uiState.playback.isPlaying,
                                 isLoading = uiState.isLoadingFeed && effectiveRecentTracks.isEmpty(),
-                                isLocalOnlyMode = preferences.isOfflineMode || !preferences.isSignedIn,
+                                isLocalOnlyMode = preferences.isOfflineMode,
                                 hasAudioPermission = uiState.hasAudioPermission,
                                 onTrackClick = { track -> onPlayTrack(track, effectiveRecentTracks) },
                                 onEnqueueTrack = onEnqueueTrack,
+                                onPlayNextTrack = onPlayNextTrack,
                                 onAddToPlaylist = { track -> pendingTrackForPlaylist = track },
                                 onDownloadOffline = onDownloadTrackOffline,
                                 onToggleFavorite = onToggleFavorite,
@@ -285,11 +314,47 @@ fun HomeScreen(
                             )
                         }
 
-                        item(key = "section_spacer") {
-                            Spacer(modifier = Modifier.height(22.dp))
+                        item(key = "most_played_spacer", contentType = "spacer") {
+                            Spacer(modifier = Modifier.height(24.dp))
                         }
 
-                        item(key = "artists_section") {
+                        item(key = "most_played_section", contentType = "most_played_columns") {
+                            val effectiveMostPlayed = remember(
+                                uiState.mostPlayedTracks,
+                                uiState.allOfflineEntries,
+                                preferences.isOfflineMode
+                            ) {
+                                val primary = uiState.mostPlayedTracks.filter(::isIndividualRecentTrack)
+                                if (primary.isNotEmpty() || !preferences.isOfflineMode) {
+                                    primary
+                                } else {
+                                    uiState.allOfflineEntries
+                                        .map { it.track }
+                                        .filter(::isIndividualRecentTrack)
+                                        .take(18)
+                                }
+                            }
+                            MostPlayedRegionalSection(
+                                tracks = effectiveMostPlayed,
+                                activeTrackId = uiState.playback.currentTrack?.id,
+                                isPlaying = uiState.playback.isPlaying,
+                                isLoading = (uiState.isLoadingMostPlayed || uiState.isLoadingFeed) && effectiveMostPlayed.isEmpty(),
+                                isOfflineMode = preferences.isOfflineMode,
+                                onTrackClick = { track -> onPlayTrack(track, effectiveMostPlayed) },
+                                onEnqueueTrack = onEnqueueTrack,
+                                onPlayNextTrack = onPlayNextTrack,
+                                onAddToPlaylist = { track -> pendingTrackForPlaylist = track },
+                                onDownloadOffline = onDownloadTrackOffline,
+                                onToggleFavorite = onToggleFavorite,
+                                onRetryLoad = onRetryMostPlayed
+                            )
+                        }
+
+                        item(key = "section_spacer", contentType = "spacer") {
+                            Spacer(modifier = Modifier.height(24.dp))
+                        }
+
+                        item(key = "artists_section", contentType = "artists_carousel") {
                             val displayedArtists = remember(uiState.artists) {
                                 uiState.artists.ifEmpty { DEFAULT_FALLBACK_HOME_ARTISTS }
                             }
@@ -301,7 +366,7 @@ fun HomeScreen(
                     }
 
                     HomeTab.MOMENTOS -> {
-                        item(key = "moments_tab") {
+                        item(key = "moments_tab", contentType = "moments_tab") {
                             MomentsTabContent(
                                 moods = uiState.moodMoments,
                                 isLoadingCategories = uiState.isLoadingMoodCategories,
@@ -313,29 +378,17 @@ fun HomeScreen(
                     }
 
                     HomeTab.PLAYLISTS -> {
-                        item(key = "playlists_tab") {
-                            PlaylistsTabContent(
-                                playlists = uiState.playlists,
-                                preferences = preferences,
-                                activeTrackId = uiState.playback.currentTrack?.id,
-                                isPlaying = uiState.playback.isPlaying,
-                                onOpenCreateDialog = { showCreatePlaylistSheet = true },
-                                onPlayPlaylist = onPlayPlaylist,
-                                onPlayTrackFromPlaylist = { track, playlist ->
-                                    onPlayTrack(track, playlist.tracks)
-                                },
-                                onEnqueueTrack = onEnqueueTrack,
-                                onPlayNextTrack = onPlayNextTrack,
-                                onRequestAddToPlaylist = { track -> pendingTrackForPlaylist = track },
-                                onToggleFavorite = onToggleFavorite,
-                                onRemoveTrackFromPlaylist = onRemoveTrackFromPlaylist,
-                                onDeletePlaylist = onDeletePlaylist
+                        item(key = "collection_tab", contentType = "collection_tab") {
+                            CollectionTabContent(
+                                uiState = uiState,
+                                isOfflineMode = preferences.isOfflineMode,
+                                onOpenCategory = onOpenCollectionCategory
                             )
                         }
                     }
 
                     HomeTab.LOCAL -> {
-                        item(key = "local_tab") {
+                        item(key = "local_tab", contentType = "local_tab") {
                             LocalTabContent(
                                 entries = uiState.filteredOfflineEntries,
                                 totalDeviceCount = uiState.localTracks.size,
@@ -460,8 +513,19 @@ private fun HomePillChip(
     onClick: () -> Unit,
     testTag: String
 ) {
+    val animConfig = LocalAnimationConfig.current
     val activeFill = ZuneTheme.colors.accentColor.deepColor
     val inactiveFill = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) activeFill else inactiveFill,
+        animationSpec = animConfig.scaledTween(180),
+        label = "home_pill_chip_bg"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+        animationSpec = animConfig.scaledTween(180),
+        label = "home_pill_chip_label"
+    )
     Surface(
         modifier = Modifier
             .height(38.dp)
@@ -469,7 +533,7 @@ private fun HomePillChip(
             .clickable(onClick = onClick)
             .testTag(testTag),
         shape = CircleShape,
-        color = if (selected) activeFill else inactiveFill,
+        color = containerColor,
         border = if (selected) {
             null
         } else {
@@ -485,10 +549,43 @@ private fun HomePillChip(
                 fontFamily = ZuneBodyFontFamily,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 fontSize = 13.sp,
-                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                color = labelColor
             )
         }
     }
+}
+
+private fun isIndividualRecentTrack(track: Track): Boolean {
+    val titleClean = track.title.trim()
+    if (titleClean.isEmpty()) return false
+    val normalizedTitle = titleClean.lowercase()
+        .replace("\"", "")
+        .replace("'", "")
+        .replace("á", "a")
+        .replace("é", "e")
+        .replace("í", "i")
+        .replace("ó", "o")
+        .replace("ú", "u")
+    if (normalizedTitle == "tus me gusta" ||
+        normalizedTitle == "liked songs" ||
+        normalizedTitle == "liked music" ||
+        normalizedTitle == "musica que me gusta" ||
+        normalizedTitle == "your likes"
+    ) {
+        return false
+    }
+    val idUpper = track.id.trim().uppercase()
+    val videoIdUpper = track.videoId?.trim()?.uppercase().orEmpty()
+    val isPlaylistContainer = idUpper.startsWith("PLAYLIST:") ||
+        idUpper.startsWith("VLLM") ||
+        idUpper.startsWith("VLPL") ||
+        idUpper.startsWith("OLAK") ||
+        idUpper == "LM" ||
+        videoIdUpper == "LM" ||
+        videoIdUpper == "VLLM" ||
+        (track.mediaUri.contains("/playlist?list=", ignoreCase = true) &&
+            !track.mediaUri.contains("watch?v=", ignoreCase = true))
+    return !isPlaylistContainer
 }
 
 @Composable
@@ -501,19 +598,18 @@ private fun RecentlyPlayedSection(
     hasAudioPermission: Boolean,
     onTrackClick: (Track) -> Unit,
     onEnqueueTrack: (Track) -> Unit,
+    onPlayNextTrack: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onDownloadOffline: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onRequestAudioPermission: () -> Unit,
     onRetryLoad: () -> Unit
 ) {
-    val columns = remember(tracks) { tracks.chunked(3) }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("home_recently_played_section"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(
             modifier = Modifier
@@ -615,77 +711,33 @@ private fun RecentlyPlayedSection(
                 }
             }
             else -> {
-                val pagerState = rememberPagerState(
-                    initialPage = 0,
-                    pageCount = { columns.size }
-                )
-
-                LaunchedEffect(columns.size) {
-                    if (columns.isNotEmpty() && pagerState.currentPage >= columns.size) {
-                        pagerState.scrollToPage(columns.lastIndex)
-                    }
-                }
-
-                val strictFlingBehavior = PagerDefaults.flingBehavior(
-                    state = pagerState,
-                    pagerSnapDistance = PagerSnapDistance.atMost(1),
-                    snapPositionalThreshold = 0.25f,
-                    snapAnimationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                )
-
-                HorizontalPager(
-                    state = pagerState,
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    pageSpacing = 12.dp,
-                    beyondViewportPageCount = 1,
-                    verticalAlignment = Alignment.Top,
-                    userScrollEnabled = columns.size > 1,
-                    flingBehavior = strictFlingBehavior,
-                    key = { colIndex ->
-                        val colTracks = columns.getOrNull(colIndex).orEmpty()
-                        "col_${colIndex}_${colTracks.joinToString("_") { it.id }}"
-                    },
+                LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("home_recently_played_pager")
-                ) { colIndex ->
-                    val columnTracks = columns.getOrNull(colIndex).orEmpty()
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_recently_played_column_$colIndex"),
-                        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Top)
-                    ) {
-                        columnTracks.forEachIndexed { rowIndex, track ->
-                            val isCurrent = track.id == activeTrackId
-                            RecentTrackRow(
-                                track = track,
-                                fallbackStyleIndex = colIndex * 3 + rowIndex,
-                                isActive = isCurrent,
-                                isPlaying = isCurrent && isPlaying,
-                                onClick = { onTrackClick(track) },
-                                onEnqueue = { onEnqueueTrack(track) },
-                                onAddToPlaylist = { onAddToPlaylist(track) },
-                                onDownloadOffline = if (track.isRemote) {
-                                    { onDownloadOffline(track) }
-                                } else null,
-                                onToggleFavorite = { onToggleFavorite(track.id) }
-                            )
-                        }
-
-                        // Relleno invisible para conservar la altura uniforme del contenedor
-                        // manteniendo las canciones de la última columna alineadas en la parte superior
-                        val missingSlots = (3 - columnTracks.size).coerceAtLeast(0)
-                        repeat(missingSlots) {
-                            Spacer(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(RECENT_TRACK_ROW_MIN_HEIGHT)
-                            )
-                        }
+                        .testTag("home_recently_played_carousel"),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    itemsIndexed(
+                        items = tracks,
+                        key = { index, track -> "recent_card_${index}_${track.id}" },
+                        contentType = { _, _ -> "recent_track_card" }
+                    ) { index, track ->
+                        val isCurrent = track.id == activeTrackId
+                        RecentTrackCarouselCard(
+                            track = track,
+                            fallbackStyleIndex = index,
+                            isActive = isCurrent,
+                            isPlaying = isCurrent && isPlaying,
+                            onClick = { onTrackClick(track) },
+                            onEnqueue = { onEnqueueTrack(track) },
+                            onPlayNext = { onPlayNextTrack(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            onDownloadOffline = if (track.isRemote) {
+                                { onDownloadOffline(track) }
+                            } else null,
+                            onToggleFavorite = { onToggleFavorite(track.id) }
+                        )
                     }
                 }
             }
@@ -693,66 +745,196 @@ private fun RecentlyPlayedSection(
     }
 }
 
-private val RECENT_TRACK_ROW_MIN_HEIGHT = 64.dp
-
 @Composable
-private fun RecentlyPlayedSkeletonCarousel() {
-    val transition = rememberInfiniteTransition(label = "recent_skeleton_pulse")
-    val shimmerAlpha by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.62f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "recent_skeleton_alpha"
-    )
-    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = shimmerAlpha)
+private fun RecentTrackCarouselCard(
+    track: Track,
+    fallbackStyleIndex: Int,
+    isActive: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onEnqueue: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onDownloadOffline: (() -> Unit)?,
+    onToggleFavorite: () -> Unit
+) {
+    val context = LocalContext.current
+    val zuneColors = ZuneTheme.colors
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val cardShape = RoundedCornerShape(36.dp)
+    val titleColor = if (isActive) {
+        if (zuneColors.isDark) Color(0xFFFF79B8) else Color(0xFFB8006D)
+    } else {
+        MaterialTheme.colorScheme.onBackground
+    }
+    val borderStrokeColor = if (isActive) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (zuneColors.isDark) 0.45f else 0.7f)
+    }
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .testTag("home_recently_played_loading"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .width(156.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onClick)
+            .testTag("recent_track_card_${track.id}"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        repeat(3) {
-            Row(
+        Box(
+            modifier = Modifier
+                .size(156.dp)
+                .clip(cardShape)
+                .border(
+                    width = if (isActive) 2.dp else 0.75.dp,
+                    color = borderStrokeColor,
+                    shape = cardShape
+                )
+        ) {
+            EditorialArtworkCanvas(
+                styleIndex = fallbackStyleIndex,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (!track.artworkUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(track.artworkUri)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = track.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Botón sutil de opciones en esquina superior derecha
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = RECENT_TRACK_ROW_MIN_HEIGHT)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            ) {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .testTag("recent_card_menu_${track.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = stringResource(R.string.content_desc_more_options),
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                TrackOptionsDropdownMenu(
+                    expanded = menuExpanded,
+                    track = track,
+                    onDismiss = { menuExpanded = false },
+                    onPlayNow = onClick,
+                    onEnqueue = onEnqueue,
+                    onPlayNext = onPlayNext,
+                    onAddToPlaylist = onAddToPlaylist,
+                    onDownloadOffline = onDownloadOffline,
+                    onToggleFavorite = onToggleFavorite
+                )
+            }
+
+            if (isActive) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp),
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.68f)
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                        AnimatedZuneEqualizer(isPlaying = isPlaying)
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = track.title,
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                letterSpacing = (-0.2).sp,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artist,
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.Normal,
+                fontSize = 13.sp,
+                color = zuneColors.mutedMeta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecentlyPlayedSkeletonCarousel() {
+    val animConfig = LocalAnimationConfig.current
+    val shimmerAlpha = if (animConfig.enabled) {
+        val transition = rememberInfiniteTransition(label = "recent_skeleton_pulse")
+        transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.62f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = animConfig.scaledDuration(850).coerceAtLeast(120)),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "recent_skeleton_alpha"
+        ).value
+    } else {
+        0.4f
+    }
+    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = shimmerAlpha)
+
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_recently_played_loading"),
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        userScrollEnabled = false
+    ) {
+        items(3) {
+            Column(
+                modifier = Modifier.width(156.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
+                        .size(156.dp)
+                        .clip(RoundedCornerShape(36.dp))
                         .background(placeholderColor)
                 )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.68f)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(placeholderColor)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.48f)
-                            .height(11.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(placeholderColor)
-                    )
-                }
                 Box(
                     modifier = Modifier
-                        .width(36.dp)
+                        .fillMaxWidth(0.78f)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(placeholderColor)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.55f)
                         .height(11.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(placeholderColor)
@@ -762,14 +944,241 @@ private fun RecentlyPlayedSkeletonCarousel() {
     }
 }
 
+private val MOST_PLAYED_ROW_MIN_HEIGHT = 64.dp
+private val HOME_COLUMN_WIDTH = 304.dp
+private val HOME_COLUMN_SPACING = 16.dp
+private val HOME_SECTION_HORIZONTAL_PADDING = 20.dp
+
+/**
+ * Contenedor horizontal de columnas con ajuste magnético estricto (1 columna por gesto)
+ * alineado al borde inicial (`SnapPosition.Start`) y asomo limpio de la siguiente columna.
+ */
 @Composable
-private fun RecentTrackRow(
+private fun <T> SnappingColumnTrackPager(
+    columns: List<List<T>>,
+    columnKey: (Int, List<T>) -> Any,
+    modifier: Modifier = Modifier,
+    columnContent: @Composable (columnIndex: Int, columnItems: List<T>) -> Unit
+) {
+    if (columns.isEmpty()) return
+
+    val pagerState = rememberPagerState(
+        initialPage = 0,
+        pageCount = { columns.size }
+    )
+
+    LaunchedEffect(columns.size) {
+        if (columns.isNotEmpty() && pagerState.currentPage >= columns.size) {
+            pagerState.scrollToPage(columns.lastIndex)
+        }
+    }
+
+    val snapFlingBehavior = PagerDefaults.flingBehavior(
+        state = pagerState,
+        pagerSnapDistance = PagerSnapDistance.atMost(1),
+        snapPositionalThreshold = 0.30f
+    )
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val columnWidth = (maxWidth - 72.dp).coerceIn(256.dp, HOME_COLUMN_WIDTH)
+        val endPadding = if (columns.size > 1) {
+            (maxWidth - HOME_SECTION_HORIZONTAL_PADDING - columnWidth)
+                .coerceAtLeast(HOME_SECTION_HORIZONTAL_PADDING)
+        } else {
+            HOME_SECTION_HORIZONTAL_PADDING
+        }
+
+        HorizontalPager(
+            state = pagerState,
+            pageSize = PageSize.Fill,
+            contentPadding = PaddingValues(
+                start = HOME_SECTION_HORIZONTAL_PADDING,
+                end = endPadding
+            ),
+            pageSpacing = HOME_COLUMN_SPACING,
+            beyondViewportPageCount = 2,
+            verticalAlignment = Alignment.Top,
+            snapPosition = SnapPosition.Start,
+            flingBehavior = snapFlingBehavior,
+            key = { colIndex -> columnKey(colIndex, columns[colIndex]) },
+            modifier = Modifier.fillMaxWidth()
+        ) { colIndex ->
+            columnContent(colIndex, columns[colIndex])
+        }
+    }
+}
+
+@Composable
+private fun MostPlayedRegionalSection(
+    tracks: List<Track>,
+    activeTrackId: String?,
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    isOfflineMode: Boolean,
+    onTrackClick: (Track) -> Unit,
+    onEnqueueTrack: (Track) -> Unit,
+    onPlayNextTrack: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onDownloadOffline: (Track) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onRetryLoad: () -> Unit
+) {
+    val columns = remember(tracks) { tracks.chunked(3) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_most_played_section"),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.home_most_played),
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    letterSpacing = (-0.4).sp,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            if (tracks.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.home_tracks_count, tracks.size),
+                    fontFamily = ZuneMonoFontFamily,
+                    fontSize = 12.5.sp,
+                    color = ZuneTheme.colors.mutedMeta,
+                    modifier = Modifier.testTag("home_most_played_count_label")
+                )
+            }
+        }
+
+        when {
+            isLoading -> {
+                MostPlayedSkeletonColumns()
+            }
+            tracks.isEmpty() -> {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (isOfflineMode) R.string.home_local_recent_empty else R.string.home_most_played_empty
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ZuneTheme.colors.mutedMeta
+                        )
+                        Button(
+                            onClick = onRetryLoad,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ZuneTheme.colors.accentDeep,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("home_most_played_retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.content_desc_reload),
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            }
+            else -> {
+                SnappingColumnTrackPager(
+                    columns = columns,
+                    columnKey = { colIndex, colTracks ->
+                        "most_played_col_${colIndex}_${colTracks.joinToString("_") { it.id }}"
+                    },
+                    modifier = Modifier.testTag("home_most_played_grid")
+                ) { colIndex, columnTracks ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_most_played_column_$colIndex"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        columnTracks.forEachIndexed { rowIndex, track ->
+                            val rank = colIndex * 3 + rowIndex + 1
+                            val isCurrent = track.id == activeTrackId
+                            MostPlayedRankedTrackRow(
+                                rank = rank,
+                                track = track,
+                                fallbackStyleIndex = rank - 1,
+                                isActive = isCurrent,
+                                isPlaying = isCurrent && isPlaying,
+                                onClick = { onTrackClick(track) },
+                                onEnqueue = { onEnqueueTrack(track) },
+                                onPlayNext = { onPlayNextTrack(track) },
+                                onAddToPlaylist = { onAddToPlaylist(track) },
+                                onDownloadOffline = if (track.isRemote) {
+                                    { onDownloadOffline(track) }
+                                } else null,
+                                onToggleFavorite = { onToggleFavorite(track.id) }
+                            )
+                        }
+
+                        val missingSlots = (3 - columnTracks.size).coerceAtLeast(0)
+                        repeat(missingSlots) {
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(MOST_PLAYED_ROW_MIN_HEIGHT)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MostPlayedRankedTrackRow(
+    rank: Int,
     track: Track,
     fallbackStyleIndex: Int,
     isActive: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
     onEnqueue: () -> Unit,
+    onPlayNext: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onDownloadOffline: (() -> Unit)?,
     onToggleFavorite: () -> Unit
@@ -784,22 +1193,37 @@ private fun RecentTrackRow(
     } else {
         MaterialTheme.colorScheme.onBackground
     }
+    val optionsCircleFill = if (zuneColors.isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        Color(0xFFECEEF2)
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = RECENT_TRACK_ROW_MIN_HEIGHT)
-            .clip(RoundedCornerShape(18.dp))
+            .defaultMinSize(minHeight = MOST_PLAYED_ROW_MIN_HEIGHT)
+            .clip(RoundedCornerShape(16.dp))
             .background(rowBackground)
             .clickable(onClick = onClick)
-            .padding(start = 10.dp, end = if (isActive) 14.dp else 4.dp, top = 8.dp, bottom = 8.dp)
-            .testTag("recent_track_row_${track.id}"),
+            .padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 6.dp)
+            .testTag("most_played_track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Text(
+            text = rank.toString(),
+            fontFamily = ZuneBodyFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 19.sp,
+            color = if (isActive) titleColor else MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.width(30.dp)
+        )
+
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(52.dp)
                 .clip(CircleShape)
         ) {
             EditorialArtworkCanvas(
@@ -827,16 +1251,16 @@ private fun RecentTrackRow(
                 text = track.title,
                 fontFamily = ZuneBodyFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
+                fontSize = 15.5.sp,
                 color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${track.artist} · ${track.album}",
+                text = track.artist,
                 fontFamily = ZuneBodyFontFamily,
                 fontWeight = FontWeight.Normal,
-                fontSize = 12.5.sp,
+                fontSize = 13.5.sp,
                 color = zuneColors.mutedMeta,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -844,91 +1268,193 @@ private fun RecentTrackRow(
         }
 
         if (isActive) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            AnimatedZuneEqualizer(isPlaying = isPlaying)
+        }
+
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("most_played_menu_${track.id}")
             ) {
-                AnimatedZuneEqualizer(isPlaying = isPlaying)
-                Text(
-                    text = track.formattedDuration,
-                    fontFamily = ZuneMonoFontFamily,
-                    fontSize = 12.5.sp,
-                    color = zuneColors.mutedMeta
-                )
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = track.formattedDuration,
-                    fontFamily = ZuneMonoFontFamily,
-                    fontSize = 12.5.sp,
-                    color = zuneColors.mutedMeta
-                )
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = stringResource(R.string.content_desc_more_options),
-                            tint = zuneColors.mutedMeta,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.home_menu_play_now)) },
-                            onClick = {
-                                menuExpanded = false
-                                onClick()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.home_menu_add_queue)) },
-                            onClick = {
-                                menuExpanded = false
-                                onEnqueue()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.home_menu_add_to_playlist)) },
-                            leadingIcon = {
-                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onAddToPlaylist()
-                            }
-                        )
-                        if (onDownloadOffline != null) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.home_menu_download_offline)) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onDownloadOffline()
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (track.isFavorite) "★ ${stringResource(R.string.home_menu_favorite)}"
-                                    else stringResource(R.string.home_menu_favorite)
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleFavorite()
-                            }
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(optionsCircleFill),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = stringResource(R.string.content_desc_more_options),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
+
+            TrackOptionsDropdownMenu(
+                expanded = menuExpanded,
+                track = track,
+                onDismiss = { menuExpanded = false },
+                onPlayNow = onClick,
+                onEnqueue = onEnqueue,
+                onPlayNext = onPlayNext,
+                onAddToPlaylist = onAddToPlaylist,
+                onDownloadOffline = onDownloadOffline,
+                onToggleFavorite = onToggleFavorite
+            )
         }
+    }
+}
+
+@Composable
+private fun MostPlayedSkeletonColumns() {
+    val animConfig = LocalAnimationConfig.current
+    val shimmerAlpha = if (animConfig.enabled) {
+        val transition = rememberInfiniteTransition(label = "most_played_skeleton_pulse")
+        transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.62f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = animConfig.scaledDuration(850).coerceAtLeast(120)),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "most_played_skeleton_alpha"
+        ).value
+    } else {
+        0.4f
+    }
+    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = shimmerAlpha)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .testTag("home_most_played_loading"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        repeat(3) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = MOST_PLAYED_ROW_MIN_HEIGHT)
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(24.dp)
+                        .height(18.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(placeholderColor)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(placeholderColor)
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.65f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(placeholderColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.45f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(placeholderColor)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(placeholderColor)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackOptionsDropdownMenu(
+    expanded: Boolean,
+    track: Track,
+    onDismiss: () -> Unit,
+    onPlayNow: () -> Unit,
+    onEnqueue: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onDownloadOffline: (() -> Unit)?,
+    onToggleFavorite: () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss
+    ) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.home_menu_play_now)) },
+            onClick = {
+                onDismiss()
+                onPlayNow()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.home_menu_add_queue)) },
+            onClick = {
+                onDismiss()
+                onEnqueue()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.settings_swipe_action_play_next)) },
+            onClick = {
+                onDismiss()
+                onPlayNext()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.home_menu_add_to_playlist)) },
+            leadingIcon = {
+                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null)
+            },
+            onClick = {
+                onDismiss()
+                onAddToPlaylist()
+            }
+        )
+        if (onDownloadOffline != null) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.home_menu_download_offline)) },
+                onClick = {
+                    onDismiss()
+                    onDownloadOffline()
+                }
+            )
+        }
+        DropdownMenuItem(
+            text = {
+                Text(
+                    if (track.isFavorite) "★ ${stringResource(R.string.home_menu_favorite)}"
+                    else stringResource(R.string.home_menu_favorite)
+                )
+            },
+            onClick = {
+                onDismiss()
+                onToggleFavorite()
+            }
+        )
     }
 }
 
@@ -975,7 +1501,8 @@ private fun HomeArtistsSection(
         ) {
             itemsIndexed(
                 items = artists,
-                key = { _, artist -> artist.id }
+                key = { _, artist -> artist.id },
+                contentType = { _, _ -> "home_artist_card" }
             ) { _, artist ->
                 val initials = remember(artist.name) {
                     artist.name
@@ -1074,7 +1601,6 @@ internal fun FloatingZuneMiniPlayer(
     val haptics = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val zuneColors = ZuneTheme.colors
-    val progressFraction = playback.progress.coerceIn(0f, 1f)
     val surfaceColor = if (zuneColors.isDark) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
@@ -1084,23 +1610,84 @@ internal fun FloatingZuneMiniPlayer(
     val latestOnOpenNowPlaying by rememberUpdatedState(onOpenNowPlaying)
     val latestOnSkipNext by rememberUpdatedState(onSkipNext)
     val latestOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
+    val latestAnimConfig by rememberUpdatedState(LocalAnimationConfig.current)
 
-    val miniDragOffsetY = remember { Animatable(0f) }
-    val miniDragOffsetX = remember { Animatable(0f) }
-    val swipeUpThresholdPx = with(density) { 40.dp.toPx() }
+    // Estado de arrastre síncrono sin lanzar corrutinas por evento táctil (seguimiento 1:1)
+    var miniDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var miniDragOffsetX by remember { mutableFloatStateOf(0f) }
+    var settleJobY by remember { mutableStateOf<Job?>(null) }
+    var settleJobX by remember { mutableStateOf<Job?>(null) }
+
+    val swipeUpThresholdPx = with(density) { 36.dp.toPx() }
     val maxMiniLiftPx = with(density) { 58.dp.toPx() }
-    val swipeHorizontalThresholdPx = with(density) { 56.dp.toPx() }
+    val swipeUpVelocityPx = with(density) { 480.dp.toPx() }
+    val swipeHorizontalThresholdPx = with(density) { 54.dp.toPx() }
     val maxHorizontalDragPx = with(density) { 88.dp.toPx() }
+    val swipeHorizontalVelocityPx = with(density) { 520.dp.toPx() }
 
     LaunchedEffect(swipeUpEnabled) {
-        if (!swipeUpEnabled && miniDragOffsetY.value != 0f) {
-            miniDragOffsetY.snapTo(0f)
+        if (!swipeUpEnabled && miniDragOffsetY != 0f) {
+            settleJobY?.cancel()
+            miniDragOffsetY = 0f
         }
     }
 
     LaunchedEffect(horizontalSwipeEnabled) {
-        if (!horizontalSwipeEnabled && miniDragOffsetX.value != 0f) {
-            miniDragOffsetX.snapTo(0f)
+        if (!horizontalSwipeEnabled && miniDragOffsetX != 0f) {
+            settleJobX?.cancel()
+            miniDragOffsetX = 0f
+        }
+    }
+
+    val animateBackY: () -> Unit = remember {
+        {
+            val start = miniDragOffsetY
+            if (start != 0f) {
+                settleJobY?.cancel()
+                settleJobY = coroutineScope.launch {
+                    val cfg = latestAnimConfig
+                    if (!cfg.enabled) {
+                        miniDragOffsetY = 0f
+                    } else {
+                        animate(
+                            initialValue = start,
+                            targetValue = 0f,
+                            animationSpec = cfg.scaledSpring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ) { value, _ ->
+                            miniDragOffsetY = value
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val animateBackX: () -> Unit = remember {
+        {
+            val start = miniDragOffsetX
+            if (start != 0f) {
+                settleJobX?.cancel()
+                settleJobX = coroutineScope.launch {
+                    val cfg = latestAnimConfig
+                    if (!cfg.enabled) {
+                        miniDragOffsetX = 0f
+                    } else {
+                        animate(
+                            initialValue = start,
+                            targetValue = 0f,
+                            animationSpec = cfg.scaledSpring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ) { value, _ ->
+                            miniDragOffsetX = value
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1116,10 +1703,12 @@ internal fun FloatingZuneMiniPlayer(
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
                 .graphicsLayer {
-                    translationY = if (swipeUpEnabled) miniDragOffsetY.value else 0f
-                    translationX = if (horizontalSwipeEnabled) miniDragOffsetX.value else 0f
-                    if (horizontalSwipeEnabled && miniDragOffsetX.value != 0f) {
-                        val dragProgress = (abs(miniDragOffsetX.value) / maxHorizontalDragPx).coerceIn(0f, 1f)
+                    val ty = if (swipeUpEnabled) miniDragOffsetY else 0f
+                    val tx = if (horizontalSwipeEnabled) miniDragOffsetX else 0f
+                    translationY = ty
+                    translationX = tx
+                    if (horizontalSwipeEnabled && tx != 0f) {
+                        val dragProgress = (abs(tx) / maxHorizontalDragPx).coerceIn(0f, 1f)
                         alpha = 1f - (dragProgress * 0.12f)
                     }
                 }
@@ -1129,122 +1718,106 @@ internal fun FloatingZuneMiniPlayer(
                     onClick = onOpenNowPlaying
                 )
                 .then(
-                    if (swipeUpEnabled) {
-                        Modifier.pointerInput(swipeUpEnabled) {
-                            var triggeredInGesture = false
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    triggeredInGesture = false
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    val next = (miniDragOffsetY.value + dragAmount * 0.75f)
-                                        .coerceIn(-maxMiniLiftPx, 0f)
-                                    if (next < 0f) {
-                                        change.consume()
+                    if (swipeUpEnabled || horizontalSwipeEnabled) {
+                        // Detector único con bloqueo direccional y VelocityTracker: elimina conflictos
+                        // entre gestos verticales (abrir reproductor) y horizontales (siguiente/anterior).
+                        Modifier.pointerInput(swipeUpEnabled, horizontalSwipeEnabled) {
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val velocityTracker = VelocityTracker()
+                                velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var lockedAxis = 0 // 0 = libre, 1 = vertical, 2 = horizontal
+                                var triggeredUp = false
+                                var thresholdTickTriggered = false
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+
+                                    val delta = change.positionChange()
+                                    if (delta == Offset.Zero) continue
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                                    if (lockedAxis == 0) {
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+                                        val absX = abs(totalDx)
+                                        val absY = abs(totalDy)
+                                        if (swipeUpEnabled && totalDy < -touchSlop && absY >= absX * 0.85f) {
+                                            lockedAxis = 1
+                                            settleJobY?.cancel()
+                                        } else if (horizontalSwipeEnabled && absX > touchSlop && absX > absY) {
+                                            lockedAxis = 2
+                                            settleJobX?.cancel()
+                                        }
                                     }
-                                    coroutineScope.launch {
-                                        miniDragOffsetY.snapTo(next)
+
+                                    when (lockedAxis) {
+                                        1 -> {
+                                            change.consume()
+                                            val nextY = (miniDragOffsetY + delta.y * 0.82f)
+                                                .coerceIn(-maxMiniLiftPx, 0f)
+                                            miniDragOffsetY = nextY
+                                            if (!triggeredUp && nextY <= -swipeUpThresholdPx) {
+                                                triggeredUp = true
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                latestOnOpenNowPlaying()
+                                            }
+                                        }
+                                        2 -> {
+                                            change.consume()
+                                            val resistance = if (abs(miniDragOffsetX) >= swipeHorizontalThresholdPx) {
+                                                0.32f
+                                            } else {
+                                                0.76f
+                                            }
+                                            val nextX = (miniDragOffsetX + delta.x * resistance)
+                                                .coerceIn(-maxHorizontalDragPx, maxHorizontalDragPx)
+                                            miniDragOffsetX = nextX
+                                            if (!thresholdTickTriggered && abs(nextX) >= swipeHorizontalThresholdPx) {
+                                                thresholdTickTriggered = true
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
                                     }
-                                    if (!triggeredInGesture && next <= -swipeUpThresholdPx) {
-                                        triggeredInGesture = true
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        latestOnOpenNowPlaying()
-                                        coroutineScope.launch {
-                                            miniDragOffsetY.animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessMedium
+                                }
+
+                                val velocity = velocityTracker.calculateVelocity()
+                                when (lockedAxis) {
+                                    1 -> {
+                                        if (!triggeredUp && (
+                                                miniDragOffsetY <= -swipeUpThresholdPx * 0.72f ||
+                                                    (miniDragOffsetY < -8f && velocity.y <= -swipeUpVelocityPx)
                                                 )
-                                            )
+                                        ) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            latestOnOpenNowPlaying()
                                         }
+                                        animateBackY()
                                     }
-                                },
-                                onDragEnd = {
-                                    if (!triggeredInGesture && miniDragOffsetY.value <= -swipeUpThresholdPx * 0.8f) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        latestOnOpenNowPlaying()
-                                    }
-                                    coroutineScope.launch {
-                                        miniDragOffsetY.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            )
-                                        )
-                                    }
-                                },
-                                onDragCancel = {
-                                    coroutineScope.launch {
-                                        miniDragOffsetY.animateTo(0f)
+                                    2 -> {
+                                        val finalOffset = miniDragOffsetX
+                                        when {
+                                            finalOffset <= -swipeHorizontalThresholdPx ||
+                                                (finalOffset < -16f && velocity.x <= -swipeHorizontalVelocityPx) -> {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                latestOnSkipNext()
+                                            }
+                                            finalOffset >= swipeHorizontalThresholdPx ||
+                                                (finalOffset > 16f && velocity.x >= swipeHorizontalVelocityPx) -> {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                latestOnSkipPrevious()
+                                            }
+                                        }
+                                        animateBackX()
                                     }
                                 }
-                            )
-                        }
-                    } else {
-                        Modifier
-                    }
-                )
-                .then(
-                    if (horizontalSwipeEnabled) {
-                        Modifier.pointerInput(horizontalSwipeEnabled) {
-                            var thresholdTickTriggered = false
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    thresholdTickTriggered = false
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val resistance = if (abs(miniDragOffsetX.value) >= swipeHorizontalThresholdPx) {
-                                        0.32f
-                                    } else {
-                                        0.72f
-                                    }
-                                    val nextX = (miniDragOffsetX.value + dragAmount * resistance)
-                                        .coerceIn(-maxHorizontalDragPx, maxHorizontalDragPx)
-                                    if (!thresholdTickTriggered && abs(nextX) >= swipeHorizontalThresholdPx) {
-                                        thresholdTickTriggered = true
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                    coroutineScope.launch {
-                                        miniDragOffsetX.snapTo(nextX)
-                                    }
-                                },
-                                onDragEnd = {
-                                    val finalOffset = miniDragOffsetX.value
-                                    when {
-                                        finalOffset <= -swipeHorizontalThresholdPx -> {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            latestOnSkipNext()
-                                        }
-                                        finalOffset >= swipeHorizontalThresholdPx -> {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            latestOnSkipPrevious()
-                                        }
-                                    }
-                                    coroutineScope.launch {
-                                        miniDragOffsetX.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            )
-                                        )
-                                    }
-                                },
-                                onDragCancel = {
-                                    coroutineScope.launch {
-                                        miniDragOffsetX.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            )
-                                        )
-                                    }
-                                }
-                            )
+                            }
                         }
                     } else {
                         Modifier
@@ -1277,7 +1850,8 @@ internal fun FloatingZuneMiniPlayer(
                             AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .data(track.artworkUri)
-                                    .crossfade(true)
+                                    .size(160)
+                                    .crossfade(120)
                                     .build(),
                                 contentDescription = track.title,
                                 contentScale = ContentScale.Crop,
@@ -1356,22 +1930,40 @@ internal fun FloatingZuneMiniPlayer(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                ) {
-                    val displayedFraction = if (progressFraction > 0f) progressFraction else 0.04f
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(displayedFraction)
-                            .fillMaxHeight()
-                            .background(zuneColors.accentHorizontalGradient)
-                    )
-                }
+                // Barra de progreso aislada: únicamente este componente observa los ticks de 250 ms
+                MiniPlayerProgressBar(
+                    durationMs = playback.durationMs.coerceAtLeast(track.durationMs),
+                    accentBrush = zuneColors.accentHorizontalGradient
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(
+    durationMs: Long,
+    accentBrush: Brush
+) {
+    val positionMs by LocalPlaybackPositionFlow.current.collectAsStateWithLifecycle()
+    val progressFraction = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    ) {
+        val displayedFraction = if (progressFraction > 0f) progressFraction else 0.04f
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(displayedFraction)
+                .fillMaxHeight()
+                .background(accentBrush)
+        )
     }
 }
 

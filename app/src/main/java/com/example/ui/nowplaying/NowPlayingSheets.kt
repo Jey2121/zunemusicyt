@@ -205,7 +205,8 @@ internal fun PlaybackQueueSheet(
                 ) {
                     itemsIndexed(
                         items = queue,
-                        key = { index, track -> "${index}_${track.id}" }
+                        key = { index, track -> "${index}_${track.id}" },
+                        contentType = { _, _ -> "queue_track_row" }
                     ) { index, track ->
                         val isCurrent = index == currentIndex
                         val bgColor = if (isCurrent) {

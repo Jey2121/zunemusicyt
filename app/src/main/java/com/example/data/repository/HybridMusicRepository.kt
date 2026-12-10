@@ -13,6 +13,7 @@ import com.example.data.local.database.PlaylistTrackEntity
 import com.example.data.local.database.PlaylistWithTracks
 import com.example.data.local.database.RecentlyPlayedEntity
 import com.example.data.local.mediastore.LocalMediaScanner
+import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.FavoriteArtistPreference
 import com.example.data.remote.ytmusic.YouTubeMusicClient
 import com.example.domain.model.AudioFormat
@@ -445,22 +446,52 @@ class HybridMusicRepository @Inject constructor(
      * Prioridad 1 — Observa en tiempo real el historial real del usuario en Room
      * (`historyDao.observeRecentlyPlayed()`), ordenado desde la pista reproducida más recientemente.
      */
-    fun observeRecentlyPlayed(limit: Int = 24): Flow<List<Track>> {
+    fun observeRecentlyPlayed(limit: Int = 60): Flow<List<Track>> {
         return historyDao.observeRecentlyPlayed(limit).map { entities ->
             entities.map { it.toDomain() }
         }
     }
 
     /**
+     * Observa todas las canciones marcadas como "Tus me gusta" (favoritas) en Room.
+     */
+    fun observeFavoriteTracks(): Flow<List<Track>> {
+        return historyDao.observeFavoriteTracks().map { entities ->
+            entities.map { it.toDomain() }
+        }
+    }
+
+    /**
      * Registra en Room una pista reproducida para que pase inmediatamente al primer lugar
-     * de "Escuchado recientemente" y persista entre reinicios de la app.
+     * de "Escuchado recientemente" y persista entre reinicios de la app, preservando su estado favorito.
      */
     suspend fun recordRecentlyPlayed(track: Track) = withContext(Dispatchers.IO) {
         if (track.id.isBlank()) return@withContext
+        val existingFav = historyDao.getById(track.id)?.isFavorite == true
+        val trackToSave = if (existingFav && !track.isFavorite) {
+            track.copy(isFavorite = true)
+        } else {
+            track
+        }
         historyDao.upsertRecentlyPlayed(
-            track.toRecentlyPlayedEntity(playedAtEpochMs = System.currentTimeMillis())
+            trackToSave.toRecentlyPlayedEntity(playedAtEpochMs = System.currentTimeMillis())
         )
         historyDao.trimHistory(keepCount = 60)
+    }
+
+    /**
+     * Sincroniza el estado de favorito de una pista dentro de Room. Si la pista aún no existe
+     * en el historial y se marca como favorita, se inserta con `playedAtEpochMs = 0L` para
+     * persistir en "Tus me gusta" sin contaminar el historial de reproducción.
+     */
+    suspend fun setTrackFavorite(track: Track, isFavorite: Boolean) = withContext(Dispatchers.IO) {
+        if (track.id.isBlank()) return@withContext
+        val updatedRows = historyDao.updateFavorite(track.id, isFavorite)
+        if (updatedRows == 0 && isFavorite) {
+            historyDao.upsertRecentlyPlayed(
+                track.copy(isFavorite = true).toRecentlyPlayedEntity(playedAtEpochMs = 0L)
+            )
+        }
     }
 
     /**
@@ -948,10 +979,15 @@ class HybridMusicRepository @Inject constructor(
      */
     suspend fun downloadYouTubeTrackOffline(
         track: Track,
-        preferOpus: Boolean = true
+        preferOpus: Boolean = true,
+        qualityPreset: AudioQualityPreset = AudioQualityPreset.HIGH
     ): Result<Track> = withContext(Dispatchers.IO) {
         runCatching {
-            val resolved = youTubeMusicClient.resolveTrackForPlayback(track, preferOpus).getOrThrow()
+            val resolved = youTubeMusicClient.resolveTrackForPlayback(
+                track = track,
+                preferOpus = preferOpus,
+                qualityPreset = qualityPreset
+            ).getOrThrow()
             val (enrichedTrack, stream) = resolved
 
             val offlineDir = File(context.filesDir, OFFLINE_AUDIO_DIR).apply {
@@ -1127,10 +1163,64 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
-     * Búsqueda directa en YouTube Music delegada al cliente extractor.
+     * Búsqueda directa de canciones oficiales en YouTube Music delegada al cliente extractor.
      */
     suspend fun searchYouTubeTracks(query: String, limit: Int = 15): Result<List<Track>> {
         return youTubeMusicClient.searchTracks(query = query, limit = limit)
+    }
+
+    /**
+     * Búsqueda directa de playlists oficiales y de la comunidad en YouTube Music.
+     */
+    suspend fun searchYouTubePlaylists(query: String, limit: Int = 18): Result<List<MoodPlaylistItem>> {
+        return youTubeMusicClient.searchPlaylists(query = query, limit = limit).map { playlists ->
+            playlists.map { remote ->
+                MoodPlaylistItem(
+                    browseId = remote.browseId,
+                    title = remote.title,
+                    subtitle = remote.subtitle,
+                    artworkUri = remote.artworkUri,
+                    sectionTitle = "YouTube Music"
+                )
+            }
+        }
+    }
+
+    /**
+     * Búsqueda directa de perfiles oficiales de artistas en YouTube Music.
+     */
+    suspend fun searchYouTubeArtists(
+        query: String,
+        limit: Int = 18
+    ): Result<List<com.example.data.remote.ytmusic.RemoteSearchArtist>> {
+        return youTubeMusicClient.searchOfficialArtists(query = query, limit = limit)
+    }
+
+    /**
+     * Recupera el detalle de un artista (cabecera, top canciones y playlists relacionadas).
+     */
+    suspend fun fetchArtistDetail(
+        browseId: String,
+        artistName: String,
+        fallbackSubtitle: String = "",
+        fallbackAvatarUrl: String? = null,
+        maxTracks: Int = 25
+    ): Result<com.example.data.remote.ytmusic.RemoteArtistDetail> {
+        return youTubeMusicClient.fetchArtistDetail(
+            browseId = browseId,
+            fallbackName = artistName,
+            fallbackSubtitle = fallbackSubtitle,
+            fallbackAvatarUrl = fallbackAvatarUrl,
+            maxTracks = maxTracks
+        )
+    }
+
+    /**
+     * Obtiene los Top Tracks y canciones populares correspondientes a la región (`gl`) del usuario
+     * en YouTube Music para poblar la sección "Más escuchadas".
+     */
+    suspend fun fetchRegionalTopTracks(limit: Int = 24): Result<List<Track>> {
+        return youTubeMusicClient.fetchRegionalTopTracks(limit = limit)
     }
 
     private fun buildMoodCategoryId(title: String, params: String, index: Int): String {
@@ -1169,7 +1259,8 @@ class HybridMusicRepository @Inject constructor(
      */
     suspend fun resolveStreamForPlayback(
         track: Track,
-        preferOpus: Boolean = true
+        preferOpus: Boolean = true,
+        qualityPreset: AudioQualityPreset = AudioQualityPreset.HIGH
     ): Result<Pair<Track, ResolvedAudioStream>> {
         // Si ya existe descarga local offline para esta pista, usar directamente el archivo local
         val downloaded = withContext(Dispatchers.IO) { downloadedTrackDao.getById(track.id) }
@@ -1189,7 +1280,11 @@ class HybridMusicRepository @Inject constructor(
                 return Result.success(localTrack to localStream)
             }
         }
-        return youTubeMusicClient.resolveTrackForPlayback(track, preferOpus)
+        return youTubeMusicClient.resolveTrackForPlayback(
+            track = track,
+            preferOpus = preferOpus,
+            qualityPreset = qualityPreset
+        )
     }
 
     private fun PlaylistWithTracks.toDomain(): HybridPlaylist {

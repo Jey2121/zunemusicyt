@@ -43,6 +43,7 @@ import com.example.audio.AudioOutputMonitor
 import com.example.audio.AudioOutputState
 import com.example.audio.AudioOutputType
 import com.example.audio.ZuneFftAudioProcessor
+import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.ZunePreferencesDataStore
 import com.example.data.remote.ytmusic.YouTubeMusicClient
 import com.example.data.repository.HybridMusicRepository
@@ -132,6 +133,9 @@ class ZunePlaybackService : MediaLibraryService() {
     private var skipSponsorSegmentsEnabled: Boolean = true
     @Volatile
     private var crossfadeSeconds: Int = 0
+    @Volatile
+    private var currentAudioQuality: AudioQualityPreset = AudioQualityPreset.HIGH
+    private var hasObservedAudioQuality: Boolean = false
 
     private val cachedSearchResults = ConcurrentHashMap<String, List<MediaItem>>()
     private val cachedRotationItems = mutableListOf<Track>()
@@ -377,7 +381,11 @@ class ZunePlaybackService : MediaLibraryService() {
                     (index == priorityIndex || index == priorityIndex + 1 || sourceItems.size <= 8) -> {
                     // Preferimos AAC/M4A (preferOpus = false) para máxima compatibilidad en Chromecast
                     val resolved = withContext(Dispatchers.IO) {
-                        repository.resolveStreamForPlayback(track, preferOpus = false)
+                        repository.resolveStreamForPlayback(
+                            track = track,
+                            preferOpus = false,
+                            qualityPreset = prefs.audioQuality
+                        )
                     }.getOrNull()
                     resolved?.let { (enriched, stream) ->
                         if (stream.streamUrl.startsWith("http")) {
@@ -489,8 +497,58 @@ class ZunePlaybackService : MediaLibraryService() {
                 } else if (previousCrossfade == 0 && activePlayer === exoPlayer && exoPlayer?.isPlaying == true) {
                     startCrossfadeMonitor()
                 }
+
+                val nextQuality = prefs.audioQuality
+                val previousQuality = currentAudioQuality
+                currentAudioQuality = nextQuality
+                exoPlayer?.let { applyAudioQualityToExoPlayer(it, nextQuality) }
+
+                if (hasObservedAudioQuality && nextQuality != previousQuality) {
+                    // Purga la caché de streams del preset anterior y actualiza la pista remota activa
+                    playbackCache.clearAllStreams()
+                    lastPrefetchedNextIndex = C.INDEX_UNSET
+                    val localPlayer = exoPlayer
+                    if (localPlayer != null && activePlayer === localPlayer && !prefs.isOfflineMode) {
+                        val currentItem = localPlayer.currentMediaItem
+                        val currentTrack = currentItem?.toTrack()
+                        val videoId = currentTrack?.videoId
+                        val currentUri = currentItem?.localConfiguration?.uri?.toString().orEmpty()
+                        val isRemoteStream = currentTrack != null &&
+                            currentTrack.isRemote &&
+                            !videoId.isNullOrBlank() &&
+                            !currentUri.startsWith("file://") &&
+                            !currentUri.startsWith("content://")
+                        if (isRemoteStream && localPlayer.currentMediaItemIndex in 0 until localPlayer.mediaItemCount) {
+                            renewExpiredStreamAndResume(
+                                player = localPlayer,
+                                mediaItemIndex = localPlayer.currentMediaItemIndex,
+                                track = currentTrack,
+                                videoId = videoId,
+                                savedPositionMs = localPlayer.currentPosition.coerceAtLeast(0L),
+                                switchCodecPreference = false
+                            )
+                        }
+                    }
+                }
+                hasObservedAudioQuality = true
             }
         }
+    }
+
+    private fun applyAudioQualityToExoPlayer(
+        player: ExoPlayer,
+        quality: AudioQualityPreset
+    ) {
+        val maxAudioBitrateBps = when (quality) {
+            AudioQualityPreset.LOW -> 72_000      // ~48-64 kbps en manifiestos adaptativos HLS
+            AudioQualityPreset.NORMAL -> 144_000  // ~128 kbps calidad estándar
+            AudioQualityPreset.HIGH -> Int.MAX_VALUE
+        }
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .setMaxAudioBitrate(maxAudioBitrateBps)
+            .build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -609,10 +667,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 // Asegura salida de audio activa al 100% y desactiva decodificación de video
                 // (útil si YouTube requiere fallback a un stream progresivo muxed MP4).
                 volume = 1.0f
-                trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
-                    .build()
+                applyAudioQualityToExoPlayer(this, currentAudioQuality)
                 addListener(servicePlayerListener)
             }
     }
@@ -646,7 +701,8 @@ class ZunePlaybackService : MediaLibraryService() {
                     youTubeMusicClient.refreshExpiredAudioStream(
                         videoIdOrUrl = videoId,
                         preferOpus = prefs.preferOpusAudio,
-                        forceAlternateFormat = alternateFormat
+                        forceAlternateFormat = alternateFormat,
+                        qualityPreset = prefs.audioQuality
                     ).getOrNull()
                 } else {
                     val lookupTrack = Track(
@@ -661,7 +717,8 @@ class ZunePlaybackService : MediaLibraryService() {
                     )
                     repository.resolveStreamForPlayback(
                         track = lookupTrack,
-                        preferOpus = prefs.preferOpusAudio
+                        preferOpus = prefs.preferOpusAudio,
+                        qualityPreset = prefs.audioQuality
                     ).getOrNull()?.second
                 }
 
@@ -1017,7 +1074,11 @@ class ZunePlaybackService : MediaLibraryService() {
             if (prefs.isOfflineMode) return@launch
 
             withContext(Dispatchers.IO) {
-                repository.resolveStreamForPlayback(nextTrack, prefs.preferOpusAudio)
+                repository.resolveStreamForPlayback(
+                    track = nextTrack,
+                    preferOpus = prefs.preferOpusAudio,
+                    qualityPreset = prefs.audioQuality
+                )
                     .getOrNull()
                     ?.let { (_, stream) ->
                         playbackCache.putStream(stream)
@@ -1088,7 +1149,8 @@ class ZunePlaybackService : MediaLibraryService() {
                 youTubeMusicClient.refreshExpiredAudioStream(
                     videoIdOrUrl = videoId,
                     preferOpus = prefs.preferOpusAudio,
-                    forceAlternateFormat = switchCodecPreference
+                    forceAlternateFormat = switchCodecPreference,
+                    qualityPreset = prefs.audioQuality
                 )
             }
 
@@ -1335,7 +1397,11 @@ class ZunePlaybackService : MediaLibraryService() {
                         )
                     }
                     !track.videoId.isNullOrBlank() && (index == priorityIndex || items.size <= 5) -> {
-                        repository.resolveStreamForPlayback(track, preferOpus = false).getOrNull()
+                        repository.resolveStreamForPlayback(
+                            track = track,
+                            preferOpus = false,
+                            qualityPreset = prefs.audioQuality
+                        ).getOrNull()
                             ?.takeIf { (_, stream) -> stream.streamUrl.startsWith("http") }
                             ?.let { (enrichedTrack, stream) ->
                                 playbackCache.putStream(stream)
@@ -1365,7 +1431,11 @@ class ZunePlaybackService : MediaLibraryService() {
                         resolvedMimeType = cached.mimeType
                     )
                 } else if (index == priorityIndex || items.size <= 3) {
-                    val resolved = repository.resolveStreamForPlayback(track, preferOpus = preferOpus)
+                    val resolved = repository.resolveStreamForPlayback(
+                        track = track,
+                        preferOpus = preferOpus,
+                        qualityPreset = prefs.audioQuality
+                    )
                     resolved.fold(
                         onSuccess = { (enrichedTrack, stream) ->
                             playbackCache.putStream(stream)
@@ -1564,7 +1634,11 @@ class ZunePlaybackService : MediaLibraryService() {
                     val videoId = nextTrack.videoId
                     if (nextTrack.isRemote && !videoId.isNullOrBlank() && playbackCache.getValidStream(videoId) == null) {
                         val prefs = preferencesDataStore.preferencesFlow.first()
-                        repository.resolveStreamForPlayback(nextTrack, prefs.preferOpusAudio)
+                        repository.resolveStreamForPlayback(
+                            track = nextTrack,
+                            preferOpus = prefs.preferOpusAudio,
+                            qualityPreset = prefs.audioQuality
+                        )
                             .onSuccess { (_, stream) -> playbackCache.putStream(stream) }
                     }
                 }

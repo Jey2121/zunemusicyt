@@ -1,7 +1,8 @@
 package com.example.ui.home
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -10,7 +11,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,6 +19,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,7 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -82,6 +82,7 @@ import coil3.request.crossfade
 import com.example.R
 import com.example.ui.components.ZuneLogoMark
 import com.example.ui.components.ZuneWordmark
+import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -118,6 +119,7 @@ fun HomeHeroCarousel(
     onCoverWallTileClick: (CoverWallTileItem) -> Unit = {},
     coverWallHeaderOverlay: @Composable () -> Unit,
     tabChipsOverlay: @Composable () -> Unit,
+    isViewportVisible: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val pages = remember(slides) {
@@ -141,9 +143,18 @@ fun HomeHeroCarousel(
         }
     }
 
-    // Rotación automática: 4 s en Slide 1 (Muro), 3 s en Slides 2..11; se pausa al deslizar manualmente
-    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress, pages.size) {
-        if (pages.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
+    val animConfig = LocalAnimationConfig.current
+
+    // Rotación automática: se pausa cuando el usuario se desplaza hacia abajo o desliza el carrusel
+    LaunchedEffect(
+        isViewportVisible,
+        pagerState.currentPage,
+        pagerState.isScrollInProgress,
+        pages.size,
+        animConfig.enabled,
+        animConfig.speedMultiplier
+    ) {
+        if (!isViewportVisible || pages.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
         val delayMs = if (pagerState.currentPage == 0) {
             HERO_COVER_WALL_DURATION_MS
         } else {
@@ -156,10 +167,14 @@ fun HomeHeroCarousel(
             } else {
                 pagerState.currentPage + 1
             }
-            pagerState.animateScrollToPage(
-                page = targetPage,
-                animationSpec = tween(durationMillis = 540, easing = FastOutSlowInEasing)
-            )
+            if (animConfig.enabled) {
+                pagerState.animateScrollToPage(
+                    page = targetPage,
+                    animationSpec = animConfig.scaledTween(540, FastOutSlowInEasing)
+                )
+            } else {
+                pagerState.scrollToPage(targetPage)
+            }
         }
     }
 
@@ -191,7 +206,7 @@ fun HomeHeroCarousel(
                 is HeroSlide.CoverWall -> {
                     DiagonalCoverWallSlide(
                         slide = slide,
-                        isActive = pagerState.currentPage == 0,
+                        isActive = isViewportVisible && pagerState.currentPage == 0,
                         backgroundColor = backgroundColor,
                         onTileClick = onCoverWallTileClick
                     )
@@ -227,13 +242,17 @@ fun HomeHeroCarousel(
             AnimatedContent(
                 targetState = activeSuggestion != null,
                 transitionSpec = {
-                    (fadeIn(animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)) +
-                        slideInVertically(
-                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
-                            initialOffsetY = { it / 8 }
-                        )) togetherWith fadeOut(
-                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
-                    )
+                    if (!animConfig.enabled) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        (fadeIn(animationSpec = animConfig.scaledTween(280, FastOutSlowInEasing)) +
+                            slideInVertically(
+                                animationSpec = animConfig.scaledTween(280, FastOutSlowInEasing),
+                                initialOffsetY = { it / 8 }
+                            )) togetherWith fadeOut(
+                            animationSpec = animConfig.scaledTween(190, FastOutSlowInEasing)
+                        )
+                    }
                 },
                 label = "hero_editorial_or_suggestion_switch",
                 modifier = Modifier.fillMaxWidth()
@@ -441,44 +460,47 @@ private fun DiagonalCoverWallSlide(
         }
     }
 
-    // Transiciones continuas infinitas: parallax horizontal alternado + fase orgánica por carátula
-    val infiniteTransition = rememberInfiniteTransition(label = "zune_mosaic_infinite")
-    val oddRowTopProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 22_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "zune_mosaic_row_top_marquee"
-    )
-    val evenRowMiddleProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 26_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "zune_mosaic_row_middle_marquee"
-    )
-    val oddRowBottomProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 24_500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "zune_mosaic_row_bottom_marquee"
-    )
-    val organicPhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5_400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "zune_mosaic_organic_phase"
-    )
+    // Transiciones continuas infinitas leídas exclusivamente dentro de graphicsLayer (fase de dibujo):
+    // 0 recomposiciones por fotograma, y completamente pausadas cuando el Hero no está visible.
+    val animConfig = LocalAnimationConfig.current
+    val staticZeroState = remember { mutableStateOf(0f) }
+    val oddRowTopProgressState: androidx.compose.runtime.State<Float>
+    val evenRowMiddleProgressState: androidx.compose.runtime.State<Float>
+    val oddRowBottomProgressState: androidx.compose.runtime.State<Float>
+    if (isActive && animConfig.enabled) {
+        val infiniteTransition = rememberInfiniteTransition(label = "zune_mosaic_infinite")
+        oddRowTopProgressState = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = animConfig.scaledDuration(22_000).coerceAtLeast(1000), easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "zune_mosaic_row_top_marquee"
+        )
+        evenRowMiddleProgressState = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = animConfig.scaledDuration(26_000).coerceAtLeast(1000), easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "zune_mosaic_row_middle_marquee"
+        )
+        oddRowBottomProgressState = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = animConfig.scaledDuration(24_500).coerceAtLeast(1000), easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "zune_mosaic_row_bottom_marquee"
+        )
+    } else {
+        oddRowTopProgressState = staticZeroState
+        evenRowMiddleProgressState = staticZeroState
+        oddRowBottomProgressState = staticZeroState
+    }
 
     Box(
         modifier = Modifier
@@ -500,19 +522,15 @@ private fun DiagonalCoverWallSlide(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             for (row in 0 until MOSAIC_ROWS) {
-                // Filas impares (1.ª y 3.ª, índices 0 y 2) se deslizan hacia la izquierda;
-                // fila par (2.ª, índice 1) se desliza hacia la derecha en ciclo perfecto sin saltos.
-                val rowTranslationX = when (row) {
-                    0 -> (0.5f - oddRowTopProgress) * cycleWidthPx
-                    1 -> (evenRowMiddleProgress - 0.5f) * cycleWidthPx
-                    else -> (0.5f - oddRowBottomProgress) * cycleWidthPx
-                }
-
                 Row(
                     modifier = Modifier
                         .wrapContentWidth(unbounded = true)
                         .graphicsLayer {
-                            translationX = rowTranslationX
+                            translationX = when (row) {
+                                0 -> (0.5f - oddRowTopProgressState.value) * cycleWidthPx
+                                1 -> (evenRowMiddleProgressState.value - 0.5f) * cycleWidthPx
+                                else -> (0.5f - oddRowBottomProgressState.value) * cycleWidthPx
+                            }
                         },
                     horizontalArrangement = Arrangement.spacedBy(tileSpacing),
                     verticalAlignment = Alignment.CenterVertically
@@ -525,17 +543,9 @@ private fun DiagonalCoverWallSlide(
                         val tile = effectivePool[poolIdx]
                         val flipGeneration = cellFlipGenerations[logicalCellIndex]
 
-                        val phaseOffset = row * 1.45f + slot * 0.95f
-                        val microRotationZ = sin(organicPhase + phaseOffset) * 2.5f
-                        val microScale = 1.005f + cos(organicPhase + phaseOffset * 1.3f) * 0.025f
-                        val microFloatY = sin(organicPhase + phaseOffset * 0.7f) * 3.5f
-
                         AnimatedCoverWallTile(
                             tile = tile,
                             flipGeneration = flipGeneration,
-                            microRotationZ = microRotationZ,
-                            microScale = microScale,
-                            microFloatY = microFloatY,
                             onClick = { onTileClick(tile) },
                             modifier = Modifier
                                 .size(tileSize)
@@ -717,6 +727,7 @@ private fun HeroImmersiveSuggestionFooter(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val animConfig = LocalAnimationConfig.current
                 AnimatedContent(
                     targetState = suggestion.badgeMeta.ifBlank {
                         if (suggestion.type == HeroSuggestionType.PLAYLIST) {
@@ -726,7 +737,11 @@ private fun HeroImmersiveSuggestionFooter(
                         }
                     },
                     transitionSpec = {
-                        fadeIn(tween(200)) togetherWith fadeOut(tween(140))
+                        if (!animConfig.enabled) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            fadeIn(animConfig.scaledTween(200)) togetherWith fadeOut(animConfig.scaledTween(140))
+                        }
                     },
                     label = "hero_immersive_pill_meta_transition"
                 ) { metaLabel ->
@@ -758,12 +773,17 @@ private fun HeroImmersiveSuggestionFooter(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            val footerAnimConfig = LocalAnimationConfig.current
             AnimatedContent(
                 targetState = suggestion,
                 contentKey = { it.id },
                 transitionSpec = {
-                    fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(160, easing = FastOutSlowInEasing))
+                    if (!footerAnimConfig.enabled) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        fadeIn(footerAnimConfig.scaledTween(240, FastOutSlowInEasing)) togetherWith
+                            fadeOut(footerAnimConfig.scaledTween(160, FastOutSlowInEasing))
+                    }
                 },
                 label = "hero_immersive_title_transition",
                 modifier = Modifier
@@ -851,11 +871,12 @@ private fun HeroSuggestionPageDots(
                 .toInt()
                 .coerceIn(0, visibleDots - 1)
         }
+        val dotAnimConfig = LocalAnimationConfig.current
         for (i in 0 until visibleDots) {
             val isCurrent = i == mappedActive
             val dotWidth by animateDpAsState(
                 targetValue = if (isCurrent) 18.dp else 6.dp,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                animationSpec = dotAnimConfig.scaledTween(220, FastOutSlowInEasing),
                 label = "hero_dot_width_$i"
             )
             Box(
@@ -873,65 +894,55 @@ private fun HeroSuggestionPageDots(
 private fun AnimatedCoverWallTile(
     tile: CoverWallTileItem,
     flipGeneration: Int,
-    microRotationZ: Float,
-    microScale: Float,
-    microFloatY: Float,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val shape = RoundedCornerShape(22.dp)
-    val flipRotationY = remember { Animatable(0f) }
+    val animConfig = LocalAnimationConfig.current
+    val shape = remember { RoundedCornerShape(22.dp) }
+    val flipScale = remember { Animatable(1f) }
 
-    LaunchedEffect(flipGeneration) {
-        if (flipGeneration > 0) {
-            flipRotationY.animateTo(
-                targetValue = 16f,
-                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+    LaunchedEffect(flipGeneration, animConfig.enabled, animConfig.speedMultiplier) {
+        if (flipGeneration > 0 && animConfig.enabled) {
+            flipScale.animateTo(
+                targetValue = 0.95f,
+                animationSpec = animConfig.scaledTween(140, FastOutSlowInEasing)
             )
-            flipRotationY.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f)
+            flipScale.animateTo(
+                targetValue = 1f,
+                animationSpec = animConfig.scaledSpring(dampingRatio = 0.76f, stiffness = 360f)
             )
+        } else if (flipScale.value != 1f) {
+            flipScale.snapTo(1f)
         }
     }
 
     Box(
         modifier = modifier
             .graphicsLayer {
-                rotationZ = microRotationZ
-                rotationY = flipRotationY.value
-                scaleX = microScale
-                scaleY = microScale
-                translationY = microFloatY
-                cameraDistance = 12f * density
+                val s = flipScale.value
+                scaleX = s
+                scaleY = s
             }
-            .shadow(elevation = 8.dp, shape = shape, clip = false)
             .clip(shape)
+            .border(0.75.dp, Color.White.copy(alpha = 0.14f), shape)
             .clickable(onClick = onClick)
     ) {
-        Crossfade(
-            targetState = tile,
-            animationSpec = tween(durationMillis = 540, easing = FastOutSlowInEasing),
-            label = "mosaic_tile_crossfade"
-        ) { displayedTile ->
-            Box(modifier = Modifier.fillMaxSize()) {
-                EditorialArtworkCanvas(
-                    styleIndex = displayedTile.fallbackStyleIndex,
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (!displayedTile.artworkUri.isNullOrBlank()) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(displayedTile.artworkUri)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = displayedTile.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
+        EditorialArtworkCanvas(
+            styleIndex = tile.fallbackStyleIndex,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (!tile.artworkUri.isNullOrBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(tile.artworkUri)
+                    .size(256)
+                    .crossfade(140)
+                    .build(),
+                contentDescription = tile.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
@@ -939,6 +950,7 @@ private fun AnimatedCoverWallTile(
 /**
  * Ecualizador animado de 3 barras verticales con degradado Zune (#EC008C -> #F7941D)
  * para la pista actualmente activa en "Escuchado recientemente".
+ * Lee las animaciones exclusivamente dentro del bloque `Canvas` para 0 recomposiciones por frame.
  */
 @Composable
 fun AnimatedZuneEqualizer(
@@ -946,36 +958,44 @@ fun AnimatedZuneEqualizer(
     modifier: Modifier = Modifier,
     barWidth: Dp = 3.dp
 ) {
-    val transition = rememberInfiniteTransition(label = "zune_eq_transition")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.28f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(420, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq_bar_1"
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.90f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(340, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq_bar_2"
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.88f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq_bar_3"
-    )
-
-    val heights = if (isPlaying) listOf(bar1, bar2, bar3) else listOf(0.35f, 0.58f, 0.40f)
+    val animConfig = LocalAnimationConfig.current
+    val bar1State: androidx.compose.runtime.State<Float>
+    val bar2State: androidx.compose.runtime.State<Float>
+    val bar3State: androidx.compose.runtime.State<Float>
+    if (isPlaying && animConfig.enabled) {
+        val transition = rememberInfiniteTransition(label = "zune_eq_transition")
+        bar1State = transition.animateFloat(
+            initialValue = 0.28f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(animConfig.scaledDuration(420).coerceAtLeast(80), easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq_bar_1"
+        )
+        bar2State = transition.animateFloat(
+            initialValue = 0.90f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(animConfig.scaledDuration(340).coerceAtLeast(80), easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq_bar_2"
+        )
+        bar3State = transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.88f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(animConfig.scaledDuration(500).coerceAtLeast(80), easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq_bar_3"
+        )
+    } else {
+        bar1State = remember { mutableStateOf(0.35f) }
+        bar2State = remember { mutableStateOf(0.58f) }
+        bar3State = remember { mutableStateOf(0.40f) }
+    }
     val brush = remember {
         Brush.verticalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
     }
@@ -983,7 +1003,15 @@ fun AnimatedZuneEqualizer(
     Canvas(modifier = modifier.size(width = 16.dp, height = 16.dp)) {
         val bw = barWidth.toPx()
         val gap = (size.width - bw * 3f) / 2f
-        heights.forEachIndexed { index, fraction ->
+        val f0 = bar1State.value
+        val f1 = bar2State.value
+        val f2 = bar3State.value
+        for (index in 0..2) {
+            val fraction = when (index) {
+                0 -> f0
+                1 -> f1
+                else -> f2
+            }
             val h = (size.height * fraction).coerceAtLeast(bw)
             val left = index * (bw + gap)
             drawRoundRect(

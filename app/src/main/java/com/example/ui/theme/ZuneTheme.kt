@@ -1,6 +1,14 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -10,9 +18,10 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -139,6 +148,52 @@ data class ZuneExtendedColors(
 val LocalZuneColors = staticCompositionLocalOf {
     buildExtendedColors(ZuneThemeMode.LIGHT, ZuneAccentColor.MAGENTA)
 }
+
+/**
+ * Configuración global de animaciones controlada desde Configuración -> Reproducción.
+ * Permite habilitar/deshabilitar animaciones y escalar su velocidad en toda la app.
+ */
+@Immutable
+data class ZuneAnimationConfig(
+    val enabled: Boolean = true,
+    val speedMultiplier: Float = 1.0f
+) {
+    val effectiveMultiplier: Float
+        get() = speedMultiplier.coerceIn(0.5f, 2.0f)
+
+    fun scaledDuration(baseMs: Int): Int {
+        if (!enabled || baseMs <= 0) return 0
+        return (baseMs / effectiveMultiplier).toInt().coerceAtLeast(1)
+    }
+
+    fun <T> scaledTween(
+        baseMs: Int,
+        easing: Easing = FastOutSlowInEasing
+    ): FiniteAnimationSpec<T> {
+        if (!enabled || baseMs <= 0) return snap()
+        return tween(durationMillis = scaledDuration(baseMs), easing = easing)
+    }
+
+    fun <T> scaledSpring(
+        dampingRatio: Float = Spring.DampingRatioNoBouncy,
+        stiffness: Float = Spring.StiffnessMedium
+    ): AnimationSpec<T> {
+        if (!enabled) return snap()
+        val scaledStiffness = (stiffness * effectiveMultiplier * effectiveMultiplier)
+            .coerceIn(50f, 10_000f)
+        return spring(dampingRatio = dampingRatio, stiffness = scaledStiffness)
+    }
+}
+
+val LocalAnimationConfig = staticCompositionLocalOf { ZuneAnimationConfig() }
+
+/**
+ * Función auxiliar composable para escalar duraciones en milisegundos según [LocalAnimationConfig].
+ * Devuelve `0` si las animaciones están desactivadas o `(baseMs / speedMultiplier).toInt().coerceAtLeast(1)`.
+ */
+@Composable
+@ReadOnlyComposable
+fun scaledDuration(baseMs: Int): Int = LocalAnimationConfig.current.scaledDuration(baseMs)
 
 private fun buildExtendedColors(
     mode: ZuneThemeMode,
@@ -461,39 +516,60 @@ object ZuneTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalZuneColors.current
+
+    val animations: ZuneAnimationConfig
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalAnimationConfig.current
 }
 
 @Composable
 fun ZuneTheme(
     themeMode: ZuneThemeMode = ZuneThemeMode.LIGHT,
     accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
+    animationsEnabled: Boolean = true,
+    animationSpeedMultiplier: Float = 1.0f,
     content: @Composable () -> Unit
 ) {
-    val baseScheme = when (themeMode) {
-        ZuneThemeMode.LIGHT -> ZuneLightColorScheme
-        ZuneThemeMode.SLATE -> ZuneSlateColorScheme
-        ZuneThemeMode.AMOLED -> ZuneAmoledColorScheme
+    val colorScheme = remember(themeMode, accentColor) {
+        val baseScheme = when (themeMode) {
+            ZuneThemeMode.LIGHT -> ZuneLightColorScheme
+            ZuneThemeMode.SLATE -> ZuneSlateColorScheme
+            ZuneThemeMode.AMOLED -> ZuneAmoledColorScheme
+        }
+        baseScheme.copy(
+            primary = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else accentColor.primaryColor,
+            primaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.softContainerLight else accentColor.softContainerDark,
+            onPrimaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else Color.White
+        )
     }
-    val colorScheme = baseScheme.copy(
-        primary = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else accentColor.primaryColor,
-        primaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.softContainerLight else accentColor.softContainerDark,
-        onPrimaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else Color.White
-    )
-    val extendedColors = buildExtendedColors(themeMode, accentColor)
+    val extendedColors = remember(themeMode, accentColor) {
+        buildExtendedColors(themeMode, accentColor)
+    }
+    val animationConfig = remember(animationsEnabled, animationSpeedMultiplier) {
+        ZuneAnimationConfig(
+            enabled = animationsEnabled,
+            speedMultiplier = animationSpeedMultiplier.coerceIn(0.5f, 2.0f)
+        )
+    }
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
+        DisposableEffect(view, extendedColors.isDark) {
             val window = (view.context as? Activity)?.window
             if (window != null) {
                 val insetsController = WindowCompat.getInsetsController(window, view)
                 insetsController.isAppearanceLightStatusBars = !extendedColors.isDark
                 insetsController.isAppearanceLightNavigationBars = !extendedColors.isDark
             }
+            onDispose {}
         }
     }
 
-    CompositionLocalProvider(LocalZuneColors provides extendedColors) {
+    CompositionLocalProvider(
+        LocalZuneColors provides extendedColors,
+        LocalAnimationConfig provides animationConfig
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = ZuneTypography,

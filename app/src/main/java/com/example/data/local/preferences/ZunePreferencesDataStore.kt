@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -44,15 +45,6 @@ enum class AudioQualityPreset {
     LOW,
     NORMAL,
     HIGH
-}
-
-/**
- * Estilo de animación de letras sincronizadas.
- */
-enum class LyricsAnimationStyle {
-    SIMPLE,
-    FADE,
-    FLUID
 }
 
 /**
@@ -115,12 +107,10 @@ data class ZuneUserPreferences(
     val audioQuality: AudioQualityPreset = AudioQualityPreset.HIGH,
     val gaplessPlayback: Boolean = true,
     val syncedLyricsEnabled: Boolean = true,
-    // Estilo y animación de letras
-    val lyricsAnimationStyle: LyricsAnimationStyle = LyricsAnimationStyle.SIMPLE,
     val floatingLyricsEnabled: Boolean = true,
-    val lyricsTranslationEnabled: Boolean = false,
-    val lyricsRomanizationEnabled: Boolean = false,
     val canvasVisualsEnabled: Boolean = true,
+    val animationsEnabled: Boolean = true,
+    val animationSpeedMultiplier: Float = 1.0f,
     // Diseño del reproductor
     val showPlayerTopBar: Boolean = true,
     val showPlayerBottomBar: Boolean = false,
@@ -184,7 +174,6 @@ class ZunePreferencesDataStore @Inject constructor(
             val themeMode = parseEnum(prefs[Keys.THEME_MODE], ZuneThemeMode.LIGHT)
             val accentColor = parseEnum(prefs[Keys.ACCENT_COLOR], ZuneAccentColor.MAGENTA)
             val audioQuality = parseEnum(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.HIGH)
-            val lyricsStyle = parseEnum(prefs[Keys.LYRICS_ANIMATION_STYLE], LyricsAnimationStyle.SIMPLE)
             val swipeRight = parseEnum(prefs[Keys.SWIPE_RIGHT_ACTION], TrackSwipeAction.LIBRARY_TOGGLE)
             val swipeLeft = parseEnum(prefs[Keys.SWIPE_LEFT_ACTION], TrackSwipeAction.ADD_TO_QUEUE)
 
@@ -235,11 +224,10 @@ class ZunePreferencesDataStore @Inject constructor(
                 audioQuality = audioQuality,
                 gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
                 syncedLyricsEnabled = prefs[Keys.SYNCED_LYRICS_ENABLED] ?: true,
-                lyricsAnimationStyle = lyricsStyle,
                 floatingLyricsEnabled = prefs[Keys.FLOATING_LYRICS_ENABLED] ?: true,
-                lyricsTranslationEnabled = prefs[Keys.LYRICS_TRANSLATION_ENABLED] ?: false,
-                lyricsRomanizationEnabled = prefs[Keys.LYRICS_ROMANIZATION_ENABLED] ?: false,
                 canvasVisualsEnabled = prefs[Keys.CANVAS_VISUALS_ENABLED] ?: true,
+                animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
+                animationSpeedMultiplier = (prefs[Keys.ANIMATION_SPEED_MULTIPLIER] ?: 1.0f).coerceIn(0.5f, 2.0f),
                 showPlayerTopBar = prefs[Keys.SHOW_PLAYER_TOP_BAR] ?: true,
                 showPlayerBottomBar = prefs[Keys.SHOW_PLAYER_BOTTOM_BAR] ?: false,
                 swipeRightAction = swipeRight,
@@ -423,20 +411,17 @@ class ZunePreferencesDataStore @Inject constructor(
         dataStore.edit { it[Keys.SYNCED_LYRICS_ENABLED] = enabled }
     }
 
-    suspend fun setLyricsAnimationStyle(style: LyricsAnimationStyle) {
-        dataStore.edit { it[Keys.LYRICS_ANIMATION_STYLE] = style.name }
+    suspend fun setAnimationsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.ANIMATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setAnimationSpeedMultiplier(multiplier: Float) {
+        val snapped = (kotlin.math.round(multiplier * 4f) / 4f).coerceIn(0.5f, 2.0f)
+        dataStore.edit { it[Keys.ANIMATION_SPEED_MULTIPLIER] = snapped }
     }
 
     suspend fun setFloatingLyricsEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.FLOATING_LYRICS_ENABLED] = enabled }
-    }
-
-    suspend fun setLyricsTranslationEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.LYRICS_TRANSLATION_ENABLED] = enabled }
-    }
-
-    suspend fun setLyricsRomanizationEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.LYRICS_ROMANIZATION_ENABLED] = enabled }
     }
 
     suspend fun setCanvasVisualsEnabled(enabled: Boolean) {
@@ -526,10 +511,9 @@ class ZunePreferencesDataStore @Inject constructor(
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
         val GAPLESS_PLAYBACK = booleanPreferencesKey("gapless_playback")
         val SYNCED_LYRICS_ENABLED = booleanPreferencesKey("synced_lyrics_enabled")
-        val LYRICS_ANIMATION_STYLE = stringPreferencesKey("lyrics_animation_style")
+        val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
+        val ANIMATION_SPEED_MULTIPLIER = floatPreferencesKey("animation_speed_multiplier")
         val FLOATING_LYRICS_ENABLED = booleanPreferencesKey("floating_lyrics_enabled")
-        val LYRICS_TRANSLATION_ENABLED = booleanPreferencesKey("lyrics_translation_enabled")
-        val LYRICS_ROMANIZATION_ENABLED = booleanPreferencesKey("lyrics_romanization_enabled")
         val CANVAS_VISUALS_ENABLED = booleanPreferencesKey("canvas_visuals_enabled")
         val SHOW_PLAYER_TOP_BAR = booleanPreferencesKey("show_player_top_bar")
         val SHOW_PLAYER_BOTTOM_BAR = booleanPreferencesKey("show_player_bottom_bar")
