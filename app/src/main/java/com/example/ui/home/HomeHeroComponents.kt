@@ -1,7 +1,6 @@
 package com.example.ui.home
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,15 +31,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -106,10 +101,11 @@ private const val MOSAIC_COPIES_PER_ROW = 3
 /**
  * Carrusel Hero automático superior basado en `HorizontalPager`:
  * - Slide 1 (índice 0 — 4 s): Muro mosaico diagonal (-15°) animado con desplazamiento parallax
- *   continuo en filas alternadas, micro-rotación orgánica y cambio dinámico de portadas cada 1.2 s.
- *   Permanece completamente limpio sin tarjetas ni píldoras flotantes encima.
- * - Slides 2..11 (índices 1..10 — 3 s cada uno): Hasta 10 sugerencias de canciones o playlists
- *   de YouTube Music con portada completa y bloque flotante animado (`AnimatedVisibility` + `fadeIn`).
+ *   continuo en filas alternadas, micro-rotación orgánica y cambio dinámico de portadas cada 1.2 s,
+ *   manteniendo intacto el bloque editorial "Tu música".
+ * - Slides 2..11 (índices 1..10 — 3 s cada uno): Hasta 10 sugerencias inmersivas a sangre completa
+ *   con carátula de fondo, píldora de metadatos con indicadores de paginación y bloque inferior con
+ *   título, subtítulo y botón de reproducción directa.
  * - Pausa automática mientras el usuario desliza manualmente (`pagerState.isScrollInProgress`)
  *   y retorno cíclico suave al Slide 1 (`animateScrollToPage(0)`) tras la 10.ª sugerencia.
  */
@@ -120,7 +116,8 @@ fun HomeHeroCarousel(
     onSettingsClick: () -> Unit,
     onPlaySuggestion: (HeroSlide.Suggestion) -> Unit,
     onCoverWallTileClick: (CoverWallTileItem) -> Unit = {},
-    editorialFooterOverlay: @Composable () -> Unit,
+    coverWallHeaderOverlay: @Composable () -> Unit,
+    tabChipsOverlay: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val pages = remember(slides) {
@@ -182,7 +179,7 @@ fun HomeHeroCarousel(
             .clipToBounds()
             .testTag("home_hero_carousel")
     ) {
-        // Carrusel horizontal deslizable (Slide 1 = Muro limpio, Slides 2..11 = 10 Sugerencias)
+        // Carrusel horizontal deslizable (Slide 1 = Muro limpio, Slides 2..11 = 10 Sugerencias inmersivas)
         HorizontalPager(
             state = pagerState,
             key = { index -> pages[index].id },
@@ -219,38 +216,44 @@ fun HomeHeroCarousel(
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         )
 
-        // Bloque flotante compacto de sugerencia (solo visible en Slides 2..11; Slide 1 queda 100% limpio)
-        AnimatedVisibility(
-            visible = activeSuggestion != null,
-            enter = fadeIn(animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing)) +
-                slideInVertically(
-                    animationSpec = tween(durationMillis = 340, easing = FastOutSlowInEasing),
-                    initialOffsetY = { it / 6 }
-                ),
-            exit = fadeOut(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 128.dp)
-                .widthIn(max = 286.dp)
-        ) {
-            val displaySuggestion = activeSuggestion ?: lastRenderedSuggestion
-            if (displaySuggestion != null) {
-                HeroSuggestionFloatingOverlay(
-                    suggestion = displaySuggestion,
-                    activeSuggestionIndex = activeSuggestionIndex,
-                    totalSuggestions = totalSuggestions,
-                    onPlayClick = { onPlaySuggestion(displaySuggestion) }
-                )
-            }
-        }
-
-        // Bloque editorial "Tu música" + chips anclado sobre el degradado inferior del Hero
-        Box(
+        // Bloque inferior anclado: Slide 1 conserva "Tu música" intacto; Slides 2..11 muestran la sugerencia inmersiva
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
+                .padding(bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            editorialFooterOverlay()
+            AnimatedContent(
+                targetState = activeSuggestion != null,
+                transitionSpec = {
+                    (fadeIn(animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)) +
+                        slideInVertically(
+                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                            initialOffsetY = { it / 8 }
+                        )) togetherWith fadeOut(
+                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                    )
+                },
+                label = "hero_editorial_or_suggestion_switch",
+                modifier = Modifier.fillMaxWidth()
+            ) { showingSuggestion ->
+                if (!showingSuggestion) {
+                    coverWallHeaderOverlay()
+                } else {
+                    val displaySuggestion = activeSuggestion ?: lastRenderedSuggestion
+                    if (displaySuggestion != null) {
+                        HeroImmersiveSuggestionFooter(
+                            suggestion = displaySuggestion,
+                            activeSuggestionIndex = activeSuggestionIndex,
+                            totalSuggestions = totalSuggestions,
+                            onPlayClick = { onPlaySuggestion(displaySuggestion) }
+                        )
+                    }
+                }
+            }
+
+            tabChipsOverlay()
         }
     }
 }
@@ -581,8 +584,8 @@ private fun DiagonalCoverWallSlide(
 }
 
 /**
- * Fondo a sangre completa para Slides 2..11 (Sugerencias de YouTube Music) con fundido suave
- * superior e inferior hacia el fondo del tema activo.
+ * Fondo inmersivo a sangre completa para Slides 2..11 (Sugerencias de YouTube Music / Biblioteca),
+ * con velos degradados superior e inferior adaptados al tema activo (Claro, Pizarra y AMOLED).
  */
 @Composable
 private fun SuggestionFullBleedArtwork(
@@ -590,6 +593,7 @@ private fun SuggestionFullBleedArtwork(
     backgroundColor: Color
 ) {
     val context = LocalContext.current
+    val isDark = ZuneTheme.colors.isDark
 
     Box(
         modifier = Modifier
@@ -612,35 +616,36 @@ private fun SuggestionFullBleedArtwork(
             )
         }
 
-        // Degradado superior sutil para legibilidad del logo "zune"
+        // Degradado superior suave para legibilidad del logo "zune" y los botones del encabezado
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(126.dp)
+                .height(128.dp)
                 .align(Alignment.TopCenter)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            backgroundColor.copy(alpha = 0.85f),
-                            backgroundColor.copy(alpha = 0.42f),
+                            backgroundColor.copy(alpha = if (isDark) 0.84f else 0.86f),
+                            backgroundColor.copy(alpha = if (isDark) 0.36f else 0.42f),
                             Color.Transparent
                         )
                     )
                 )
         )
 
-        // Degradado inferior suave hacia el bloque editorial "Tu música"
+        // Degradado inferior inmersivo que garantiza lectura nítida de la píldora, título, subtítulo y chips
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(232.dp)
+                .height(252.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
                             0.00f to Color.Transparent,
-                            0.36f to backgroundColor.copy(alpha = 0.66f),
-                            0.70f to backgroundColor.copy(alpha = 0.95f),
+                            0.30f to backgroundColor.copy(alpha = if (isDark) 0.46f else 0.56f),
+                            0.62f to backgroundColor.copy(alpha = if (isDark) 0.86f else 0.90f),
+                            0.84f to backgroundColor.copy(alpha = 0.97f),
                             1.00f to backgroundColor
                         )
                     )
@@ -650,156 +655,176 @@ private fun SuggestionFullBleedArtwork(
 }
 
 /**
- * Bloque flotante compacto alineado a la derecha sobre los Slides 2..11:
- * - Píldora superior con tipo (`Canción` o `Playlist`), contador/duración en monospace e
- *   indicador visual de página activa.
- * - Tarjeta redondeada clara (o oscura en temas Pizarra/AMOLED) con título, subtítulo y
- *   botón circular Play en el color de acento del tema activo.
+ * Bloque inferior inmersivo para los Slides 2..11:
+ * - Píldora translúcida alineada a la izquierda con metadato en monospace (ej. "18 pistas")
+ *   e indicadores de paginación con píldora activa en el color de acento del tema.
+ * - Bloque editorial principal con título destacado y subtítulo a la izquierda, acompañado
+ *   de un botón píldora de reproducción directa ("Reproducir") a la derecha.
  */
 @Composable
-private fun HeroSuggestionFloatingOverlay(
+private fun HeroImmersiveSuggestionFooter(
     suggestion: HeroSlide.Suggestion,
     activeSuggestionIndex: Int,
     totalSuggestions: Int,
     onPlayClick: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
-    val cardSurface = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f)
+    val isDark = zuneColors.isDark
+    val pillBackground = if (isDark) {
+        MaterialTheme.colorScheme.background.copy(alpha = 0.58f)
     } else {
-        Color.White.copy(alpha = 0.96f)
+        Color.White.copy(alpha = 0.86f)
     }
-    val accentPrimary = zuneColors.accentMagenta
-    val accentPlayFill = zuneColors.accentDeep
+    val pillBorderColor = if (isDark) {
+        Color.White.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.72f)
+    }
+    val pillMetaTextColor = if (isDark) {
+        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.86f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val inactiveDotColor = if (isDark) {
+        Color.White.copy(alpha = 0.36f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.24f)
+    }
+    val subtitleColor = if (isDark) {
+        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f)
+    } else {
+        zuneColors.mutedMeta
+    }
+    val playButtonFill = zuneColors.accentColor.deepColor
 
     Column(
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .testTag("hero_suggestion_play_card"),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Píldora superior: tipo + duración/contador en monospace + indicador de página activa
+        // Píldora de metadatos en monospace + indicadores de paginación
         Surface(
             shape = CircleShape,
-            color = cardSurface,
-            shadowElevation = 4.dp,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            color = pillBackground,
+            border = BorderStroke(0.8.dp, pillBorderColor),
+            modifier = Modifier.testTag("hero_suggestion_meta_pill")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 AnimatedContent(
-                    targetState = suggestion,
-                    transitionSpec = {
-                        fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                    targetState = suggestion.badgeMeta.ifBlank {
+                        if (suggestion.type == HeroSuggestionType.PLAYLIST) {
+                            stringResource(R.string.home_hero_playlist_type)
+                        } else {
+                            stringResource(R.string.home_hero_song_type)
+                        }
                     },
-                    label = "hero_pill_meta_transition"
-                ) { item ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (item.type == HeroSuggestionType.PLAYLIST) {
-                                Icons.AutoMirrored.Rounded.QueueMusic
-                            } else {
-                                Icons.Rounded.MusicNote
-                            },
-                            contentDescription = null,
-                            tint = accentPrimary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (item.type == HeroSuggestionType.PLAYLIST) {
-                                stringResource(R.string.home_hero_playlist_type)
-                            } else {
-                                stringResource(R.string.home_hero_song_type)
-                            },
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.5.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = "· ${item.badgeMeta}",
-                            fontFamily = ZuneMonoFontFamily,
-                            fontSize = 11.sp,
-                            color = zuneColors.mutedMeta,
-                            maxLines = 1
-                        )
-                    }
+                    transitionSpec = {
+                        fadeIn(tween(200)) togetherWith fadeOut(tween(140))
+                    },
+                    label = "hero_immersive_pill_meta_transition"
+                ) { metaLabel ->
+                    Text(
+                        text = metaLabel,
+                        fontFamily = ZuneMonoFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 12.5.sp,
+                        letterSpacing = 0.3.sp,
+                        color = pillMetaTextColor,
+                        maxLines = 1
+                    )
                 }
 
                 if (totalSuggestions > 0) {
-                    Spacer(modifier = Modifier.width(2.dp))
                     HeroSuggestionPageDots(
                         activeIndex = activeSuggestionIndex,
                         count = totalSuggestions.coerceAtMost(HERO_MAX_SUGGESTIONS),
-                        activeColor = accentPlayFill,
-                        inactiveColor = zuneColors.mutedMeta.copy(alpha = 0.28f)
+                        activeColor = zuneColors.accentMagenta,
+                        inactiveColor = inactiveDotColor
                     )
                 }
             }
         }
 
-        // Tarjeta flotante redondeada con título en negrita, subtítulo y botón circular Play
-        Surface(
-            modifier = Modifier
-                .clip(RoundedCornerShape(24.dp))
-                .clickable(onClick = onPlayClick)
-                .testTag("hero_suggestion_play_card"),
-            shape = RoundedCornerShape(24.dp),
-            color = cardSurface,
-            shadowElevation = 8.dp,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+        // Bloque principal: Título + Subtítulo a la izquierda y botón píldora "Reproducir" a la derecha
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                AnimatedContent(
-                    targetState = suggestion,
-                    transitionSpec = {
-                        fadeIn(tween(240)) togetherWith fadeOut(tween(180))
-                    },
-                    label = "hero_card_text_transition",
-                    modifier = Modifier.weight(1f, fill = false)
-                ) { item ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = item.title,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.5.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = item.subtitle,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontSize = 11.5.sp,
-                            color = zuneColors.mutedMeta,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+            AnimatedContent(
+                targetState = suggestion,
+                contentKey = { it.id },
+                transitionSpec = {
+                    fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(160, easing = FastOutSlowInEasing))
+                },
+                label = "hero_immersive_title_transition",
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onPlayClick)
+            ) { item ->
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = item.title,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 27.sp,
+                        lineHeight = 31.sp,
+                        letterSpacing = (-0.6).sp,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("hero_suggestion_title")
+                    )
+                    Text(
+                        text = item.subtitle,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                        color = subtitleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("hero_suggestion_subtitle")
+                    )
                 }
+            }
 
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(accentPlayFill),
-                    contentAlignment = Alignment.Center
+            Surface(
+                modifier = Modifier
+                    .height(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onPlayClick)
+                    .testTag("hero_suggestion_play_button"),
+                shape = CircleShape,
+                color = playButtonFill,
+                shadowElevation = if (isDark) 6.dp else 4.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 16.dp, end = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = stringResource(R.string.content_desc_play),
+                        contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(23.dp)
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.home_hero_play_cta),
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.5.sp,
+                        color = Color.White,
+                        maxLines = 1
                     )
                 }
             }
@@ -815,7 +840,7 @@ private fun HeroSuggestionPageDots(
     inactiveColor: Color
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val visibleDots = count.coerceAtMost(5)
@@ -829,14 +854,14 @@ private fun HeroSuggestionPageDots(
         for (i in 0 until visibleDots) {
             val isCurrent = i == mappedActive
             val dotWidth by animateDpAsState(
-                targetValue = if (isCurrent) 14.dp else 4.dp,
+                targetValue = if (isCurrent) 18.dp else 6.dp,
                 animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                 label = "hero_dot_width_$i"
             )
             Box(
                 modifier = Modifier
                     .width(dotWidth)
-                    .height(4.dp)
+                    .height(6.dp)
                     .clip(CircleShape)
                     .background(if (isCurrent) activeColor else inactiveColor)
             )

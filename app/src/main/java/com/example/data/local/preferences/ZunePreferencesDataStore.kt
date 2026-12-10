@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -55,13 +56,16 @@ enum class LyricsAnimationStyle {
 }
 
 /**
- * Acción configurable para gestos de deslizado lateral sobre pistas.
+ * Acción configurable para gestos de deslizado lateral exclusivamente sobre ítems de listas de
+ * canciones y playlists (nunca en el reproductor expandido).
  */
 enum class TrackSwipeAction {
     LIBRARY_TOGGLE,
     ADD_TO_QUEUE,
+    ADD_TO_PLAYLIST,
     PLAY_NEXT,
     TOGGLE_FAVORITE,
+    REMOVE_ITEM,
     NONE
 }
 
@@ -89,7 +93,13 @@ data class ZuneUserPreferences(
     val userEmail: String = "",
     val userAvatarUrl: String = "",
     val sapisid: String = "",
+    val sid: String = "",
+    val hsid: String = "",
+    val ssid: String = "",
     val rawCookies: String = "",
+    val visitorData: String = "",
+    val dataSyncId: String = "",
+    val lastLibrarySyncEpochMs: Long = 0L,
     val favoriteArtists: List<FavoriteArtistPreference> = emptyList(),
     val favoriteArtistNames: Set<String> = emptySet(),
     val favoriteGenres: Set<String> = emptySet(),
@@ -118,15 +128,29 @@ data class ZuneUserPreferences(
     val swipeRightAction: TrackSwipeAction = TrackSwipeAction.LIBRARY_TOGGLE,
     val swipeLeftAction: TrackSwipeAction = TrackSwipeAction.ADD_TO_QUEUE,
     val swipeDownToDismissPlayer: Boolean = true,
-    val swipeUpMiniPlayerToOpen: Boolean = true
+    val swipeUpMiniPlayerToOpen: Boolean = true,
+    val miniPlayerSwipeGesturesEnabled: Boolean = true
 ) {
     val hasActiveEntry: Boolean
         get() = isSignedIn || isOfflineMode
+
+    /**
+     * Indica si existe una sesión autenticada de YouTube Music restaurable con cookies cifradas.
+     */
+    val hasPersistedYouTubeSession: Boolean
+        get() = isSignedIn && !isOfflineMode && (
+            sapisid.isNotBlank() ||
+                sid.isNotBlank() ||
+                hsid.isNotBlank() ||
+                ssid.isNotBlank() ||
+                rawCookies.isNotBlank()
+            )
 }
 
 /**
  * Almacén reactivo de preferencias basado en Jetpack DataStore.
- * Cifra en reposo las credenciales de sesión web (SAPISID y cookies) mediante Android Keystore AES-256-GCM.
+ * Cifra en reposo las credenciales de sesión web (`SAPISID`, `SID`, `HSID`, `SSID`, `rawCookies`,
+ * `visitorData` y `dataSyncId`) mediante Android Keystore AES-256-GCM.
  */
 @Singleton
 class ZunePreferencesDataStore @Inject constructor(
@@ -164,6 +188,25 @@ class ZunePreferencesDataStore @Inject constructor(
             val swipeRight = parseEnum(prefs[Keys.SWIPE_RIGHT_ACTION], TrackSwipeAction.LIBRARY_TOGGLE)
             val swipeLeft = parseEnum(prefs[Keys.SWIPE_LEFT_ACTION], TrackSwipeAction.ADD_TO_QUEUE)
 
+            val decryptedRawCookies = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_RAW_COOKIES].orEmpty())
+            val decryptedSapisid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_SAPISID].orEmpty())
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SAPISID) }
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SECURE_3PAPISID) }
+            val decryptedSid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_SID].orEmpty())
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SID) }
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SECURE_3PSID) }
+            val decryptedHsid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_HSID].orEmpty())
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_HSID) }
+            val decryptedSsid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_SSID].orEmpty())
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SSID) }
+            val restoredCookies = YouTubeAuthCookies.composeAuthenticatedCookieHeader(
+                rawCookies = decryptedRawCookies,
+                sapisid = decryptedSapisid,
+                sid = decryptedSid,
+                hsid = decryptedHsid,
+                ssid = decryptedSsid
+            )
+
             ZuneUserPreferences(
                 isSignedIn = prefs[Keys.IS_SIGNED_IN] ?: false,
                 isOfflineMode = prefs[Keys.IS_OFFLINE_MODE] ?: false,
@@ -171,8 +214,14 @@ class ZunePreferencesDataStore @Inject constructor(
                 userName = prefs[Keys.USER_NAME].orEmpty(),
                 userEmail = prefs[Keys.USER_EMAIL].orEmpty(),
                 userAvatarUrl = prefs[Keys.USER_AVATAR_URL].orEmpty(),
-                sapisid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_SAPISID].orEmpty()),
-                rawCookies = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_RAW_COOKIES].orEmpty()),
+                sapisid = decryptedSapisid,
+                sid = decryptedSid,
+                hsid = decryptedHsid,
+                ssid = decryptedSsid,
+                rawCookies = restoredCookies,
+                visitorData = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_VISITOR_DATA].orEmpty()),
+                dataSyncId = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_DATA_SYNC_ID].orEmpty()),
+                lastLibrarySyncEpochMs = prefs[Keys.LAST_LIBRARY_SYNC_EPOCH_MS] ?: 0L,
                 favoriteArtists = parsedArtists,
                 favoriteArtistNames = prefs[Keys.FAVORITE_ARTIST_NAMES] ?: emptySet(),
                 favoriteGenres = prefs[Keys.FAVORITE_GENRES] ?: emptySet(),
@@ -196,7 +245,8 @@ class ZunePreferencesDataStore @Inject constructor(
                 swipeRightAction = swipeRight,
                 swipeLeftAction = swipeLeft,
                 swipeDownToDismissPlayer = prefs[Keys.SWIPE_DOWN_DISMISS] ?: true,
-                swipeUpMiniPlayerToOpen = prefs[Keys.SWIPE_UP_OPEN] ?: true
+                swipeUpMiniPlayerToOpen = prefs[Keys.SWIPE_UP_OPEN] ?: true,
+                miniPlayerSwipeGesturesEnabled = prefs[Keys.MINI_PLAYER_SWIPE_GESTURES] ?: true
             )
         }
 
@@ -205,17 +255,91 @@ class ZunePreferencesDataStore @Inject constructor(
         rawCookies: String,
         userName: String,
         userEmail: String,
-        userAvatarUrl: String
+        userAvatarUrl: String,
+        sid: String = "",
+        hsid: String = "",
+        ssid: String = "",
+        visitorData: String = "",
+        dataSyncId: String = ""
     ) {
         val safeAvatar = userAvatarUrl.trim().takeIf { it.startsWith("https://") }.orEmpty()
+        val parsed = YouTubeAuthCookies.mergeAndExtract(rawCookies)
+        val effectiveSapisid = sapisid.trim().ifBlank { parsed.sapisid }
+        val effectiveSid = sid.trim().ifBlank { parsed.sid }
+        val effectiveHsid = hsid.trim().ifBlank { parsed.hsid }
+        val effectiveSsid = ssid.trim().ifBlank { parsed.ssid }
+        val composedCookies = YouTubeAuthCookies.composeAuthenticatedCookieHeader(
+            rawCookies = parsed.rawCookies.ifBlank { rawCookies },
+            sapisid = effectiveSapisid,
+            sid = effectiveSid,
+            hsid = effectiveHsid,
+            ssid = effectiveSsid
+        )
+        val cleanVisitorData = visitorData.trim()
+        val cleanDataSyncId = dataSyncId.trim()
+
         dataStore.edit { prefs ->
             prefs[Keys.IS_SIGNED_IN] = true
             prefs[Keys.IS_OFFLINE_MODE] = false
             prefs[Keys.USER_NAME] = userName.trim()
             prefs[Keys.USER_EMAIL] = userEmail.trim()
             prefs[Keys.USER_AVATAR_URL] = safeAvatar
-            prefs[Keys.ENCRYPTED_SAPISID] = SessionCrypto.encrypt(sapisid.trim())
-            prefs[Keys.ENCRYPTED_RAW_COOKIES] = SessionCrypto.encrypt(rawCookies.trim())
+            prefs[Keys.ENCRYPTED_SAPISID] = SessionCrypto.encrypt(effectiveSapisid)
+            prefs[Keys.ENCRYPTED_SID] = SessionCrypto.encrypt(effectiveSid)
+            prefs[Keys.ENCRYPTED_HSID] = SessionCrypto.encrypt(effectiveHsid)
+            prefs[Keys.ENCRYPTED_SSID] = SessionCrypto.encrypt(effectiveSsid)
+            prefs[Keys.ENCRYPTED_RAW_COOKIES] = SessionCrypto.encrypt(composedCookies)
+            if (cleanVisitorData.isNotBlank()) {
+                prefs[Keys.ENCRYPTED_VISITOR_DATA] = SessionCrypto.encrypt(cleanVisitorData)
+            }
+            if (cleanDataSyncId.isNotBlank()) {
+                prefs[Keys.ENCRYPTED_DATA_SYNC_ID] = SessionCrypto.encrypt(cleanDataSyncId)
+            }
+        }
+    }
+
+    /**
+     * Persiste cifrado un `visitorData` actualizado cuando InnerTubeX obtiene o renueva el token
+     * de visitante para mantener consistencia de sesión entre reinicios.
+     */
+    suspend fun updateVisitorData(visitorData: String) {
+        val clean = visitorData.trim()
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs[Keys.ENCRYPTED_VISITOR_DATA] = SessionCrypto.encrypt(clean)
+        }
+    }
+
+    /**
+     * Completa metadatos del perfil autenticado (`userName`, `userEmail`, `userAvatarUrl`)
+     * obtenidos vía InnerTube `accountMenu` si faltaban al capturar las cookies en WebView.
+     */
+    suspend fun updateUserProfileIfMissing(
+        userName: String,
+        userEmail: String,
+        userAvatarUrl: String
+    ) {
+        val cleanName = userName.trim()
+        val cleanEmail = userEmail.trim()
+        val safeAvatar = userAvatarUrl.trim().takeIf { it.startsWith("https://") }.orEmpty()
+        dataStore.edit { prefs ->
+            if (prefs[Keys.IS_SIGNED_IN] != true) return@edit
+            val existingName = prefs[Keys.USER_NAME].orEmpty()
+            if (cleanName.isNotBlank() && (existingName.isBlank() || existingName == "Usuario Zune")) {
+                prefs[Keys.USER_NAME] = cleanName
+            }
+            if (cleanEmail.isNotBlank() && prefs[Keys.USER_EMAIL].isNullOrBlank()) {
+                prefs[Keys.USER_EMAIL] = cleanEmail
+            }
+            if (safeAvatar.isNotBlank() && prefs[Keys.USER_AVATAR_URL].isNullOrBlank()) {
+                prefs[Keys.USER_AVATAR_URL] = safeAvatar
+            }
+        }
+    }
+
+    suspend fun markLibrarySynced(timestampMs: Long = System.currentTimeMillis()) {
+        dataStore.edit { prefs ->
+            prefs[Keys.LAST_LIBRARY_SYNC_EPOCH_MS] = timestampMs
         }
     }
 
@@ -227,7 +351,13 @@ class ZunePreferencesDataStore @Inject constructor(
             prefs[Keys.USER_EMAIL] = ""
             prefs[Keys.USER_AVATAR_URL] = ""
             prefs.remove(Keys.ENCRYPTED_SAPISID)
+            prefs.remove(Keys.ENCRYPTED_SID)
+            prefs.remove(Keys.ENCRYPTED_HSID)
+            prefs.remove(Keys.ENCRYPTED_SSID)
             prefs.remove(Keys.ENCRYPTED_RAW_COOKIES)
+            prefs.remove(Keys.ENCRYPTED_VISITOR_DATA)
+            prefs.remove(Keys.ENCRYPTED_DATA_SYNC_ID)
+            prefs.remove(Keys.LAST_LIBRARY_SYNC_EPOCH_MS)
         }
     }
 
@@ -337,6 +467,10 @@ class ZunePreferencesDataStore @Inject constructor(
         dataStore.edit { it[Keys.SWIPE_UP_OPEN] = enabled }
     }
 
+    suspend fun setMiniPlayerSwipeGesturesEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.MINI_PLAYER_SWIPE_GESTURES] = enabled }
+    }
+
     suspend fun clearSession() {
         dataStore.edit { prefs ->
             prefs[Keys.IS_SIGNED_IN] = false
@@ -346,7 +480,13 @@ class ZunePreferencesDataStore @Inject constructor(
             prefs.remove(Keys.USER_EMAIL)
             prefs.remove(Keys.USER_AVATAR_URL)
             prefs.remove(Keys.ENCRYPTED_SAPISID)
+            prefs.remove(Keys.ENCRYPTED_SID)
+            prefs.remove(Keys.ENCRYPTED_HSID)
+            prefs.remove(Keys.ENCRYPTED_SSID)
             prefs.remove(Keys.ENCRYPTED_RAW_COOKIES)
+            prefs.remove(Keys.ENCRYPTED_VISITOR_DATA)
+            prefs.remove(Keys.ENCRYPTED_DATA_SYNC_ID)
+            prefs.remove(Keys.LAST_LIBRARY_SYNC_EPOCH_MS)
             prefs.remove(Keys.FAVORITE_ARTISTS_JSON)
             prefs.remove(Keys.FAVORITE_ARTIST_NAMES)
             prefs.remove(Keys.FAVORITE_GENRES)
@@ -366,7 +506,13 @@ class ZunePreferencesDataStore @Inject constructor(
         val USER_EMAIL = stringPreferencesKey("user_email")
         val USER_AVATAR_URL = stringPreferencesKey("user_avatar_url")
         val ENCRYPTED_SAPISID = stringPreferencesKey("encrypted_sapisid")
+        val ENCRYPTED_SID = stringPreferencesKey("encrypted_sid")
+        val ENCRYPTED_HSID = stringPreferencesKey("encrypted_hsid")
+        val ENCRYPTED_SSID = stringPreferencesKey("encrypted_ssid")
         val ENCRYPTED_RAW_COOKIES = stringPreferencesKey("encrypted_raw_cookies")
+        val ENCRYPTED_VISITOR_DATA = stringPreferencesKey("encrypted_visitor_data")
+        val ENCRYPTED_DATA_SYNC_ID = stringPreferencesKey("encrypted_data_sync_id")
+        val LAST_LIBRARY_SYNC_EPOCH_MS = longPreferencesKey("last_library_sync_epoch_ms")
         val FAVORITE_ARTISTS_JSON = stringPreferencesKey("favorite_artists_json")
         val FAVORITE_ARTIST_NAMES = stringSetPreferencesKey("favorite_artist_names")
         val FAVORITE_GENRES = stringSetPreferencesKey("favorite_genres")
@@ -391,6 +537,7 @@ class ZunePreferencesDataStore @Inject constructor(
         val SWIPE_LEFT_ACTION = stringPreferencesKey("swipe_left_action")
         val SWIPE_DOWN_DISMISS = booleanPreferencesKey("swipe_down_dismiss")
         val SWIPE_UP_OPEN = booleanPreferencesKey("swipe_up_open")
+        val MINI_PLAYER_SWIPE_GESTURES = booleanPreferencesKey("mini_player_swipe_gestures_enabled")
     }
 
     private object SessionCrypto {

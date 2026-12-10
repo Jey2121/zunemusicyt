@@ -2,10 +2,13 @@ package com.example.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Bundle
 import androidx.core.content.ContextCompat
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.domain.model.Track
@@ -64,7 +67,21 @@ class ZunePlayerController @Inject constructor(
             context,
             ComponentName(context, ZunePlaybackService::class.java)
         )
-        val future = MediaController.Builder(context, sessionToken).buildAsync()
+        val future = MediaController.Builder(context, sessionToken)
+            .setListener(object : MediaController.Listener {
+                override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+                    val isCastingExtra = extras.getBoolean(ZunePlaybackService.SESSION_EXTRA_IS_CASTING, false)
+                    val outputName = extras.getString(ZunePlaybackService.SESSION_EXTRA_OUTPUT_NAME)
+                    _playbackState.update { state ->
+                        state.copy(
+                            isRemotePlayback = isCastingExtra ||
+                                controller.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE,
+                            activeOutputLabel = outputName ?: state.activeOutputLabel
+                        )
+                    }
+                }
+            })
+            .buildAsync()
         controllerFuture = future
         future.addListener(
             {
@@ -243,6 +260,35 @@ class ZunePlayerController @Inject constructor(
         }
     }
 
+    fun playNextTrack(track: Track) {
+        val currentState = _playbackState.value
+        if (currentState.currentTrack == null || currentState.queue.isEmpty()) {
+            playTrack(track, listOf(track))
+            return
+        }
+        val insertIndex = (currentState.currentIndex + 1).coerceIn(0, currentState.queue.size)
+        _playbackState.update { state ->
+            val updatedQueue = state.queue.toMutableList().apply {
+                add(insertIndex.coerceIn(0, size), track)
+            }
+            state.copy(queue = updatedQueue)
+        }
+        runWhenConnected { controller ->
+            val cachedStream = track.videoId?.let { playbackCache.getValidStream(it) }
+            val mediaItem = track.toMediaItem(
+                resolvedUri = cachedStream?.streamUrl,
+                resolvedMimeType = cachedStream?.mimeType
+            )
+            if (controller.mediaItemCount == 0) {
+                playTrack(track, listOf(track))
+            } else {
+                val safeIndex = (controller.currentMediaItemIndex + 1)
+                    .coerceIn(0, controller.mediaItemCount)
+                controller.addMediaItem(safeIndex, mediaItem)
+            }
+        }
+    }
+
     fun playFromQueue(index: Int) {
         val queue = _playbackState.value.queue
         val target = queue.getOrNull(index) ?: return
@@ -331,6 +377,18 @@ class ZunePlayerController @Inject constructor(
             mediaController?.let { syncFromController(it) }
         }
 
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            mediaController?.let { syncFromController(it) }
+        }
+
+        override fun onDeviceInfoChanged(deviceInfo: DeviceInfo) {
+            val isRemote = deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
+            _playbackState.update { state ->
+                state.copy(isRemotePlayback = isRemote)
+            }
+            mediaController?.let { syncFromController(it) }
+        }
+
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             _playbackState.update { it.copy(isShuffleEnabled = shuffleModeEnabled) }
         }
@@ -356,12 +414,14 @@ class ZunePlayerController @Inject constructor(
     }
 
     private fun syncFromController(controller: MediaController) {
+        val isRemote = controller.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
         val itemCount = controller.mediaItemCount
         if (itemCount == 0) {
             _playbackState.update { state ->
                 state.copy(
                     isPlaying = controller.isPlaying,
-                    isBuffering = controller.playbackState == Player.STATE_BUFFERING
+                    isBuffering = controller.playbackState == Player.STATE_BUFFERING,
+                    isRemotePlayback = isRemote
                 )
             }
             return
@@ -399,6 +459,7 @@ class ZunePlayerController @Inject constructor(
                     Player.REPEAT_MODE_ONE -> ZuneRepeatMode.ONE
                     else -> ZuneRepeatMode.OFF
                 },
+                isRemotePlayback = isRemote,
                 playbackError = null
             )
         }

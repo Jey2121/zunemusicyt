@@ -5,11 +5,11 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -44,6 +44,8 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ui.components.ZuneLogoMark
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.ZuneViewModel
+import com.example.ui.moods.MoodCategoryDetailScreen
+import com.example.ui.moods.MoodPlaylistDetailScreen
 import com.example.ui.nowplaying.NowPlayingScreen
 import com.example.ui.onboarding.ArtistSelectionScreen
 import com.example.ui.onboarding.LoginScreen
@@ -72,6 +74,12 @@ private data object SearchRoute
 @Serializable
 private data object SettingsRoute
 
+@Serializable
+private data object MoodDetailRoute
+
+@Serializable
+private data object MoodPlaylistDetailRoute
+
 /**
  * Actividad principal de Zune Music (`@AndroidEntryPoint`):
  * - Activa diseño edge-to-edge y tema reactivo (Claro, Pizarra, AMOLED + 4 acentos).
@@ -80,7 +88,7 @@ private data object SettingsRoute
  *   `NowPlayingScreen`, `SearchScreen` y `SettingsScreen`.
  */
 @AndroidEntryPoint
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -119,8 +127,8 @@ private fun ZuneAppRoot(
         val navController = rememberNavController()
         val startDestination: Any = when {
             loadedPrefs.isOfflineMode -> HomeRoute
-            loadedPrefs.isSignedIn && !loadedPrefs.onboardingCompleted -> ArtistSelectionRoute
-            loadedPrefs.isSignedIn && loadedPrefs.onboardingCompleted -> HomeRoute
+            loadedPrefs.hasPersistedYouTubeSession && !loadedPrefs.onboardingCompleted -> ArtistSelectionRoute
+            loadedPrefs.hasPersistedYouTubeSession && loadedPrefs.onboardingCompleted -> HomeRoute
             else -> LoginRoute
         }
 
@@ -155,14 +163,19 @@ private fun ZuneAppRoot(
 
             composable<ArtistSelectionRoute> {
                 // Exclusivo para inicio de sesión online (YouTube Music / Google) sin onboarding previo
-                LaunchedEffect(loadedPrefs.isSignedIn, loadedPrefs.isOfflineMode, loadedPrefs.onboardingCompleted) {
+                LaunchedEffect(
+                    loadedPrefs.hasPersistedYouTubeSession,
+                    loadedPrefs.isOfflineMode,
+                    loadedPrefs.onboardingCompleted
+                ) {
                     when {
-                        loadedPrefs.isOfflineMode || (loadedPrefs.isSignedIn && loadedPrefs.onboardingCompleted) -> {
+                        loadedPrefs.isOfflineMode ||
+                            (loadedPrefs.hasPersistedYouTubeSession && loadedPrefs.onboardingCompleted) -> {
                             navController.navigate(HomeRoute) {
                                 popUpTo(ArtistSelectionRoute) { inclusive = true }
                             }
                         }
-                        !loadedPrefs.isSignedIn -> {
+                        !loadedPrefs.hasPersistedYouTubeSession -> {
                             navController.navigate(LoginRoute) {
                                 popUpTo(ArtistSelectionRoute) { inclusive = true }
                             }
@@ -173,7 +186,7 @@ private fun ZuneAppRoot(
                     }
                 }
 
-                if (loadedPrefs.isSignedIn && !loadedPrefs.isOfflineMode && !loadedPrefs.onboardingCompleted) {
+                if (loadedPrefs.hasPersistedYouTubeSession && !loadedPrefs.isOfflineMode && !loadedPrefs.onboardingCompleted) {
                     ForceSystemBarIcons(useLightIcons = ZuneTheme.colors.isDark)
                     ArtistSelectionScreen(
                         uiState = artistUiState,
@@ -217,7 +230,12 @@ private fun ZuneAppRoot(
                         onPlayHeroSuggestion = zuneViewModel::playHeroSuggestion,
                         onCoverWallTileClick = zuneViewModel::playCoverWallTile,
                         onArtistClick = zuneViewModel::playArtistTopTracks,
-                        onMoodClick = zuneViewModel::onMoodClick,
+                        onMoodClick = { mood ->
+                            zuneViewModel.openMoodCategory(mood)
+                            navController.navigate(MoodDetailRoute) {
+                                launchSingleTop = true
+                            }
+                        },
                         onCreateHybridPlaylist = zuneViewModel::createHybridPlaylist,
                         onAddTrackToPlaylist = zuneViewModel::addTrackToPlaylist,
                         onRemoveTrackFromPlaylist = zuneViewModel::removeTrackFromPlaylist,
@@ -229,6 +247,7 @@ private fun ZuneAppRoot(
                         onDeleteDownloadedTrack = zuneViewModel::deleteDownloadedTrack,
                         onTogglePlayPause = zuneViewModel::togglePlayPause,
                         onSkipNext = zuneViewModel::skipToNext,
+                        onSkipPrevious = zuneViewModel::skipToPrevious,
                         onOpenNowPlaying = {
                             if (homeUiState.playback.currentTrack != null) {
                                 isNowPlayingOpen = true
@@ -245,10 +264,13 @@ private fun ZuneAppRoot(
                             }
                         },
                         onEnqueueTrack = zuneViewModel::enqueueTrack,
+                        onPlayNextTrack = zuneViewModel::playNextTrack,
                         onToggleFavorite = zuneViewModel::toggleFavorite,
                         onAudioPermissionResult = zuneViewModel::onAudioPermissionResult,
                         onClearStatusMessage = zuneViewModel::clearStatusMessage,
-                        onRetryRecentlyPlayed = zuneViewModel::retryLoadRecentlyPlayed
+                        onNotifyMessage = zuneViewModel::notifyStatusMessage,
+                        onRetryRecentlyPlayed = zuneViewModel::retryLoadRecentlyPlayed,
+                        onRetryMoodCategories = { zuneViewModel.loadMoodCategories(forceRefresh = true) }
                     )
 
                     AnimatedVisibility(
@@ -277,7 +299,17 @@ private fun ZuneAppRoot(
                             onToggleFavorite = zuneViewModel::toggleFavorite,
                             onSelectQueueIndex = zuneViewModel::playFromQueue,
                             onRemoveQueueIndex = zuneViewModel::removeFromQueue,
-                            onDismiss = { isNowPlayingOpen = false }
+                            onDismiss = { isNowPlayingOpen = false },
+                            onRequestLyricsRefresh = zuneViewModel::refreshActiveTrackLyrics,
+                            playlists = homeUiState.playlists,
+                            onEnqueueTrack = zuneViewModel::enqueueTrack,
+                            onPlayNextTrack = zuneViewModel::playNextTrack,
+                            onAddTrackToPlaylist = zuneViewModel::addTrackToPlaylist,
+                            onCreateHybridPlaylist = zuneViewModel::createHybridPlaylist,
+                            onStartCastDiscovery = zuneViewModel::startCastDiscovery,
+                            onStopCastDiscovery = zuneViewModel::stopCastDiscovery,
+                            onSelectCastRoute = zuneViewModel::selectCastRoute,
+                            onDisconnectCast = zuneViewModel::disconnectCast
                         )
                     }
                 }
@@ -301,12 +333,21 @@ private fun ZuneAppRoot(
                     activeTrackId = uiState.playback.currentTrack?.id,
                     isPlaying = uiState.playback.isPlaying,
                     isOfflineMode = homePrefs.isOfflineMode,
+                    swipeRightAction = homePrefs.swipeRightAction,
+                    swipeLeftAction = homePrefs.swipeLeftAction,
+                    playlists = uiState.playlists,
+                    statusMessage = uiState.statusMessage,
                     onQueryChange = zuneViewModel::onSearchQueryChanged,
                     onSelectFilter = zuneViewModel::onSearchFilterChanged,
                     onPlayTrack = zuneViewModel::playTrack,
                     onEnqueueTrack = zuneViewModel::enqueueTrack,
+                    onPlayNextTrack = zuneViewModel::playNextTrack,
+                    onAddTrackToPlaylist = zuneViewModel::addTrackToPlaylist,
+                    onCreateHybridPlaylist = zuneViewModel::createHybridPlaylist,
                     onDownloadOffline = zuneViewModel::downloadTrackOffline,
                     onToggleFavorite = zuneViewModel::toggleFavorite,
+                    onNotifyMessage = zuneViewModel::notifyStatusMessage,
+                    onClearStatusMessage = zuneViewModel::clearStatusMessage,
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -349,9 +390,176 @@ private fun ZuneAppRoot(
                         onSetSwipeRightAction = zuneViewModel::setSwipeRightAction,
                         onSetSwipeLeftAction = zuneViewModel::setSwipeLeftAction,
                         onSetSwipeDownToDismiss = zuneViewModel::setSwipeDownToDismissPlayer,
-                        onSetSwipeUpToOpen = zuneViewModel::setSwipeUpMiniPlayerToOpen
+                        onSetSwipeUpToOpen = zuneViewModel::setSwipeUpMiniPlayerToOpen,
+                        onSetMiniPlayerSwipeGestures = zuneViewModel::setMiniPlayerSwipeGesturesEnabled
                     )
                 )
+            }
+
+            composable<MoodDetailRoute> { backStackEntry ->
+                val homeEntry = remember(backStackEntry) {
+                    navController.getBackStackEntry(HomeRoute)
+                }
+                val zuneViewModel: ZuneViewModel = hiltViewModel(homeEntry)
+                val uiState by zuneViewModel.uiState.collectAsStateWithLifecycle()
+                val moodDetailState by zuneViewModel.moodDetailState.collectAsStateWithLifecycle()
+                val homePrefs by zuneViewModel.userPreferences.collectAsStateWithLifecycle()
+                val spectrumState by zuneViewModel.spectrumState.collectAsStateWithLifecycle()
+                val audioOutputState by zuneViewModel.audioOutputState.collectAsStateWithLifecycle()
+                val lyricsState by zuneViewModel.lyricsState.collectAsStateWithLifecycle()
+                var isNowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+
+                ForceSystemBarIcons(useLightIcons = isNowPlayingOpen || ZuneTheme.colors.isDark)
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    MoodCategoryDetailScreen(
+                        state = moodDetailState,
+                        playback = uiState.playback,
+                        preferences = homePrefs,
+                        onNavigateBack = { navController.popBackStack() },
+                        onRetry = zuneViewModel::retryMoodCategory,
+                        onPlaylistClick = { playlist ->
+                            zuneViewModel.openMoodPlaylist(playlist)
+                            navController.navigate(MoodPlaylistDetailRoute) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenNowPlaying = {
+                            if (uiState.playback.currentTrack != null) {
+                                isNowPlayingOpen = true
+                            }
+                        },
+                        onTogglePlayPause = zuneViewModel::togglePlayPause,
+                        onSkipNext = zuneViewModel::skipToNext,
+                        onSkipPrevious = zuneViewModel::skipToPrevious
+                    )
+
+                    AnimatedVisibility(
+                        visible = isNowPlayingOpen && uiState.playback.currentTrack != null,
+                        enter = slideInVertically(
+                            animationSpec = tween(durationMillis = 320),
+                            initialOffsetY = { it }
+                        ) + fadeIn(animationSpec = tween(durationMillis = 220)),
+                        exit = slideOutVertically(
+                            animationSpec = tween(durationMillis = 260),
+                            targetOffsetY = { it }
+                        ) + fadeOut(animationSpec = tween(durationMillis = 180))
+                    ) {
+                        NowPlayingScreen(
+                            playback = uiState.playback,
+                            spectrum = spectrumState,
+                            audioOutputState = audioOutputState,
+                            lyricsState = lyricsState,
+                            preferences = homePrefs,
+                            onTogglePlayPause = zuneViewModel::togglePlayPause,
+                            onSkipPrevious = zuneViewModel::skipToPrevious,
+                            onSkipNext = zuneViewModel::skipToNext,
+                            onSeekTo = zuneViewModel::seekTo,
+                            onToggleShuffle = zuneViewModel::toggleShuffle,
+                            onCycleRepeatMode = zuneViewModel::cycleRepeatMode,
+                            onToggleFavorite = zuneViewModel::toggleFavorite,
+                            onSelectQueueIndex = zuneViewModel::playFromQueue,
+                            onRemoveQueueIndex = zuneViewModel::removeFromQueue,
+                            onDismiss = { isNowPlayingOpen = false },
+                            onRequestLyricsRefresh = zuneViewModel::refreshActiveTrackLyrics,
+                            playlists = uiState.playlists,
+                            onEnqueueTrack = zuneViewModel::enqueueTrack,
+                            onPlayNextTrack = zuneViewModel::playNextTrack,
+                            onAddTrackToPlaylist = zuneViewModel::addTrackToPlaylist,
+                            onCreateHybridPlaylist = zuneViewModel::createHybridPlaylist,
+                            onStartCastDiscovery = zuneViewModel::startCastDiscovery,
+                            onStopCastDiscovery = zuneViewModel::stopCastDiscovery,
+                            onSelectCastRoute = zuneViewModel::selectCastRoute,
+                            onDisconnectCast = zuneViewModel::disconnectCast
+                        )
+                    }
+                }
+            }
+
+            composable<MoodPlaylistDetailRoute> { backStackEntry ->
+                val homeEntry = remember(backStackEntry) {
+                    navController.getBackStackEntry(HomeRoute)
+                }
+                val zuneViewModel: ZuneViewModel = hiltViewModel(homeEntry)
+                val uiState by zuneViewModel.uiState.collectAsStateWithLifecycle()
+                val playlistState by zuneViewModel.moodPlaylistDetailState.collectAsStateWithLifecycle()
+                val homePrefs by zuneViewModel.userPreferences.collectAsStateWithLifecycle()
+                val spectrumState by zuneViewModel.spectrumState.collectAsStateWithLifecycle()
+                val audioOutputState by zuneViewModel.audioOutputState.collectAsStateWithLifecycle()
+                val lyricsState by zuneViewModel.lyricsState.collectAsStateWithLifecycle()
+                var isNowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+
+                ForceSystemBarIcons(useLightIcons = isNowPlayingOpen || ZuneTheme.colors.isDark)
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    MoodPlaylistDetailScreen(
+                        state = playlistState,
+                        playback = uiState.playback,
+                        preferences = homePrefs,
+                        playlists = uiState.playlists,
+                        statusMessage = uiState.statusMessage,
+                        onNavigateBack = { navController.popBackStack() },
+                        onRetry = zuneViewModel::retryMoodPlaylist,
+                        onPlayTrack = zuneViewModel::playTrack,
+                        onEnqueueTrack = zuneViewModel::enqueueTrack,
+                        onEnqueueAllTracks = zuneViewModel::enqueueTracks,
+                        onPlayNextTrack = zuneViewModel::playNextTrack,
+                        onAddTrackToPlaylist = zuneViewModel::addTrackToPlaylist,
+                        onCreateHybridPlaylist = zuneViewModel::createHybridPlaylist,
+                        onDownloadTrackOffline = zuneViewModel::downloadTrackOffline,
+                        onToggleFavorite = zuneViewModel::toggleFavorite,
+                        onNotifyMessage = zuneViewModel::notifyStatusMessage,
+                        onClearStatusMessage = zuneViewModel::clearStatusMessage,
+                        onOpenNowPlaying = {
+                            if (uiState.playback.currentTrack != null) {
+                                isNowPlayingOpen = true
+                            }
+                        },
+                        onTogglePlayPause = zuneViewModel::togglePlayPause,
+                        onSkipNext = zuneViewModel::skipToNext,
+                        onSkipPrevious = zuneViewModel::skipToPrevious
+                    )
+
+                    AnimatedVisibility(
+                        visible = isNowPlayingOpen && uiState.playback.currentTrack != null,
+                        enter = slideInVertically(
+                            animationSpec = tween(durationMillis = 320),
+                            initialOffsetY = { it }
+                        ) + fadeIn(animationSpec = tween(durationMillis = 220)),
+                        exit = slideOutVertically(
+                            animationSpec = tween(durationMillis = 260),
+                            targetOffsetY = { it }
+                        ) + fadeOut(animationSpec = tween(durationMillis = 180))
+                    ) {
+                        NowPlayingScreen(
+                            playback = uiState.playback,
+                            spectrum = spectrumState,
+                            audioOutputState = audioOutputState,
+                            lyricsState = lyricsState,
+                            preferences = homePrefs,
+                            onTogglePlayPause = zuneViewModel::togglePlayPause,
+                            onSkipPrevious = zuneViewModel::skipToPrevious,
+                            onSkipNext = zuneViewModel::skipToNext,
+                            onSeekTo = zuneViewModel::seekTo,
+                            onToggleShuffle = zuneViewModel::toggleShuffle,
+                            onCycleRepeatMode = zuneViewModel::cycleRepeatMode,
+                            onToggleFavorite = zuneViewModel::toggleFavorite,
+                            onSelectQueueIndex = zuneViewModel::playFromQueue,
+                            onRemoveQueueIndex = zuneViewModel::removeFromQueue,
+                            onDismiss = { isNowPlayingOpen = false },
+                            onRequestLyricsRefresh = zuneViewModel::refreshActiveTrackLyrics,
+                            playlists = uiState.playlists,
+                            onEnqueueTrack = zuneViewModel::enqueueTrack,
+                            onPlayNextTrack = zuneViewModel::playNextTrack,
+                            onAddTrackToPlaylist = zuneViewModel::addTrackToPlaylist,
+                            onCreateHybridPlaylist = zuneViewModel::createHybridPlaylist,
+                            onStartCastDiscovery = zuneViewModel::startCastDiscovery,
+                            onStopCastDiscovery = zuneViewModel::stopCastDiscovery,
+                            onSelectCastRoute = zuneViewModel::selectCastRoute,
+                            onDisconnectCast = zuneViewModel::disconnectCast
+                        )
+                    }
+                }
             }
         }
     }

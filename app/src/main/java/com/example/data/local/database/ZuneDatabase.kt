@@ -105,11 +105,30 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists WHERE accountKey = :accountKey OR accountKey = 'shared' ORDER BY updatedAtEpochMs DESC")
     fun observePlaylistsForAccount(accountKey: String): Flow<List<PlaylistWithTracks>>
 
+    @Transaction
+    @Query("SELECT * FROM playlists WHERE accountKey = :accountKey ORDER BY updatedAtEpochMs DESC")
+    suspend fun getPlaylistsForAccountOnce(accountKey: String): List<PlaylistWithTracks>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
 
     @Query("UPDATE playlists SET coverArtworkUri = :coverUri, updatedAtEpochMs = :updatedAt WHERE id = :playlistId")
     suspend fun updatePlaylistMeta(playlistId: Long, coverUri: String?, updatedAt: Long)
+
+    @Query(
+        "UPDATE playlists SET name = :name, description = :description, " +
+            "coverArtworkUri = COALESCE(:coverUri, coverArtworkUri), " +
+            "isSyncedWithAccount = :isSyncedWithAccount, updatedAtEpochMs = :updatedAt " +
+            "WHERE id = :playlistId"
+    )
+    suspend fun updatePlaylistDetails(
+        playlistId: Long,
+        name: String,
+        description: String,
+        coverUri: String?,
+        isSyncedWithAccount: Boolean,
+        updatedAt: Long
+    )
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylistById(playlistId: Long)
@@ -119,6 +138,9 @@ interface PlaylistDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPlaylistTracks(entries: List<PlaylistTrackEntity>)
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun deleteTracksForPlaylist(playlistId: Long)
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: String)

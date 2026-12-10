@@ -76,132 +76,232 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.example.R
+import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
 import com.example.data.repository.OfflineLibraryEntry
 import com.example.data.repository.OfflineTrackOrigin
 import com.example.domain.model.Track
+import com.example.ui.components.SwipeableTrackRow
+import com.example.ui.components.executeTrackListSwipeAction
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 
 /**
- * Pestaña 2 — Momentos (fiel a la imagen de referencia):
- * Título "Estados de ánimo y momentos" y cuadrícula de 2 columnas con 12 tarjetas en píldora
- * de colores pastel suaves y dos carátulas circulares superpuestas a la derecha.
+ * Pestaña 2 — Momentos (respaldada 100% por el endpoint oficial `FEmusic_moods_and_genres`
+ * de YouTube Music): muestra las categorías reales agrupadas por sección ("Estados de ánimo y momentos",
+ * "Géneros", etc.) en tarjetas pastel y navega al detalle de playlists curadas al pulsar cualquier tarjeta.
  */
 @Composable
 fun MomentsTabContent(
     moods: List<MoodMoment>,
-    loadingMoodId: String?,
-    activeMoodTitle: String?,
-    activeMoodTracks: List<Track>,
-    activeTrackId: String?,
-    isPlaying: Boolean,
+    isLoadingCategories: Boolean,
+    categoriesError: String?,
     onMoodClick: (MoodMoment) -> Unit,
-    onPlayMoodTrack: (Track, List<Track>) -> Unit,
-    onRequestAddToPlaylist: (Track) -> Unit,
-    onDownloadOffline: (Track) -> Unit,
+    onRetryCategories: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val moodRows = remember(moods) { moods.chunked(2) }
     val isDark = ZuneTheme.colors.isDark
+    val groupedSections = remember(moods) {
+        if (moods.isEmpty()) {
+            emptyList()
+        } else {
+            val map = LinkedHashMap<String, MutableList<MoodMoment>>()
+            moods.forEach { mood ->
+                val title = mood.sectionTitle.trim()
+                map.getOrPut(title) { mutableListOf() }.add(mood)
+            }
+            map.entries.toList()
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .testTag("home_moments_tab_content"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            text = stringResource(R.string.moments_section_title),
-            fontFamily = ZuneBodyFontFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 21.sp,
-            letterSpacing = (-0.4).sp,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(horizontal = 20.dp)
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            moodRows.forEach { rowPair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+        when {
+            isLoadingCategories && moods.isEmpty() -> {
+                Text(
+                    text = stringResource(R.string.moments_section_title),
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 21.sp,
+                    letterSpacing = (-0.4).sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, ZuneTheme.colors.hairlineDivider),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("moments_loading_card")
                 ) {
-                    rowPair.forEach { mood ->
-                        MoodPillCard(
-                            mood = mood,
-                            isDark = isDark,
-                            isLoading = loadingMoodId == mood.id,
-                            isSelected = activeMoodTitle == mood.title,
-                            onClick = { onMoodClick(mood) },
-                            modifier = Modifier.weight(1f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(32.dp),
+                            strokeWidth = 3.dp,
+                            color = MaterialTheme.colorScheme.primary
                         )
-                    }
-                    if (rowPair.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = stringResource(R.string.moments_loading_categories),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontSize = 14.sp,
+                            color = ZuneTheme.colors.mutedMeta
+                        )
                     }
                 }
             }
-        }
 
-        // Lista rápida de canciones cargadas del estado de ánimo activo
-        if (!activeMoodTitle.isNullOrBlank() && activeMoodTracks.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
+            !categoriesError.isNullOrBlank() && moods.isEmpty() -> {
+                Text(
+                    text = stringResource(R.string.moments_section_title),
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 21.sp,
+                    letterSpacing = (-0.4).sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, ZuneTheme.colors.hairlineDivider),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp)
+                        .testTag("moments_error_card")
                 ) {
-                    Text(
-                        text = stringResource(R.string.moments_playing_prefix, activeMoodTitle),
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = stringResource(R.string.home_tracks_count, activeMoodTracks.size),
-                        fontFamily = ZuneMonoFontFamily,
-                        fontSize = 12.sp,
-                        color = ZuneTheme.colors.mutedMeta
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.moments_error_title),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = categoriesError,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontSize = 13.sp,
+                            color = ZuneTheme.colors.mutedMeta
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Button(
+                            onClick = onRetryCategories,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("moments_retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.moments_retry_cta),
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
                 }
+            }
 
-                activeMoodTracks.take(6).forEachIndexed { index, track ->
-                    val isCurrent = track.id == activeTrackId
-                    CompactHybridTrackRow(
-                        track = track,
-                        fallbackStyleIndex = index,
-                        isActive = isCurrent,
-                        isPlaying = isCurrent && isPlaying,
-                        extraBadge = null,
-                        showTechnicalMeta = false,
-                        onPlay = { onPlayMoodTrack(track, activeMoodTracks) },
-                        onEnqueue = {},
-                        onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                        onDownloadOffline = if (track.isRemote) {
-                            { onDownloadOffline(track) }
-                        } else null,
-                        onDeleteDownload = null,
-                        onToggleFavorite = {}
-                    )
+            else -> {
+                groupedSections.forEachIndexed { sectionIndex, (rawSectionTitle, sectionMoods) ->
+                    val heading = rawSectionTitle.ifBlank {
+                        if (sectionIndex == 0) {
+                            stringResource(R.string.moments_section_title)
+                        } else {
+                            "Géneros"
+                        }
+                    }
+                    val moodRows = remember(sectionMoods) { sectionMoods.chunked(2) }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = heading,
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 21.sp,
+                                letterSpacing = (-0.4).sp,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (sectionIndex == 0 && isLoadingCategories) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            moodRows.forEach { rowPair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    rowPair.forEach { mood ->
+                                        MoodPillCard(
+                                            mood = mood,
+                                            isDark = isDark,
+                                            isLoading = false,
+                                            isSelected = false,
+                                            onClick = { onMoodClick(mood) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (rowPair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -347,6 +447,10 @@ fun PlaylistsTabContent(
     onOpenCreateDialog: () -> Unit,
     onPlayPlaylist: (HybridPlaylist) -> Unit,
     onPlayTrackFromPlaylist: (Track, HybridPlaylist) -> Unit,
+    onEnqueueTrack: (Track) -> Unit,
+    onPlayNextTrack: (Track) -> Unit,
+    onRequestAddToPlaylist: (Track) -> Unit,
+    onToggleFavorite: (String) -> Unit,
     onRemoveTrackFromPlaylist: (Long, String) -> Unit,
     onDeletePlaylist: (HybridPlaylist) -> Unit,
     modifier: Modifier = Modifier
@@ -464,11 +568,17 @@ fun PlaylistsTabContent(
                     isExpanded = isExpanded,
                     activeTrackId = activeTrackId,
                     isPlaying = isPlaying,
+                    swipeRightAction = preferences.swipeRightAction,
+                    swipeLeftAction = preferences.swipeLeftAction,
                     onToggleExpand = {
                         expandedPlaylistId = if (isExpanded) null else playlist.id
                     },
                     onPlayClick = { onPlayPlaylist(playlist) },
                     onPlayTrack = { track -> onPlayTrackFromPlaylist(track, playlist) },
+                    onEnqueueTrack = onEnqueueTrack,
+                    onPlayNextTrack = onPlayNextTrack,
+                    onRequestAddToPlaylist = onRequestAddToPlaylist,
+                    onToggleFavorite = onToggleFavorite,
                     onRemoveTrack = { trackId -> onRemoveTrackFromPlaylist(playlist.id, trackId) },
                     onDeleteClick = { onDeletePlaylist(playlist) }
                 )
@@ -484,9 +594,15 @@ private fun HybridPlaylistCard(
     isExpanded: Boolean,
     activeTrackId: String?,
     isPlaying: Boolean,
+    swipeRightAction: TrackSwipeAction,
+    swipeLeftAction: TrackSwipeAction,
     onToggleExpand: () -> Unit,
     onPlayClick: () -> Unit,
     onPlayTrack: (Track) -> Unit,
+    onEnqueueTrack: (Track) -> Unit,
+    onPlayNextTrack: (Track) -> Unit,
+    onRequestAddToPlaylist: (Track) -> Unit,
+    onToggleFavorite: (String) -> Unit,
     onRemoveTrack: (String) -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -645,61 +761,81 @@ private fun HybridPlaylistCard(
                     )
                     playlist.tracks.forEachIndexed { idx, track ->
                         val isCurrent = track.id == activeTrackId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isCurrent) ZuneTheme.colors.softPink else Color.Transparent)
-                                .clickable { onPlayTrack(track) }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = String.format("%02d", idx + 1),
-                                fontFamily = ZuneMonoFontFamily,
-                                fontSize = 11.5.sp,
-                                color = ZuneTheme.colors.mutedMeta
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 13.5.sp,
-                                    color = if (isCurrent) ZunePalette.Magenta else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${track.artist} · ${if (track.isLocal) "LOCAL" else "YT MUSIC"}",
-                                    fontFamily = ZuneMonoFontFamily,
-                                    fontSize = 10.5.sp,
-                                    color = ZuneTheme.colors.mutedMeta,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        SwipeableTrackRow(
+                            trackId = "playlist_${playlist.id}_${track.id}",
+                            swipeRightAction = swipeRightAction,
+                            swipeLeftAction = swipeLeftAction,
+                            isFavorite = track.isFavorite,
+                            canRemove = true,
+                            shape = RoundedCornerShape(12.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            onExecuteAction = { action ->
+                                executeTrackListSwipeAction(
+                                    action = action,
+                                    onEnqueue = { onEnqueueTrack(track) },
+                                    onPlayNext = { onPlayNextTrack(track) },
+                                    onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                    onToggleFavorite = { onToggleFavorite(track.id) },
+                                    onRemove = { onRemoveTrack(track.id) }
                                 )
                             }
-                            if (isCurrent) {
-                                AnimatedZuneEqualizer(isPlaying = isPlaying)
-                            } else {
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isCurrent) ZuneTheme.colors.softPink else Color.Transparent)
+                                    .clickable { onPlayTrack(track) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 Text(
-                                    text = track.formattedDuration,
+                                    text = String.format("%02d", idx + 1),
                                     fontFamily = ZuneMonoFontFamily,
                                     fontSize = 11.5.sp,
                                     color = ZuneTheme.colors.mutedMeta
                                 )
-                            }
-                            IconButton(
-                                onClick = { onRemoveTrack(track.id) },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = ZuneTheme.colors.mutedMeta,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        fontFamily = ZuneBodyFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 13.5.sp,
+                                        color = if (isCurrent) ZunePalette.Magenta else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${track.artist} · ${if (track.isLocal) "LOCAL" else "YT MUSIC"}",
+                                        fontFamily = ZuneMonoFontFamily,
+                                        fontSize = 10.5.sp,
+                                        color = ZuneTheme.colors.mutedMeta,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isCurrent) {
+                                    AnimatedZuneEqualizer(isPlaying = isPlaying)
+                                } else {
+                                    Text(
+                                        text = track.formattedDuration,
+                                        fontFamily = ZuneMonoFontFamily,
+                                        fontSize = 11.5.sp,
+                                        color = ZuneTheme.colors.mutedMeta
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveTrack(track.id) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = ZuneTheme.colors.mutedMeta,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -724,14 +860,18 @@ fun LocalTabContent(
     hasAudioPermission: Boolean,
     activeTrackId: String?,
     isPlaying: Boolean,
+    swipeRightAction: TrackSwipeAction,
+    swipeLeftAction: TrackSwipeAction,
     onSelectFilter: (LocalLibraryFilter) -> Unit,
     onRefreshClick: () -> Unit,
     onRequestPermission: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onEnqueueTrack: (Track) -> Unit,
+    onPlayNextTrack: (Track) -> Unit,
     onRequestAddToPlaylist: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onDeleteDownload: (Track) -> Unit,
+    onNotifyMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val queue = remember(entries) { entries.map { it.track } }
@@ -862,27 +1002,52 @@ fun LocalTabContent(
                 entries.forEachIndexed { index, entry ->
                     val track = entry.track
                     val isCurrent = track.id == activeTrackId
-                    val originBadge = if (entry.origin == OfflineTrackOrigin.YOUTUBE_DOWNLOAD) {
+                    val isDownload = entry.origin == OfflineTrackOrigin.YOUTUBE_DOWNLOAD
+                    val originBadge = if (isDownload) {
                         stringResource(R.string.local_badge_yt_offline)
                     } else {
                         null
                     }
-                    CompactHybridTrackRow(
-                        track = track,
-                        fallbackStyleIndex = index,
-                        isActive = isCurrent,
-                        isPlaying = isCurrent && isPlaying,
-                        extraBadge = originBadge,
-                        showTechnicalMeta = true,
-                        onPlay = { onPlayTrack(track, queue) },
-                        onEnqueue = { onEnqueueTrack(track) },
-                        onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                        onDownloadOffline = null,
-                        onDeleteDownload = if (entry.origin == OfflineTrackOrigin.YOUTUBE_DOWNLOAD) {
-                            { onDeleteDownload(track) }
-                        } else null,
-                        onToggleFavorite = { onToggleFavorite(track.id) }
-                    )
+                    SwipeableTrackRow(
+                        trackId = "local_${track.id}",
+                        swipeRightAction = swipeRightAction,
+                        swipeLeftAction = swipeLeftAction,
+                        isFavorite = track.isFavorite,
+                        canRemove = isDownload,
+                        shape = RoundedCornerShape(18.dp),
+                        onExecuteAction = { action ->
+                            executeTrackListSwipeAction(
+                                action = action,
+                                onEnqueue = { onEnqueueTrack(track) },
+                                onPlayNext = { onPlayNextTrack(track) },
+                                onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                                onToggleFavorite = { onToggleFavorite(track.id) },
+                                onRemove = if (isDownload) {
+                                    { onDeleteDownload(track) }
+                                } else null,
+                                onRemoveUnavailable = {
+                                    onNotifyMessage("Los archivos del dispositivo no se eliminan desde la lista")
+                                }
+                            )
+                        }
+                    ) {
+                        CompactHybridTrackRow(
+                            track = track,
+                            fallbackStyleIndex = index,
+                            isActive = isCurrent,
+                            isPlaying = isCurrent && isPlaying,
+                            extraBadge = originBadge,
+                            showTechnicalMeta = true,
+                            onPlay = { onPlayTrack(track, queue) },
+                            onEnqueue = { onEnqueueTrack(track) },
+                            onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                            onDownloadOffline = null,
+                            onDeleteDownload = if (isDownload) {
+                                { onDeleteDownload(track) }
+                            } else null,
+                            onToggleFavorite = { onToggleFavorite(track.id) }
+                        )
+                    }
                 }
             }
         }
@@ -890,7 +1055,7 @@ fun LocalTabContent(
 }
 
 @Composable
-private fun CompactHybridTrackRow(
+internal fun CompactHybridTrackRow(
     track: Track,
     fallbackStyleIndex: Int,
     isActive: Boolean,

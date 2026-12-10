@@ -38,9 +38,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -896,15 +898,19 @@ internal fun SwipeActionDropdownButton(
 internal fun swipeActionLabel(action: TrackSwipeAction): String = when (action) {
     TrackSwipeAction.LIBRARY_TOGGLE -> stringResource(R.string.settings_swipe_action_library)
     TrackSwipeAction.ADD_TO_QUEUE -> stringResource(R.string.settings_swipe_action_queue)
+    TrackSwipeAction.ADD_TO_PLAYLIST -> stringResource(R.string.settings_swipe_action_playlist)
     TrackSwipeAction.PLAY_NEXT -> stringResource(R.string.settings_swipe_action_play_next)
     TrackSwipeAction.TOGGLE_FAVORITE -> stringResource(R.string.settings_swipe_action_favorite)
+    TrackSwipeAction.REMOVE_ITEM -> stringResource(R.string.settings_swipe_action_remove)
     TrackSwipeAction.NONE -> stringResource(R.string.settings_swipe_action_none)
 }
 
 internal fun swipeActionIcon(action: TrackSwipeAction): ImageVector = when (action) {
     TrackSwipeAction.LIBRARY_TOGGLE -> Icons.Rounded.LibraryAdd
-    TrackSwipeAction.ADD_TO_QUEUE -> Icons.AutoMirrored.Rounded.PlaylistAdd
-    TrackSwipeAction.PLAY_NEXT -> Icons.AutoMirrored.Rounded.QueueMusic
+    TrackSwipeAction.ADD_TO_QUEUE -> Icons.AutoMirrored.Rounded.QueueMusic
+    TrackSwipeAction.ADD_TO_PLAYLIST -> Icons.AutoMirrored.Rounded.PlaylistAdd
+    TrackSwipeAction.PLAY_NEXT -> Icons.Rounded.SkipNext
     TrackSwipeAction.TOGGLE_FAVORITE -> Icons.Rounded.Favorite
+    TrackSwipeAction.REMOVE_ITEM -> Icons.Rounded.DeleteOutline
     TrackSwipeAction.NONE -> Icons.Rounded.Block
 }

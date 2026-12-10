@@ -20,12 +20,17 @@ core = "1.6.1"
 runner = "1.6.2"
 coilCompose = "2.7.0"
 coil3 = "3.3.0"
-ktor = "3.3.3"
+ktor = "3.6.0"
 kotlinxSerializationJson = "1.8.1"
 hilt = "2.61"
 hiltNavigationCompose = "1.2.0"
 media3 = "1.5.1"
-newpipeExtractor = "v0.25.2"
+mediarouter = "1.7.0"
+appcompat = "1.7.0"
+playServicesCastFramework = "22.0.0"
+newpipeExtractor = "v0.27.1"
+innertubex = "v0.13.2"
+quackjs = "0.1.4"
 desugarJdkLibsNio = "2.1.5"
 retrofit = "2.12.0"
 converterMoshi = "2.12.0"
@@ -37,8 +42,8 @@ cameraCamera2 = "1.5.0"
 cameraLifecycle = "1.5.0"
 cameraView = "1.5.0"
 cameraCore = "1.5.0"
-loggingInterceptor = "4.10.0"
-okhttp = "4.10.0"
+loggingInterceptor = "5.3.2"
+okhttp = "5.3.2"
 moshiKotlin = "1.15.2"
 moshiKotlinCodegen = "1.15.2"
 datastorePreferences = "1.1.7"
@@ -95,7 +100,13 @@ androidx-media3-session = { group = "androidx.media3", name = "media3-session", 
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 androidx-media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 androidx-media3-datasource-okhttp = { group = "androidx.media3", name = "media3-datasource-okhttp", version.ref = "media3" }
+androidx-media3-cast = { group = "androidx.media3", name = "media3-cast", version.ref = "media3" }
+androidx-mediarouter = { group = "androidx.mediarouter", name = "mediarouter", version.ref = "mediarouter" }
+androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+play-services-cast-framework = { group = "com.google.android.gms", name = "play-services-cast-framework", version.ref = "playServicesCastFramework" }
 newpipe-extractor = { group = "com.github.TeamNewPipe", name = "NewPipeExtractor", version.ref = "newpipeExtractor" }
+innertubex = { group = "com.github.MetrolistGroup.innertubex", name = "innertubex-desktop", version.ref = "innertubex" }
+quackjs-jvm = { group = "com.github.MetrolistGroup.quackjs", name = "quackjs-jvm", version.ref = "quackjs" }
 desugar-jdk-libs-nio = { group = "com.android.tools", name = "desugar_jdk_libs_nio", version.ref = "desugarJdkLibsNio" }
 retrofit = { group = "com.squareup.retrofit2", name = "retrofit", version.ref = "retrofit" }
 converter-moshi = { group = "com.squareup.retrofit2", name = "converter-moshi", version.ref = "converterMoshi" }

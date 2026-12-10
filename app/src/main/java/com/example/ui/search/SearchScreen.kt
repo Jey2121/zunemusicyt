@@ -38,6 +38,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,8 +70,14 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.example.R
+import com.example.data.local.preferences.TrackSwipeAction
+import com.example.data.repository.HybridPlaylist
 import com.example.domain.model.Track
+import com.example.ui.components.SwipeableTrackRow
+import com.example.ui.components.executeTrackListSwipeAction
+import com.example.ui.home.AddToPlaylistPickerSheet
 import com.example.ui.home.AnimatedZuneEqualizer
+import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.home.HomeArtistItem
 import com.example.ui.theme.ZuneBodyFontFamily
@@ -100,18 +109,36 @@ fun SearchScreen(
     activeTrackId: String?,
     isPlaying: Boolean,
     isOfflineMode: Boolean,
+    swipeRightAction: TrackSwipeAction = TrackSwipeAction.NONE,
+    swipeLeftAction: TrackSwipeAction = TrackSwipeAction.NONE,
+    playlists: List<HybridPlaylist> = emptyList(),
+    statusMessage: String? = null,
     onQueryChange: (String) -> Unit,
     onSelectFilter: (SearchSourceFilter) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onEnqueueTrack: (Track) -> Unit,
+    onPlayNextTrack: (Track) -> Unit = {},
+    onAddTrackToPlaylist: (HybridPlaylist, Track) -> Unit = { _, _ -> },
+    onCreateHybridPlaylist: (name: String, description: String, tracks: List<Track>) -> Unit = { _, _, _ -> },
     onDownloadOffline: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onNotifyMessage: (String) -> Unit = {},
+    onClearStatusMessage: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
+    var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(statusMessage) {
+        val message = statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        onClearStatusMessage()
+    }
 
     LaunchedEffect(Unit) {
         if (query.isBlank()) {
@@ -387,27 +414,75 @@ fun SearchScreen(
                                 key = { index, track -> "${index}_${track.id}" }
                             ) { index, track ->
                                 val isCurrent = track.id == activeTrackId
-                                SearchResultRow(
-                                    track = track,
-                                    index = index,
-                                    isActive = isCurrent,
-                                    isPlaying = isCurrent && isPlaying,
-                                    onPlay = {
-                                        keyboardController?.hide()
-                                        onPlayTrack(track, results)
-                                    },
-                                    onEnqueue = { onEnqueueTrack(track) },
-                                    onDownloadOffline = if (track.isRemote) {
-                                        { onDownloadOffline(track) }
-                                    } else null,
-                                    onToggleFavorite = { onToggleFavorite(track.id) }
-                                )
+                                SwipeableTrackRow(
+                                    trackId = "search_${track.id}",
+                                    swipeRightAction = swipeRightAction,
+                                    swipeLeftAction = swipeLeftAction,
+                                    isFavorite = track.isFavorite,
+                                    canRemove = false,
+                                    shape = RoundedCornerShape(16.dp),
+                                    onExecuteAction = { action ->
+                                        executeTrackListSwipeAction(
+                                            action = action,
+                                            onEnqueue = { onEnqueueTrack(track) },
+                                            onPlayNext = { onPlayNextTrack(track) },
+                                            onAddToPlaylist = { pendingTrackForPlaylist = track },
+                                            onToggleFavorite = { onToggleFavorite(track.id) },
+                                            onRemove = null,
+                                            onRemoveUnavailable = {
+                                                onNotifyMessage("Solo puedes eliminar pistas desde una playlist o descargas")
+                                            }
+                                        )
+                                    }
+                                ) {
+                                    SearchResultRow(
+                                        track = track,
+                                        index = index,
+                                        isActive = isCurrent,
+                                        isPlaying = isCurrent && isPlaying,
+                                        onPlay = {
+                                            keyboardController?.hide()
+                                            onPlayTrack(track, results)
+                                        },
+                                        onEnqueue = { onEnqueueTrack(track) },
+                                        onAddToPlaylist = { pendingTrackForPlaylist = track },
+                                        onDownloadOffline = if (track.isRemote) {
+                                            { onDownloadOffline(track) }
+                                        } else null,
+                                        onToggleFavorite = { onToggleFavorite(track.id) }
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+        )
+    }
+
+    if (showCreatePlaylistSheet) {
+        CreateHybridPlaylistSheet(
+            availableTracks = results,
+            onCreate = onCreateHybridPlaylist,
+            onDismiss = { showCreatePlaylistSheet = false }
+        )
+    }
+
+    pendingTrackForPlaylist?.let { targetTrack ->
+        AddToPlaylistPickerSheet(
+            track = targetTrack,
+            playlists = playlists,
+            onSelectPlaylist = { playlist -> onAddTrackToPlaylist(playlist, targetTrack) },
+            onCreateNewPlaylist = { showCreatePlaylistSheet = true },
+            onDismiss = { pendingTrackForPlaylist = null }
+        )
     }
 }
 
@@ -455,6 +530,7 @@ private fun SearchResultRow(
     isPlaying: Boolean,
     onPlay: () -> Unit,
     onEnqueue: () -> Unit,
+    onAddToPlaylist: () -> Unit,
     onDownloadOffline: (() -> Unit)?,
     onToggleFavorite: () -> Unit
 ) {
@@ -587,6 +663,13 @@ private fun SearchResultRow(
                     onClick = {
                         menuExpanded = false
                         onEnqueue()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.home_menu_add_to_playlist)) },
+                    onClick = {
+                        menuExpanded = false
+                        onAddToPlaylist()
                     }
                 )
                 if (onDownloadOffline != null) {

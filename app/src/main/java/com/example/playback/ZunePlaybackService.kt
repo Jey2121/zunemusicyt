@@ -3,41 +3,58 @@ package com.example.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.media3.cast.CastPlayer
+import androidx.media3.cast.SessionAvailabilityListener
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.example.MainActivity
 import com.example.R
+import com.example.audio.AudioOutputMonitor
+import com.example.audio.AudioOutputState
+import com.example.audio.AudioOutputType
 import com.example.audio.ZuneFftAudioProcessor
 import com.example.data.local.preferences.ZunePreferencesDataStore
 import com.example.data.remote.ytmusic.YouTubeMusicClient
 import com.example.data.repository.HybridMusicRepository
+import com.example.domain.model.ResolvedAudioStream
 import com.example.domain.model.SponsorSegment
 import com.example.domain.model.Track
+import com.example.domain.model.TrackSource
 import com.example.playback.TrackMediaMapper.toMediaItem
 import com.example.playback.TrackMediaMapper.toTrack
+import com.google.android.gms.cast.framework.CastContext
 import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dagger.hilt.android.AndroidEntryPoint
@@ -50,6 +67,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -82,14 +100,23 @@ class ZunePlaybackService : MediaLibraryService() {
     @Inject
     lateinit var youTubeMusicClient: YouTubeMusicClient
 
+    @Inject
+    lateinit var castManager: ZuneCastManager
+
+    @Inject
+    lateinit var audioOutputMonitor: AudioOutputMonitor
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var exoPlayer: ExoPlayer? = null
+    private var castPlayer: CastPlayer? = null
+    private var activePlayer: Player? = null
     private var sponsorWatcherJob: Job? = null
     private var sponsorFetchJob: Job? = null
     private var streamRenewalJob: Job? = null
     private var crossfadeWatcherJob: Job? = null
     private var fadeInJob: Job? = null
+    private var castTransferJob: Job? = null
 
     private val scheduledSponsorMessages = mutableListOf<PlayerMessage>()
     private val activeSponsorSegmentsByVideoId = ConcurrentHashMap<String, List<SponsorSegment>>()
@@ -100,6 +127,7 @@ class ZunePlaybackService : MediaLibraryService() {
     private var lastPrefetchedNextIndex: Int = C.INDEX_UNSET
     private var isCrossfadeTransitionInProgress: Boolean = false
     private var pendingCrossfadeFadeInMs: Long = 0L
+    private var lastAudioOutputState: AudioOutputState = AudioOutputState()
     @Volatile
     private var skipSponsorSegmentsEnabled: Boolean = true
     @Volatile
@@ -112,6 +140,7 @@ class ZunePlaybackService : MediaLibraryService() {
         super.onCreate()
         val player = createExoPlayer()
         exoPlayer = player
+        activePlayer = player
 
         val sessionActivityIntent = PendingIntent.getActivity(
             this,
@@ -132,7 +161,311 @@ class ZunePlaybackService : MediaLibraryService() {
             .setSessionActivity(sessionActivityIntent)
             .build()
 
+        refreshSessionCustomLayout()
         observePlaybackPreferences()
+        observeAudioOutputForMediaSession()
+        initializeCastPlayerSafely()
+
+        // Precalienta InnerTubeX (visitorData + caché QuackJS) sin bloquear la creación del servicio
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching { youTubeMusicClient.prewarmStreamEngine() }
+        }
+    }
+
+    /**
+     * Inicializa [CastPlayer] (Media3 Cast) de forma asíncrona cuando [CastContext] esté disponible,
+     * habilitando la transferencia fluida de posición, cola y metadatos entre [ExoPlayer] y Chromecast.
+     */
+    private fun initializeCastPlayerSafely() {
+        castManager.ensureInitialized { castContext ->
+            if (castPlayer != null || exoPlayer == null) return@ensureInitialized
+            runCatching {
+                val remote = CastPlayer(castContext).apply {
+                    addListener(castPlayerListener)
+                    setSessionAvailabilityListener(object : SessionAvailabilityListener {
+                        override fun onCastSessionAvailable() {
+                            transferPlaybackToCast()
+                        }
+
+                        override fun onCastSessionUnavailable() {
+                            transferPlaybackToLocal()
+                        }
+                    })
+                }
+                castPlayer = remote
+                if (remote.isCastSessionAvailable) {
+                    transferPlaybackToCast()
+                }
+            }
+        }
+    }
+
+    /**
+     * Sincroniza en tiempo real la salida de audio activa (Altavoz, Bluetooth, USB o Google Cast)
+     * con los extras del [MediaLibrarySession] para reflejar el dispositivo en notificación,
+     * pantalla de bloqueo y clientes conectados.
+     */
+    private fun observeAudioOutputForMediaSession() {
+        serviceScope.launch {
+            audioOutputMonitor.observeOutputState().collect { outputState ->
+                lastAudioOutputState = outputState
+                val activeDevice = outputState.activeDevice
+                val extras = Bundle().apply {
+                    putString(SESSION_EXTRA_OUTPUT_NAME, activeDevice.name)
+                    putString(SESSION_EXTRA_OUTPUT_TYPE, activeDevice.type.name)
+                    putBoolean(SESSION_EXTRA_IS_CASTING, outputState.isCasting || activeDevice.type == AudioOutputType.CAST)
+                }
+                mediaLibrarySession?.setSessionExtras(extras)
+            }
+        }
+    }
+
+    /**
+     * Transfiere de forma fluida la cola activa, el índice actual, la posición exacta y los modos
+     * de repetición/aleatorio desde [ExoPlayer] (local) hacia [CastPlayer] (Chromecast).
+     */
+    private fun transferPlaybackToCast() {
+        val local = exoPlayer ?: return
+        val remote = castPlayer ?: return
+        if (activePlayer === remote) return
+
+        val savedQueue = snapshotPlayerMediaItems(local)
+        val savedIndex = local.currentMediaItemIndex.coerceIn(0, (savedQueue.size - 1).coerceAtLeast(0))
+        val savedPositionMs = local.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = local.playWhenReady || local.isPlaying
+        val savedRepeatMode = local.repeatMode
+        val savedShuffleMode = local.shuffleModeEnabled
+
+        resetCrossfadeAndRestoreVolume()
+        sponsorWatcherJob?.cancel()
+        sponsorFetchJob?.cancel()
+        cancelScheduledSponsorMessages()
+        fftAudioProcessor.resetLevels()
+
+        local.playWhenReady = false
+        local.pause()
+        local.stop()
+
+        activePlayer = remote
+        mediaLibrarySession?.player = remote
+        refreshSessionCustomLayout()
+
+        castTransferJob?.cancel()
+        if (savedQueue.isEmpty()) {
+            notifyAndroidAutoQueueChanged()
+            return
+        }
+
+        castTransferJob = serviceScope.launch {
+            val resolvedForCast = resolveCastMediaItems(savedQueue, priorityIndex = savedIndex)
+            if (activePlayer !== remote) return@launch
+
+            if (resolvedForCast.items.isNotEmpty()) {
+                val mappedIndex = resolvedForCast.mappedStartIndex
+                    .coerceIn(0, resolvedForCast.items.lastIndex)
+                remote.repeatMode = savedRepeatMode
+                remote.shuffleModeEnabled = savedShuffleMode
+                remote.setMediaItems(resolvedForCast.items, mappedIndex, savedPositionMs)
+                remote.playWhenReady = wasPlaying
+                remote.prepare()
+            }
+            refreshSessionCustomLayout()
+            notifyAndroidAutoQueueChanged()
+        }
+    }
+
+    /**
+     * Transfiere de vuelta la reproducción desde [CastPlayer] (Chromecast) hacia [ExoPlayer] (local)
+     * preservando cola, pista activa, posición de reproducción y modos sin interrupciones bruscas.
+     */
+    private fun transferPlaybackToLocal() {
+        val local = exoPlayer ?: return
+        val remote = castPlayer
+        if (activePlayer === local) return
+
+        castTransferJob?.cancel()
+        val savedQueue = remote?.let(::snapshotPlayerMediaItems).orEmpty()
+        val savedIndex = (remote?.currentMediaItemIndex ?: 0)
+            .coerceIn(0, (savedQueue.size - 1).coerceAtLeast(0))
+        val savedPositionMs = (remote?.currentPosition ?: 0L).coerceAtLeast(0L)
+        val wasPlaying = remote?.let { it.playWhenReady || it.isPlaying } ?: false
+        val savedRepeatMode = remote?.repeatMode ?: local.repeatMode
+        val savedShuffleMode = remote?.shuffleModeEnabled ?: local.shuffleModeEnabled
+
+        remote?.runCatching {
+            playWhenReady = false
+            stop()
+            clearMediaItems()
+        }
+
+        activePlayer = local
+        mediaLibrarySession?.player = local
+
+        if (savedQueue.isNotEmpty()) {
+            val restoredLocalItems = savedQueue.map { item ->
+                val track = item.toTrack()
+                val cached = track.videoId?.let { playbackCache.getValidStream(it) }
+                track.toMediaItem(
+                    resolvedUri = cached?.streamUrl,
+                    resolvedMimeType = cached?.mimeType,
+                    forCastRemote = false
+                )
+            }
+            local.repeatMode = savedRepeatMode
+            local.shuffleModeEnabled = savedShuffleMode
+            local.volume = 1.0f
+            local.setMediaItems(restoredLocalItems, savedIndex, savedPositionMs)
+            local.playWhenReady = wasPlaying
+            local.prepare()
+        }
+
+        refreshSessionCustomLayout()
+        notifyAndroidAutoQueueChanged()
+    }
+
+    private fun snapshotPlayerMediaItems(player: Player): List<MediaItem> {
+        val count = player.mediaItemCount
+        if (count <= 0) return emptyList()
+        return List(count) { index -> player.getMediaItemAt(index) }
+    }
+
+    private data class CastResolvedQueue(
+        val items: List<MediaItem>,
+        val mappedStartIndex: Int
+    )
+
+    /**
+     * Convierte la cola en [MediaItem]s compatibles con el receptor Chromecast (URLs HTTPS directas
+     * y MIME explícito). Prioriza resolver la pista actual al instante y prepara las adyacentes.
+     */
+    private suspend fun resolveCastMediaItems(
+        sourceItems: List<MediaItem>,
+        priorityIndex: Int
+    ): CastResolvedQueue {
+        val prefs = preferencesDataStore.preferencesFlow.first()
+        val castItems = mutableListOf<MediaItem>()
+        var mappedStart = 0
+
+        sourceItems.forEachIndexed { index, item ->
+            val track = item.toTrack()
+            val directHttps = item.localConfiguration?.uri?.toString()
+                ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            val cached = track.videoId?.let { playbackCache.getValidStream(it) }
+
+            val castMediaItem: MediaItem? = when {
+                cached != null && cached.streamUrl.startsWith("http") -> {
+                    track.copy(
+                        streamUrl = cached.streamUrl,
+                        mimeType = cached.mimeType,
+                        audioFormat = cached.audioFormat,
+                        bitrateKbps = cached.bitrateKbps
+                    ).toMediaItem(
+                        resolvedUri = cached.streamUrl,
+                        resolvedMimeType = cached.mimeType,
+                        forCastRemote = true
+                    )
+                }
+                directHttps != null -> {
+                    track.toMediaItem(
+                        resolvedUri = directHttps,
+                        resolvedMimeType = item.localConfiguration?.mimeType ?: track.mimeType,
+                        forCastRemote = true
+                    )
+                }
+                !track.videoId.isNullOrBlank() &&
+                    !prefs.isOfflineMode &&
+                    (index == priorityIndex || index == priorityIndex + 1 || sourceItems.size <= 8) -> {
+                    // Preferimos AAC/M4A (preferOpus = false) para máxima compatibilidad en Chromecast
+                    val resolved = withContext(Dispatchers.IO) {
+                        repository.resolveStreamForPlayback(track, preferOpus = false)
+                    }.getOrNull()
+                    resolved?.let { (enriched, stream) ->
+                        if (stream.streamUrl.startsWith("http")) {
+                            playbackCache.putStream(stream)
+                            enriched.toMediaItem(
+                                resolvedUri = stream.streamUrl,
+                                resolvedMimeType = stream.mimeType,
+                                forCastRemote = true
+                            )
+                        } else {
+                            null
+                        }
+                    }
+                }
+                else -> null
+            }
+
+            if (castMediaItem != null) {
+                if (index == priorityIndex) {
+                    mappedStart = castItems.size
+                }
+                castItems += castMediaItem
+            }
+        }
+
+        return CastResolvedQueue(items = castItems, mappedStartIndex = mappedStart)
+    }
+
+    /**
+     * Actualiza los botones personalizados visibles en **Android Auto** y en la notificación del sistema
+     * (Favorita, Aleatorio, Repetir) reflejando el estado actual del reproductor activo.
+     */
+    private fun refreshSessionCustomLayout() {
+        val session = mediaLibrarySession ?: return
+        val player = activePlayer ?: exoPlayer ?: return
+        val currentTrack = player.currentMediaItem?.toTrack()
+        val isFavorite = currentTrack?.isFavorite == true
+        val isShuffle = player.shuffleModeEnabled
+
+        val favoriteButton = CommandButton.Builder()
+            .setDisplayName(if (isFavorite) "Quitar de favoritas" else "Me gusta")
+            .setIconResId(if (isFavorite) R.drawable.ic_zune_favorite_on else R.drawable.ic_zune_favorite_off)
+            .setSessionCommand(SessionCommand(COMMAND_TOGGLE_FAVORITE, Bundle.EMPTY))
+            .build()
+
+        val shuffleButton = CommandButton.Builder()
+            .setDisplayName(if (isShuffle) "Desactivar aleatorio" else "Aleatorio")
+            .setIconResId(R.drawable.ic_zune_shuffle)
+            .setSessionCommand(SessionCommand(COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY))
+            .build()
+
+        val repeatLabel = when (player.repeatMode) {
+            Player.REPEAT_MODE_ONE -> "Repetir una"
+            Player.REPEAT_MODE_ALL -> "Repetir todo"
+            else -> "Repetir"
+        }
+        val repeatButton = CommandButton.Builder()
+            .setDisplayName(repeatLabel)
+            .setIconResId(R.drawable.ic_zune_repeat)
+            .setSessionCommand(SessionCommand(COMMAND_CYCLE_REPEAT, Bundle.EMPTY))
+            .build()
+
+        session.setCustomLayout(listOf(favoriteButton, shuffleButton, repeatButton))
+    }
+
+    private fun notifyAndroidAutoQueueChanged() {
+        val count = (activePlayer ?: exoPlayer)?.mediaItemCount ?: 0
+        mediaLibrarySession?.notifyChildrenChanged(NODE_QUEUE, count, null)
+    }
+
+    private val castPlayerListener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            mediaItem?.toTrack()?.let { playbackCache.recordPlayedTrack(it) }
+            refreshSessionCustomLayout()
+            notifyAndroidAutoQueueChanged()
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            notifyAndroidAutoQueueChanged()
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            refreshSessionCustomLayout()
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            refreshSessionCustomLayout()
+        }
     }
 
     private fun observePlaybackPreferences() {
@@ -143,7 +476,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 if (!prefs.skipSponsorSegments) {
                     sponsorFetchJob?.cancel()
                     cancelScheduledSponsorMessages()
-                } else if (!wasSponsorEnabled) {
+                } else if (!wasSponsorEnabled && activePlayer === exoPlayer) {
                     exoPlayer?.let { prepareSponsorBlockForCurrentItem(it) }
                 }
 
@@ -153,7 +486,7 @@ class ZunePlaybackService : MediaLibraryService() {
 
                 if (nextCrossfade == 0) {
                     resetCrossfadeAndRestoreVolume()
-                } else if (previousCrossfade == 0 && exoPlayer?.isPlaying == true) {
+                } else if (previousCrossfade == 0 && activePlayer === exoPlayer && exoPlayer?.isPlaying == true) {
                     startCrossfadeMonitor()
                 }
             }
@@ -165,7 +498,7 @@ class ZunePlaybackService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = exoPlayer
+        val player = activePlayer ?: exoPlayer
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
         }
@@ -177,16 +510,22 @@ class ZunePlaybackService : MediaLibraryService() {
         streamRenewalJob?.cancel()
         crossfadeWatcherJob?.cancel()
         fadeInJob?.cancel()
+        castTransferJob?.cancel()
         cancelScheduledSponsorMessages()
         expiredStreamRetryCounts.clear()
         fftAudioProcessor.resetLevels()
-        mediaLibrarySession?.run {
-            player.release()
-            release()
+        castPlayer?.let { remote ->
+            remote.setSessionAvailabilityListener(null)
+            remote.removeListener(castPlayerListener)
+            remote.release()
         }
+        mediaLibrarySession?.release()
+        exoPlayer?.release()
         fftAudioProcessor.prepareForNewPlayer()
         mediaLibrarySession = null
+        castPlayer = null
         exoPlayer = null
+        activePlayer = null
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -200,14 +539,45 @@ class ZunePlaybackService : MediaLibraryService() {
         // Limpia cualquier estado residual del procesador PCM singleton antes de vincularlo
         fftAudioProcessor.prepareForNewPlayer()
 
-        // DataSource híbrido: OkHttp con cabeceras/cookies/User-Agent de YouTube Music para HTTP(S)
-        // y DefaultDataSource para pistas locales (content:// y file://).
+        // DataSource dinámico con resolución just-in-time vía InnerTubeX + cabeceras de sesión exactas,
+        // rangos HTTP acotados continuos anti-403 y paso directo para archivos locales.
         val playbackHttpClient = youTubeMusicClient.createPlaybackOkHttpClient()
         val okHttpDataSourceFactory = OkHttpDataSource.Factory(playbackHttpClient)
-        val hybridDataSourceFactory = DefaultDataSource.Factory(this, okHttpDataSourceFactory)
+        val dynamicDataSourceFactory = ZuneStreamDataSourceFactory(
+            context = this,
+            httpDataSourceFactory = okHttpDataSourceFactory,
+            resolveStreamBlocking = ::resolveStreamBlockingForDataSource
+        )
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
-        val mediaSourceFactory = DefaultMediaSourceFactory(hybridDataSourceFactory, extractorsFactory)
+        val loadErrorHandlingPolicy = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val exception = loadErrorInfo.exception
+                if (exception is HttpDataSource.InvalidResponseCodeException &&
+                    (exception.responseCode == HTTP_FORBIDDEN || exception.responseCode == HTTP_GONE)
+                ) {
+                    // Falla rápido en 403/410 para disparar la renovación inmediata en InnerTubeX
+                    return C.TIME_UNSET
+                }
+                return minOf(loadErrorInfo.errorCount * 400L, 2_000L)
+            }
+
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int = 4
+        }
+        val mediaSourceFactory = DefaultMediaSourceFactory(dynamicDataSourceFactory, extractorsFactory)
+            .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+
+        // Búfer optimizado para audio continuo sin cortes ni micro-pausas entre chunks o pistas
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                MIN_AUDIO_BUFFER_MS,
+                MAX_AUDIO_BUFFER_MS,
+                BUFFER_FOR_PLAYBACK_MS,
+                BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+            )
+            .setBackBuffer(BACK_BUFFER_MS, false)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -223,13 +593,17 @@ class ZunePlaybackService : MediaLibraryService() {
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
             }
-        }.setEnableDecoderFallback(true)
+        }
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
 
         return ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setPauseAtEndOfMediaItems(false)
             .build()
             .apply {
                 // Asegura salida de audio activa al 100% y desactiva decodificación de video
@@ -241,6 +615,65 @@ class ZunePlaybackService : MediaLibraryService() {
                     .build()
                 addListener(servicePlayerListener)
             }
+    }
+
+    /**
+     * Resuelve de forma síncrona (siempre invocada en el hilo de carga de ExoPlayer, nunca en Main)
+     * la URL directa de audio y sus cabeceras exactas para [ZuneDynamicAudioDataSource]:
+     * 1. Usa la caché en memoria si el enlace sigue vigente y no se solicitó renovación forzada.
+     * 2. Prioriza archivos descargados offline en Room.
+     * 3. Extrae dinámicamente vía **InnerTubeX** (+ respaldo NewPipeExtractor) con las credenciales
+     *    de sesión activas del usuario.
+     */
+    private fun resolveStreamBlockingForDataSource(
+        videoId: String,
+        forceRefresh: Boolean,
+        alternateFormat: Boolean
+    ): ResolvedAudioStream? {
+        if (!forceRefresh) {
+            playbackCache.getValidStream(videoId)?.let { cached ->
+                if (cached.streamUrl.isNotBlank()) return cached
+            }
+        } else {
+            playbackCache.invalidateStream(videoId)
+        }
+
+        return runCatching {
+            runBlocking(Dispatchers.IO) {
+                val prefs = preferencesDataStore.preferencesFlow.first()
+                val resolvedStream = if (forceRefresh) {
+                    if (prefs.isOfflineMode) return@runBlocking null
+                    youTubeMusicClient.refreshExpiredAudioStream(
+                        videoIdOrUrl = videoId,
+                        preferOpus = prefs.preferOpusAudio,
+                        forceAlternateFormat = alternateFormat
+                    ).getOrNull()
+                } else {
+                    val lookupTrack = Track(
+                        id = Track.youtubeId(videoId),
+                        title = "",
+                        artist = "",
+                        album = "",
+                        durationMs = 0L,
+                        source = TrackSource.YOUTUBE_MUSIC,
+                        mediaUri = "https://music.youtube.com/watch?v=$videoId",
+                        videoId = videoId
+                    )
+                    repository.resolveStreamForPlayback(
+                        track = lookupTrack,
+                        preferOpus = prefs.preferOpusAudio
+                    ).getOrNull()?.second
+                }
+
+                if (resolvedStream != null && resolvedStream.streamUrl.isNotBlank()) {
+                    playbackCache.putStream(resolvedStream)
+                    if (resolvedStream.sponsorSegments.isNotEmpty()) {
+                        activeSponsorSegmentsByVideoId[videoId] = resolvedStream.sponsorSegments
+                    }
+                }
+                resolvedStream
+            }
+        }.getOrNull()
     }
 
     private val servicePlayerListener = object : Player.Listener {
@@ -295,6 +728,8 @@ class ZunePlaybackService : MediaLibraryService() {
                         checkAndSkipActiveSegment(player)
                     }
                 }
+                // Pre-resuelve la siguiente pista online en caché para transición gapless sin cortes
+                prefetchNextTrackForCrossfade(player)
             } else if (playbackState == Player.STATE_ENDED) {
                 resetCrossfadeAndRestoreVolume()
             }
@@ -385,7 +820,6 @@ class ZunePlaybackService : MediaLibraryService() {
             val track = item.toTrack()
             playbackCache.recordPlayedTrack(track)
 
-            val currentUri = item.localConfiguration?.uri?.toString().orEmpty()
             val videoId = track.videoId
             if (track.isRemote && !videoId.isNullOrBlank()) {
                 // Consulta silenciosa en segundo plano y programación de mensajes en ExoPlayer
@@ -396,40 +830,22 @@ class ZunePlaybackService : MediaLibraryService() {
                 activeSponsorVideoId = null
             }
 
-            if (track.isRemote && !videoId.isNullOrBlank() && currentUri.isBlank()) {
-                val index = player.currentMediaItemIndex
-                serviceScope.launch {
-                    val prefs = preferencesDataStore.preferencesFlow.first()
-                    val cached = playbackCache.getValidStream(videoId)
-                    val resolvedStream = cached ?: repository
-                        .resolveStreamForPlayback(track, prefs.preferOpusAudio)
-                        .getOrNull()
-                        ?.let { (_, stream) ->
-                            playbackCache.putStream(stream)
-                            if (stream.sponsorSegments.isNotEmpty()) {
-                                activeSponsorSegmentsByVideoId[videoId] = stream.sponsorSegments
-                            }
-                            stream
-                        }
+            // Pre-resuelve el siguiente tema en caché para mantener reproducción continua sin pausas
+            prefetchNextTrackForCrossfade(player)
+            refreshSessionCustomLayout()
+            notifyAndroidAutoQueueChanged()
+        }
 
-                    if (resolvedStream != null && resolvedStream.streamUrl.isNotBlank() && index in 0 until player.mediaItemCount) {
-                        val updatedItem = track.copy(
-                            streamUrl = resolvedStream.streamUrl,
-                            mimeType = resolvedStream.mimeType,
-                            audioFormat = resolvedStream.audioFormat,
-                            bitrateKbps = resolvedStream.bitrateKbps
-                        ).toMediaItem(
-                            resolvedUri = resolvedStream.streamUrl,
-                            resolvedMimeType = resolvedStream.mimeType
-                        )
-                        player.replaceMediaItem(index, updatedItem)
-                        player.volume = 1.0f
-                        player.prepare()
-                        player.play()
-                        prepareSponsorBlockForCurrentItem(player)
-                    }
-                }
-            }
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            notifyAndroidAutoQueueChanged()
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            refreshSessionCustomLayout()
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            refreshSessionCustomLayout()
         }
     }
 
@@ -575,8 +991,8 @@ class ZunePlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Pre-resuelve en segundo plano el stream de la pista siguiente justo antes de iniciar el
-     * fundido cruzado para que la transición sea inmediata y sin cortes de búfer.
+     * Pre-resuelve en segundo plano el stream de la pista siguiente en [playbackCache] para que
+     * [ZuneDynamicAudioDataSource] lo encuentre en 0 ms al pre-cargar la transición gapless o crossfade.
      */
     private fun prefetchNextTrackForCrossfade(player: ExoPlayer) {
         val nextIndex = player.nextMediaItemIndex
@@ -584,10 +1000,13 @@ class ZunePlaybackService : MediaLibraryService() {
         if (nextIndex !in 0 until player.mediaItemCount) return
 
         val nextItem = player.getMediaItemAt(nextIndex)
-        val existingUri = nextItem.localConfiguration?.uri?.toString().orEmpty()
         val nextTrack = nextItem.toTrack()
         val nextVideoId = nextTrack.videoId
-        if (!nextTrack.isRemote || nextVideoId.isNullOrBlank() || existingUri.isNotBlank()) {
+        if (!nextTrack.isRemote || nextVideoId.isNullOrBlank()) {
+            lastPrefetchedNextIndex = nextIndex
+            return
+        }
+        if (playbackCache.getValidStream(nextVideoId) != null) {
             lastPrefetchedNextIndex = nextIndex
             return
         }
@@ -597,8 +1016,7 @@ class ZunePlaybackService : MediaLibraryService() {
             val prefs = preferencesDataStore.preferencesFlow.first()
             if (prefs.isOfflineMode) return@launch
 
-            val cached = playbackCache.getValidStream(nextVideoId)
-            val resolvedStream = cached ?: withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 repository.resolveStreamForPlayback(nextTrack, prefs.preferOpusAudio)
                     .getOrNull()
                     ?.let { (_, stream) ->
@@ -606,27 +1024,7 @@ class ZunePlaybackService : MediaLibraryService() {
                         if (stream.sponsorSegments.isNotEmpty()) {
                             activeSponsorSegmentsByVideoId[nextVideoId] = stream.sponsorSegments
                         }
-                        stream
                     }
-            }
-
-            val activePlayer = exoPlayer ?: return@launch
-            if (resolvedStream != null && resolvedStream.streamUrl.isNotBlank() && nextIndex in 0 until activePlayer.mediaItemCount) {
-                val itemAtIdx = activePlayer.getMediaItemAt(nextIndex)
-                if (itemAtIdx.toTrack().videoId == nextVideoId &&
-                    itemAtIdx.localConfiguration?.uri?.toString().isNullOrBlank()
-                ) {
-                    val readyItem = nextTrack.copy(
-                        streamUrl = resolvedStream.streamUrl,
-                        mimeType = resolvedStream.mimeType,
-                        audioFormat = resolvedStream.audioFormat,
-                        bitrateKbps = resolvedStream.bitrateKbps
-                    ).toMediaItem(
-                        resolvedUri = resolvedStream.streamUrl,
-                        resolvedMimeType = resolvedStream.mimeType
-                    )
-                    activePlayer.replaceMediaItem(nextIndex, readyItem)
-                }
             }
         }
     }
@@ -686,16 +1084,11 @@ class ZunePlaybackService : MediaLibraryService() {
             val prefs = preferencesDataStore.preferencesFlow.first()
             if (prefs.isOfflineMode) return@launch
 
-            val effectivePreferOpus = if (switchCodecPreference) {
-                !prefs.preferOpusAudio
-            } else {
-                prefs.preferOpusAudio
-            }
-
             val freshResult = withContext(Dispatchers.IO) {
                 youTubeMusicClient.refreshExpiredAudioStream(
                     videoIdOrUrl = videoId,
-                    preferOpus = effectivePreferOpus
+                    preferOpus = prefs.preferOpusAudio,
+                    forceAlternateFormat = switchCodecPreference
                 )
             }
 
@@ -902,21 +1295,60 @@ class ZunePlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Resuelve bajo demanda los streams de YouTube Music sin anuncios para cualquier [MediaItem]
-     * cuyo URI de audio aún no haya sido resuelto (o haya expirado).
+     * Prepara los [MediaItem] para ExoPlayer asegurando que cada pista online cuente con su URI
+     * dinámico `zune-ytm://<videoId>` (o archivo local si existe descarga offline) y pre-resuelve
+     * en caché la pista prioritaria mediante **InnerTubeX** para arranque inmediato sin cortes.
      */
     private suspend fun resolvePlayableMediaItems(
         items: List<MediaItem>,
         priorityIndex: Int = 0
     ): MutableList<MediaItem> {
         val prefs = preferencesDataStore.preferencesFlow.first()
-        val preferOpus = prefs.preferOpusAudio
+        val isCastTarget = activePlayer === castPlayer && castPlayer != null
+        val preferOpus = if (isCastTarget) false else prefs.preferOpusAudio
 
-        return items.mapIndexed { index, item ->
+        return items.mapIndexedNotNull { index, item ->
             val track = item.toTrack()
             val existingUri = item.localConfiguration?.uri?.toString().orEmpty()
             val isAlreadyLocalFile = track.isLocal && existingUri.isNotBlank()
-            if (isAlreadyLocalFile) {
+            if (isCastTarget) {
+                // Cuando se transmite por Google Cast, cada pista debe llevar URL HTTPS directa y MIME explícito
+                val cached = track.videoId?.let { playbackCache.getValidStream(it) }
+                when {
+                    cached != null && cached.streamUrl.startsWith("http") -> {
+                        track.copy(
+                            streamUrl = cached.streamUrl,
+                            mimeType = cached.mimeType,
+                            audioFormat = cached.audioFormat,
+                            bitrateKbps = cached.bitrateKbps
+                        ).toMediaItem(
+                            resolvedUri = cached.streamUrl,
+                            resolvedMimeType = cached.mimeType,
+                            forCastRemote = true
+                        )
+                    }
+                    existingUri.startsWith("http") -> {
+                        track.toMediaItem(
+                            resolvedUri = existingUri,
+                            resolvedMimeType = item.localConfiguration?.mimeType ?: track.mimeType,
+                            forCastRemote = true
+                        )
+                    }
+                    !track.videoId.isNullOrBlank() && (index == priorityIndex || items.size <= 5) -> {
+                        repository.resolveStreamForPlayback(track, preferOpus = false).getOrNull()
+                            ?.takeIf { (_, stream) -> stream.streamUrl.startsWith("http") }
+                            ?.let { (enrichedTrack, stream) ->
+                                playbackCache.putStream(stream)
+                                enrichedTrack.toMediaItem(
+                                    resolvedUri = stream.streamUrl,
+                                    resolvedMimeType = stream.mimeType,
+                                    forCastRemote = true
+                                )
+                            }
+                    }
+                    else -> null
+                }
+            } else if (isAlreadyLocalFile) {
                 item
             } else if (track.isLocal && track.mediaUri.isNotBlank()) {
                 track.toMediaItem(resolvedUri = track.mediaUri)
@@ -945,10 +1377,14 @@ class ZunePlaybackService : MediaLibraryService() {
                                 resolvedMimeType = stream.mimeType
                             )
                         },
-                        onFailure = { item }
+                        onFailure = {
+                            // Mantiene el URI virtual `zune-ytm://<videoId>` para reintento dinámico al abrir
+                            track.toMediaItem()
+                        }
                     )
                 } else {
-                    item
+                    // Las demás pistas de la cola se resuelven dinámicamente al pre-cargarlas en ExoPlayer
+                    track.toMediaItem()
                 }
             } else {
                 item
@@ -958,17 +1394,106 @@ class ZunePlaybackService : MediaLibraryService() {
 
     private inner class ZuneLibrarySessionCallback : MediaLibrarySession.Callback {
 
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                .buildUpon()
+                .add(SessionCommand(COMMAND_TOGGLE_FAVORITE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_CYCLE_REPEAT, Bundle.EMPTY))
+                .build()
+
+            val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                .buildUpon()
+                .build()
+
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(playerCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            val player = activePlayer ?: exoPlayer
+                ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+
+            return when (customCommand.customAction) {
+                COMMAND_TOGGLE_FAVORITE -> serviceScope.asListenableFuture {
+                    val currentIndex = player.currentMediaItemIndex
+                    val currentItem = player.currentMediaItem
+                    if (currentItem != null && currentIndex != C.INDEX_UNSET) {
+                        val currentTrack = currentItem.toTrack()
+                        val nextFav = !currentTrack.isFavorite
+                        val updatedTrack = currentTrack.copy(isFavorite = nextFav)
+                        val isCastTarget = activePlayer === castPlayer && castPlayer != null
+                        val updatedItem = updatedTrack.toMediaItem(
+                            resolvedUri = currentItem.localConfiguration?.uri?.toString(),
+                            resolvedMimeType = currentItem.localConfiguration?.mimeType,
+                            forCastRemote = isCastTarget
+                        )
+                        if (currentIndex in 0 until player.mediaItemCount) {
+                            player.replaceMediaItem(currentIndex, updatedItem)
+                        }
+                        refreshSessionCustomLayout()
+                        SessionResult(SessionResult.RESULT_SUCCESS)
+                    } else {
+                        SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE)
+                    }
+                }
+
+                COMMAND_TOGGLE_SHUFFLE -> {
+                    player.shuffleModeEnabled = !player.shuffleModeEnabled
+                    refreshSessionCustomLayout()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                COMMAND_CYCLE_REPEAT -> {
+                    player.repeatMode = when (player.repeatMode) {
+                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                        else -> Player.REPEAT_MODE_OFF
+                    }
+                    refreshSessionCustomLayout()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                else -> super.onCustomCommand(session, controller, customCommand, args)
+            }
+        }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
             params: LibraryParams?
         ): ListenableFuture<LibraryResult<MediaItem>> = serviceScope.asListenableFuture {
+            val rootExtras = Bundle().apply {
+                putBoolean(AUTO_EXTRA_CONTENT_STYLE_SUPPORTED, true)
+                putInt(
+                    MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
+                    MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
+                )
+                putInt(
+                    MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
+                    MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+                )
+            }
             val rootItem = TrackMediaMapper.buildBrowsableFolder(
                 mediaId = NODE_ROOT,
                 title = "Zune Music",
+                subtitle = "Biblioteca híbrida y cola activa",
                 mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
             )
-            LibraryResult.ofItem(rootItem, params)
+            val responseParams = LibraryParams.Builder()
+                .setExtras(rootExtras)
+                .build()
+            LibraryResult.ofItem(rootItem, responseParams)
         }
 
         override fun onGetChildren(
@@ -981,6 +1506,7 @@ class ZunePlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = serviceScope.asListenableFuture {
             val children: List<MediaItem> = when {
                 parentId == NODE_ROOT -> buildAndroidAutoRootNodes()
+                parentId == NODE_QUEUE -> buildActiveQueueItems()
                 parentId == NODE_ROTATION -> loadRotationTracks().map { it.toMediaItem() }
                 parentId == NODE_RECENT -> loadRecentTracks().map { it.toMediaItem() }
                 parentId == NODE_LOCAL -> loadLocalAndDownloadedTracks().map { it.toMediaItem() }
@@ -1001,7 +1527,8 @@ class ZunePlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             mediaId: String
         ): ListenableFuture<LibraryResult<MediaItem>> = serviceScope.asListenableFuture {
-            val match = (playbackCache.recentTracks.value + cachedRotationItems + loadLocalAndDownloadedTracks())
+            val activeQueueTracks = buildActiveQueueItems().map { it.toTrack() }
+            val match = (activeQueueTracks + playbackCache.recentTracks.value + cachedRotationItems + loadLocalAndDownloadedTracks())
                 .firstOrNull { it.id == mediaId }
             if (match != null) {
                 LibraryResult.ofItem(match.toMediaItem(), null)
@@ -1027,9 +1554,10 @@ class ZunePlaybackService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = serviceScope.asListenableFuture {
             val safeStart = startIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0))
             val resolved = resolvePlayableMediaItems(mediaItems, priorityIndex = safeStart)
+            val resolvedStart = safeStart.coerceIn(0, (resolved.size - 1).coerceAtLeast(0))
 
             // Resuelve en segundo plano la pista siguiente para transiciones fluidas
-            val nextIdx = safeStart + 1
+            val nextIdx = resolvedStart + 1
             if (nextIdx in resolved.indices) {
                 serviceScope.launch {
                     val nextTrack = resolved[nextIdx].toTrack()
@@ -1042,7 +1570,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 }
             }
 
-            MediaSession.MediaItemsWithStartPosition(resolved, safeStart, startPositionMs)
+            MediaSession.MediaItemsWithStartPosition(resolved, resolvedStart, startPositionMs)
         }
 
         override fun onPlaybackResumption(
@@ -1106,32 +1634,56 @@ class ZunePlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun buildAndroidAutoRootNodes(): List<MediaItem> = listOf(
-        TrackMediaMapper.buildBrowsableFolder(
-            mediaId = NODE_ROTATION,
-            title = "En rotación",
-            subtitle = "Sugerencias basadas en tus artistas",
-            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
-        ),
-        TrackMediaMapper.buildBrowsableFolder(
-            mediaId = NODE_RECENT,
-            title = "Escuchado recientemente",
-            subtitle = "Tu historial reciente",
-            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
-        ),
-        TrackMediaMapper.buildBrowsableFolder(
-            mediaId = NODE_LOCAL,
-            title = "Biblioteca Local",
-            subtitle = "Canciones offline en el dispositivo",
-            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS
-        ),
-        TrackMediaMapper.buildBrowsableFolder(
-            mediaId = NODE_PLAYLISTS,
-            title = "Playlists",
-            subtitle = "Tus listas híbridas en Room",
-            mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
+    /**
+     * Devuelve la cola activa del reproductor actual (local o Cast) para la plantilla de Android Auto.
+     */
+    private fun buildActiveQueueItems(): List<MediaItem> {
+        val player = activePlayer ?: exoPlayer ?: return emptyList()
+        val count = player.mediaItemCount
+        if (count <= 0) {
+            return playbackCache.recentTracks.value.map { it.toMediaItem() }
+        }
+        return List(count) { idx -> player.getMediaItemAt(idx) }
+    }
+
+    /**
+     * Estructura raíz de 4 pestañas optimizada para la plantilla de audio de Android Auto:
+     * 1) Cola actual, 2) Playlists, 3) Biblioteca y 4) En rotación.
+     */
+    private fun buildAndroidAutoRootNodes(): List<MediaItem> {
+        val activeQueueCount = (activePlayer ?: exoPlayer)?.mediaItemCount ?: 0
+        val queueSubtitle = if (activeQueueCount > 0) {
+            "$activeQueueCount pistas en cola"
+        } else {
+            "Listo para reproducir"
+        }
+        return listOf(
+            TrackMediaMapper.buildBrowsableFolder(
+                mediaId = NODE_QUEUE,
+                title = "Cola actual",
+                subtitle = queueSubtitle,
+                mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+            ),
+            TrackMediaMapper.buildBrowsableFolder(
+                mediaId = NODE_PLAYLISTS,
+                title = "Playlists",
+                subtitle = "Tus listas híbridas y sincronizadas",
+                mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS
+            ),
+            TrackMediaMapper.buildBrowsableFolder(
+                mediaId = NODE_LOCAL,
+                title = "Biblioteca",
+                subtitle = "Música local y descargas offline",
+                mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS
+            ),
+            TrackMediaMapper.buildBrowsableFolder(
+                mediaId = NODE_ROTATION,
+                title = "En rotación",
+                subtitle = "Sugerencias y escuchado recientemente",
+                mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED
+            )
         )
-    )
+    }
 
     private suspend fun loadRotationTracks(): List<Track> {
         val prefs = preferencesDataStore.preferencesFlow.first()
@@ -1215,11 +1767,22 @@ class ZunePlaybackService : MediaLibraryService() {
 
     companion object {
         const val NODE_ROOT = "zune_root"
+        const val NODE_QUEUE = "zune_queue"
         const val NODE_ROTATION = "zune_rotation"
         const val NODE_RECENT = "zune_recent"
         const val NODE_LOCAL = "zune_local"
         const val NODE_PLAYLISTS = "zune_playlists"
         const val NODE_PLAYLIST_PREFIX = "zune_playlist:"
+
+        const val COMMAND_TOGGLE_FAVORITE = "com.example.zune.COMMAND_TOGGLE_FAVORITE"
+        const val COMMAND_TOGGLE_SHUFFLE = "com.example.zune.COMMAND_TOGGLE_SHUFFLE"
+        const val COMMAND_CYCLE_REPEAT = "com.example.zune.COMMAND_CYCLE_REPEAT"
+
+        const val SESSION_EXTRA_OUTPUT_NAME = "zune_active_output_name"
+        const val SESSION_EXTRA_OUTPUT_TYPE = "zune_active_output_type"
+        const val SESSION_EXTRA_IS_CASTING = "zune_is_casting"
+        private const val AUTO_EXTRA_CONTENT_STYLE_SUPPORTED =
+            "android.media.browse.CONTENT_STYLE_SUPPORTED"
 
         private const val SPONSOR_WATCHER_INTERVAL_MS = 400L
         private const val SEGMENT_END_MARGIN_MS = 450L
@@ -1227,7 +1790,13 @@ class ZunePlaybackService : MediaLibraryService() {
         private const val SKIP_COOLDOWN_MS = 650L
         private const val HTTP_FORBIDDEN = 403
         private const val HTTP_GONE = 410
-        private const val MAX_EXPIRED_STREAM_RETRIES = 2
+        private const val MAX_EXPIRED_STREAM_RETRIES = 3
+
+        private const val MIN_AUDIO_BUFFER_MS = 30_000
+        private const val MAX_AUDIO_BUFFER_MS = 90_000
+        private const val BUFFER_FOR_PLAYBACK_MS = 1_500
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 3_000
+        private const val BACK_BUFFER_MS = 15_000
 
         private const val MAX_CROSSFADE_SECONDS = 12
         private const val CROSSFADE_TICK_MS = 50L

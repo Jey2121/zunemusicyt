@@ -56,6 +56,7 @@
     <string name="home_hero_playlist_type">Playlist</string>
     <string name="home_hero_song_type">Canción</string>
     <string name="home_hero_tracks_rotation">Playlist · %1$d pistas en rotación</string>
+    <string name="home_hero_play_cta">Reproducir</string>
     <string name="home_search_title">Buscar en Zune</string>
     <string name="home_search_hint">Canciones, artistas o tu biblioteca local…</string>
     <string name="home_settings_title">Ajustes de Zune</string>
@@ -83,6 +84,22 @@
     <!-- Paso 4: Momentos, Playlists y Local -->
     <string name="moments_section_title">Estados de ánimo y momentos</string>
     <string name="moments_playing_prefix">En rotación · %1$s</string>
+    <string name="moments_loading_categories">Cargando estados de ánimo de YouTube Music…</string>
+    <string name="moments_error_title">No se pudieron cargar los momentos</string>
+    <string name="moments_retry_cta">Reintentar</string>
+    <string name="mood_detail_eyebrow">YOUTUBE MUSIC · MOMENTO</string>
+    <string name="mood_detail_playlists_count">%1$d playlists curadas</string>
+    <string name="mood_detail_loading">Buscando playlists de %1$s…</string>
+    <string name="mood_detail_error_title">Sin conexión con YouTube Music</string>
+    <string name="mood_detail_empty">No encontramos playlists disponibles para este momento.</string>
+    <string name="mood_playlist_eyebrow">PLAYLIST CURADA · YOUTUBE MUSIC</string>
+    <string name="mood_playlist_loading">Cargando canciones de la playlist…</string>
+    <string name="mood_playlist_play_all">Reproducir</string>
+    <string name="mood_playlist_shuffle">Aleatorio</string>
+    <string name="mood_playlist_add_queue">A la cola</string>
+    <string name="mood_playlist_tracks_summary">%1$d canciones · %2$s</string>
+    <string name="mood_playlist_tracks_only">%1$d canciones</string>
+    <string name="mood_playlist_empty">Esta playlist no tiene pistas disponibles.</string>
     <string name="playlists_section_title">Tus playlists</string>
     <string name="playlists_new_cta">+ Nueva playlist</string>
     <string name="playlists_sync_account">Sincronizado en Room · %1$s</string>
@@ -111,9 +128,15 @@
     <string name="now_playing_queue_subtitle">%1$d pistas en cola</string>
     <string name="now_playing_queue_empty">No hay pistas en la cola.</string>
     <string name="now_playing_output_title">Salida de audio</string>
-    <string name="now_playing_output_subtitle">Dispositivos conectados en tiempo real</string>
+    <string name="now_playing_output_subtitle">Dispositivos locales, Bluetooth y Chromecast en tiempo real</string>
     <string name="now_playing_output_active">Activo</string>
     <string name="now_playing_output_bluetooth_settings">Ajustes de Bluetooth</string>
+    <string name="now_playing_cast_section_title">Google Cast / Chromecast</string>
+    <string name="now_playing_cast_connecting">Conectando con Chromecast…</string>
+    <string name="now_playing_cast_connected">Transmitiendo en %1$s</string>
+    <string name="now_playing_cast_disconnect">Desconectar Chromecast</string>
+    <string name="now_playing_cast_searching">Buscando dispositivos Chromecast en tu red Wi-Fi…</string>
+    <string name="now_playing_cast_button_desc">Transmitir a un dispositivo Google Cast</string>
     <string name="content_desc_previous">Pista anterior</string>
     <string name="content_desc_shuffle">Reproducción aleatoria</string>
     <string name="content_desc_repeat">Modo de repetición</string>
@@ -123,10 +146,13 @@
     <string name="content_desc_remove_from_queue">Quitar de la cola</string>
     <string name="content_desc_open_now_playing">Abrir pantalla de reproducción</string>
     <string name="content_desc_lyrics">Alternar letras sincronizadas</string>
-    <string name="lyrics_loading">Buscando letras sincronizadas…</string>
-    <string name="lyrics_unavailable">No hay letras disponibles para esta pista.</string>
+    <string name="lyrics_loading">Buscando letra…</string>
+    <string name="lyrics_unavailable">No se encontró letra para esta pista.</string>
     <string name="lyrics_instrumental">Pista instrumental</string>
     <string name="lyrics_tap_hint">Toca cualquier verso para saltar</string>
+    <string name="lyrics_static_badge">Letra sin sincronizar</string>
+    <string name="lyrics_retry">Reintentar</string>
+    <string name="lyrics_close_hint">Toca para volver a la carátula</string>
 
     <!-- Paso 6: Pantalla de Ajustes (SettingsScreen) -->
     <string name="settings_title">Settings</string>
@@ -192,18 +218,22 @@
 
     <string name="settings_section_gestures">Gestos</string>
     <string name="settings_swipe_right_title">Deslizar a la derecha</string>
-    <string name="settings_swipe_right_subtitle">Desliza una pista a la derecha</string>
+    <string name="settings_swipe_right_subtitle">Desliza una pista a la derecha en listas y playlists</string>
     <string name="settings_swipe_left_title">Deslizar a la izquierda</string>
-    <string name="settings_swipe_left_subtitle">Desliza una pista a la izquierda</string>
+    <string name="settings_swipe_left_subtitle">Desliza una pista a la izquierda en listas y playlists</string>
     <string name="settings_swipe_action_library">Añadir o quitar de biblioteca</string>
     <string name="settings_swipe_action_queue">Añadir a la cola</string>
+    <string name="settings_swipe_action_playlist">Añadir a playlist</string>
     <string name="settings_swipe_action_play_next">Reproducir siguiente</string>
     <string name="settings_swipe_action_favorite">Marcar como favorita</string>
+    <string name="settings_swipe_action_remove">Eliminar de la lista</string>
     <string name="settings_swipe_action_none">Sin acción</string>
     <string name="settings_swipe_dismiss_title">Deslizar para cerrar</string>
     <string name="settings_swipe_dismiss_subtitle">Desliza hacia abajo en el reproductor</string>
     <string name="settings_swipe_open_title">Abrir deslizando arriba</string>
     <string name="settings_swipe_open_subtitle">Arrastra el minireproductor arriba</string>
+    <string name="settings_mini_player_swipe_title">Gestos en la barra del reproductor</string>
+    <string name="settings_mini_player_swipe_subtitle">Desliza hacia los lados en el mini-reproductor para cambiar de canción</string>
 
     <!-- Paso 6: Buscador (SearchScreen) -->
     <string name="search_screen_title">Buscar</string>

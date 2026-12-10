@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Spellcheck
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwipeDown
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Translate
@@ -100,7 +101,8 @@ data class SettingsCallbacks(
     val onSetSwipeRightAction: (TrackSwipeAction) -> Unit,
     val onSetSwipeLeftAction: (TrackSwipeAction) -> Unit,
     val onSetSwipeDownToDismiss: (Boolean) -> Unit,
-    val onSetSwipeUpToOpen: (Boolean) -> Unit
+    val onSetSwipeUpToOpen: (Boolean) -> Unit,
+    val onSetMiniPlayerSwipeGestures: (Boolean) -> Unit
 )
 
 /**
@@ -930,6 +932,17 @@ fun SettingsScreen(
                                 onCheckedChange = callbacks.onSetSwipeUpToOpen,
                                 testTag = "settings_swipe_open_switch"
                             )
+
+                            SettingsCardDivider()
+
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.SwapHoriz,
+                                title = stringResource(R.string.settings_mini_player_swipe_title),
+                                subtitle = stringResource(R.string.settings_mini_player_swipe_subtitle),
+                                checked = preferences.miniPlayerSwipeGesturesEnabled,
+                                onCheckedChange = callbacks.onSetMiniPlayerSwipeGestures,
+                                testTag = "settings_mini_player_swipe_switch"
+                            )
                         }
                     }
                 }
@@ -974,7 +987,8 @@ private fun SettingsScreenPreview() {
                 onSetSwipeRightAction = {},
                 onSetSwipeLeftAction = {},
                 onSetSwipeDownToDismiss = {},
-                onSetSwipeUpToOpen = {}
+                onSetSwipeUpToOpen = {},
+                onSetMiniPlayerSwipeGestures = {}
             )
         )
     }

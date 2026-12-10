@@ -97,7 +97,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.DisposableEffect
 import com.example.R
+import com.example.data.local.preferences.YouTubeAuthCookies
 import com.example.ui.components.ZuneLogoMark
 import com.example.ui.components.ZuneWordmark
 import com.example.ui.theme.ZuneBodyFontFamily
@@ -108,7 +110,9 @@ import com.example.ui.theme.ZuneTheme
 import org.json.JSONObject
 
 /**
- * Datos de sesión reales capturados desde el WebView autenticado en YouTube Music.
+ * Datos de sesión reales capturados desde el WebView autenticado en YouTube Music:
+ * cookies de autenticación (`SAPISID`, `SID`, `HSID`, `SSID`, cabecera completa),
+ * `visitorData`, `dataSyncId` y metadatos del perfil.
  */
 @Immutable
 data class CapturedGoogleSession(
@@ -116,7 +120,12 @@ data class CapturedGoogleSession(
     val rawCookies: String,
     val userName: String,
     val userEmail: String,
-    val userAvatarUrl: String
+    val userAvatarUrl: String,
+    val sid: String = "",
+    val hsid: String = "",
+    val ssid: String = "",
+    val visitorData: String = "",
+    val dataSyncId: String = ""
 )
 
 private val LoginPlumTop = Color(0xFF190511)
@@ -786,6 +795,15 @@ private fun GoogleYtMusicWebViewOverlay(
     var blockedNotice by remember { mutableStateOf(false) }
     var detectedSession by remember { mutableStateOf<CapturedGoogleSession?>(null) }
     var hasAutoSubmitted by remember { mutableStateOf(false) }
+    var isOverlayActive by remember { mutableStateOf(true) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            isOverlayActive = false
+            webViewRef?.stopLoading()
+            webViewRef = null
+        }
+    }
 
     BackHandler {
         val webView = webViewRef
@@ -796,7 +814,8 @@ private fun GoogleYtMusicWebViewOverlay(
         }
     }
 
-    fun inspectAndCaptureSession(view: WebView, loadedUrl: String) {
+    fun inspectAndCaptureSession(view: WebView, loadedUrl: String, attempt: Int = 0) {
+        if (!isOverlayActive || hasAutoSubmitted) return
         val uri = runCatching { Uri.parse(loadedUrl) }.getOrNull() ?: return
         if (!uri.scheme.equals("https", ignoreCase = true)) return
         val host = uri.host?.lowercase().orEmpty()
@@ -804,22 +823,46 @@ private fun GoogleYtMusicWebViewOverlay(
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.flush()
-        val rawCookies = cookieManager.getCookie("https://music.youtube.com").orEmpty()
-        val sapisid = extractCookieValue(rawCookies, "SAPISID")
-            ?: extractCookieValue(rawCookies, "__Secure-3PAPISID")
-            ?: return
 
-        // Extraer nombre, correo y avatar reales del usuario autenticado en music.youtube.com
+        // Combinamos cookies de accounts.google.com, www.youtube.com y music.youtube.com
+        // dando máxima prioridad a music.youtube.com para capturar SAPISID, SID, HSID y SSID.
+        val mergedCookies = YouTubeAuthCookies.mergeAndExtract(
+            cookieManager.getCookie("https://accounts.google.com"),
+            cookieManager.getCookie("https://www.youtube.com"),
+            cookieManager.getCookie("https://music.youtube.com")
+        )
+        if (!mergedCookies.hasValidAuthSession) return
+
+        // Extraer nombre, correo, avatar, visitorData y dataSyncId reales del usuario autenticado
         view.evaluateJavascript(PROFILE_EXTRACTION_JS) { rawJsonResult ->
+            if (!isOverlayActive || hasAutoSubmitted) return@evaluateJavascript
             val profile = parseProfileJson(rawJsonResult, fallbackEmail = emailHint)
             val session = CapturedGoogleSession(
-                sapisid = sapisid,
-                rawCookies = rawCookies,
+                sapisid = mergedCookies.sapisid,
+                sid = mergedCookies.sid,
+                hsid = mergedCookies.hsid,
+                ssid = mergedCookies.ssid,
+                rawCookies = mergedCookies.rawCookies,
+                visitorData = profile.visitorData,
+                dataSyncId = profile.dataSyncId,
                 userName = profile.name,
                 userEmail = profile.email,
                 userAvatarUrl = profile.avatarUrl
             )
             detectedSession = session
+
+            // Si aún faltan cookies secundarias o visitorData justo tras la redirección desde
+            // accounts.google.com, reintentamos brevemente antes de confirmar el guardado automático.
+            val needsShortHydrationWait = (!mergedCookies.hasCompleteCoreCookieSet || profile.visitorData.isBlank()) &&
+                attempt < MAX_COOKIE_CAPTURE_RETRIES
+            if (needsShortHydrationWait) {
+                view.postDelayed(
+                    { inspectAndCaptureSession(view, loadedUrl, attempt + 1) },
+                    COOKIE_CAPTURE_RETRY_DELAY_MS
+                )
+                return@evaluateJavascript
+            }
+
             if (!hasAutoSubmitted) {
                 hasAutoSubmitted = true
                 onSessionCaptured(session)
@@ -1084,27 +1127,24 @@ private fun isAllowedAuthUri(uri: Uri): Boolean {
         host.endsWith(".youtube.com")
 }
 
-private fun extractCookieValue(cookieHeader: String, cookieName: String): String? {
-    if (cookieHeader.isBlank()) return null
-    return cookieHeader.split(";")
-        .map { it.trim() }
-        .firstOrNull { it.startsWith("$cookieName=") }
-        ?.substringAfter("$cookieName=")
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }
-}
+private const val MAX_COOKIE_CAPTURE_RETRIES = 3
+private const val COOKIE_CAPTURE_RETRY_DELAY_MS = 400L
 
 private data class ExtractedYtProfile(
     val name: String,
     val email: String,
-    val avatarUrl: String
+    val avatarUrl: String,
+    val visitorData: String = "",
+    val dataSyncId: String = ""
 )
 
 private fun parseProfileJson(rawJsResult: String?, fallbackEmail: String): ExtractedYtProfile {
     val fallback = ExtractedYtProfile(
         name = fallbackEmail.substringBefore("@").ifBlank { "Usuario Zune" },
         email = fallbackEmail.trim(),
-        avatarUrl = ""
+        avatarUrl = "",
+        visitorData = "",
+        dataSyncId = ""
     )
     if (rawJsResult.isNullOrBlank() || rawJsResult == "null") return fallback
     return runCatching {
@@ -1119,10 +1159,14 @@ private fun parseProfileJson(rawJsResult: String?, fallbackEmail: String): Extra
         val rawAvatar = json.optString("avatarUrl", "").trim()
             .takeIf { it.startsWith("https://") }
             .orEmpty()
+        val rawVisitorData = json.optString("visitorData", "").trim()
+        val rawDataSyncId = json.optString("dataSyncId", "").trim()
         ExtractedYtProfile(
             name = rawName.ifBlank { rawEmail.substringBefore("@").ifBlank { "Usuario Zune" } },
             email = rawEmail,
-            avatarUrl = rawAvatar
+            avatarUrl = rawAvatar,
+            visitorData = rawVisitorData,
+            dataSyncId = rawDataSyncId
         )
     }.getOrDefault(fallback)
 }
@@ -1130,9 +1174,20 @@ private fun parseProfileJson(rawJsResult: String?, fallbackEmail: String): Extra
 private const val PROFILE_EXTRACTION_JS = """
 (function() {
   try {
-    var cfg = (window.ytcfg && window.ytcfg.data_) ? window.ytcfg.data_ : {};
-    var name = cfg.ACCOUNT_NAME || '';
-    var email = cfg.USER_EMAIL || '';
+    var ytcfgObj = window.ytcfg || {};
+    var cfg = ytcfgObj.data_ ? ytcfgObj.data_ : {};
+    var readCfg = function(key) {
+      if (cfg && cfg[key]) return String(cfg[key]);
+      if (typeof ytcfgObj.get === 'function') {
+        var val = ytcfgObj.get(key);
+        if (val) return String(val);
+      }
+      return '';
+    };
+    var name = readCfg('ACCOUNT_NAME');
+    var email = readCfg('USER_EMAIL');
+    var visitorData = readCfg('VISITOR_DATA');
+    var dataSyncId = readCfg('DATASYNC_ID');
     var avatar = '';
     var img = document.querySelector('ytmusic-settings-button img#img, button#avatar-btn img, img.yt-img-shadow');
     if (img && img.src && img.src.indexOf('https://') === 0) {
@@ -1144,9 +1199,15 @@ private const val PROFILE_EXTRACTION_JS = """
         name = btn.getAttribute('aria-label');
       }
     }
-    return JSON.stringify({ name: name, email: email, avatarUrl: avatar });
+    return JSON.stringify({
+      name: name,
+      email: email,
+      avatarUrl: avatar,
+      visitorData: visitorData,
+      dataSyncId: dataSyncId
+    });
   } catch (e) {
-    return JSON.stringify({ name: '', email: '', avatarUrl: '' });
+    return JSON.stringify({ name: '', email: '', avatarUrl: '', visitorData: '', dataSyncId: '' });
   }
 })();
 """

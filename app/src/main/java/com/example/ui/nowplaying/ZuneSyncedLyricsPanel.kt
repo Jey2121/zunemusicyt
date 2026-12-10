@@ -1,10 +1,13 @@
 package com.example.ui.nowplaying
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,21 +16,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,52 +41,40 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
-import com.example.data.local.preferences.LyricsAnimationStyle
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.lyrics.LyricLine
 import com.example.domain.model.Track
-import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.home.LyricsUiState
 import com.example.ui.theme.ZuneBodyFontFamily
-import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
-import kotlinx.coroutines.delay
-import kotlin.math.abs
 
 /**
- * Panel editorial de letras sincronizadas en tiempo real para `NowPlayingScreen`.
+ * Componente editorial de letras integrado en el tercio inferior de la carátula en `NowPlayingScreen`.
  *
- * Respeta automáticamente todas las preferencias visuales de Ajustes:
- * - [LyricsAnimationStyle.SIMPLE], [LyricsAnimationStyle.FADE] y [LyricsAnimationStyle.FLUID]
- * - Resaltado en píldora flotante suave (`floatingLyricsEnabled`)
- * - Línea secundaria de romanización (`lyricsRomanizationEnabled`) y traducción (`lyricsTranslationEnabled`)
- * - Toque en cualquier línea para saltar al instante (`onSeekTo(line.timestampMs)`)
+ * - Degradado vertical suave desde transparente (dejando intacta la parte superior de la portada)
+ *   hasta el color sólido de fondo (`#FFFFFF` en tema Claro, `#000000` en tema AMOLED).
+ * - Bloque centrado de 3 líneas para letras sincronizadas (anterior atenuada, actual grande en negrita
+ *   y siguiente atenuada) con transición vertical suave al avanzar.
+ * - Scroll vertical suave dentro de la misma zona para letras estáticas sin marcas de tiempo.
+ * - Barra separadora horizontal de acento (36dp x 3dp, degradado magenta -> naranja) justo encima
+ *   del título y artista de la pista.
  */
 @Composable
 internal fun ZuneSyncedLyricsPanel(
@@ -90,427 +82,426 @@ internal fun ZuneSyncedLyricsPanel(
     lyricsState: LyricsUiState,
     positionMs: Long,
     preferences: ZuneUserPreferences,
-    fallbackStyleIndex: Int,
+    zoneHeight: Dp,
     onSeekTo: (Long) -> Unit,
-    onCloseLyrics: () -> Unit,
+    onRetryLyrics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val backgroundColor = MaterialTheme.colorScheme.background
     val zuneColors = ZuneTheme.colors
-    val listState = rememberLazyListState()
-    var viewportHeightPx by remember { mutableIntStateOf(0) }
-    var userHoldUntilResume by remember { mutableStateOf(false) }
+    val isDark = zuneColors.isDark
 
-    val activeLineIndex by remember(lyricsState.lines, positionMs) {
+    val isTrackMismatch = lyricsState.trackId != null && lyricsState.trackId != track.id
+    val isEffectivelyLoading = lyricsState.isLoading || isTrackMismatch || lyricsState.trackId == null
+    val isSyncedMode = lyricsState.isSynced && lyricsState.lines.isNotEmpty()
+
+    val activeLineIndex by remember(lyricsState.lines, positionMs, isSyncedMode) {
         derivedStateOf {
-            findActiveLyricIndex(lyricsState.lines, positionMs)
+            if (isSyncedMode) findActiveLyricIndex(lyricsState.lines, positionMs) else -1
         }
     }
 
-    // Pausa temporal del auto-scroll si el usuario desplaza manualmente para leer adelante/atrás
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            userHoldUntilResume = true
-        } else if (userHoldUntilResume) {
-            delay(2_400L)
-            userHoldUntilResume = false
-        }
-    }
+    val activeLineColor = if (isDark) Color.White else Color(0xFF0E0E12)
+    val adjacentLineColor = if (isDark) Color(0xFF9E9EA8) else Color(0xFF6F6B70)
+    val accentColor = if (isDark) Color(0xFFFF82C0) else ZunePalette.DeepMagenta
 
-    // Reiniciar scroll al cambiar de canción
-    LaunchedEffect(track.id) {
-        userHoldUntilResume = false
-        if (listState.firstVisibleItemIndex > 0) {
-            listState.scrollToItem(0)
-        }
-    }
-
-    // Auto-scroll suave sincronizado con positionMs manteniendo la línea activa centrada
-    LaunchedEffect(activeLineIndex, lyricsState.lines.size, userHoldUntilResume, viewportHeightPx) {
-        if (userHoldUntilResume) return@LaunchedEffect
-        if (activeLineIndex < 0 || activeLineIndex >= lyricsState.lines.size) return@LaunchedEffect
-        val targetOffset = if (viewportHeightPx > 0) -(viewportHeightPx / 3) else -120
-        listState.animateScrollToItem(
-            index = activeLineIndex,
-            scrollOffset = targetOffset
+    // Degradado vertical suave en la zona inferior: transparente arriba -> fondo sólido abajo
+    val bottomFadeGradient = remember(backgroundColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Transparent,
+                0.24f to backgroundColor.copy(alpha = 0.56f),
+                0.50f to backgroundColor.copy(alpha = 0.88f),
+                0.74f to backgroundColor.copy(alpha = 0.98f),
+                1.0f to backgroundColor
+            )
         )
     }
 
     Box(
         modifier = modifier
-            .fillMaxSize()
-            .background(backgroundColor)
-            .onSizeChanged { viewportHeightPx = it.height }
-            .testTag("now_playing_lyrics_panel")
+            .fillMaxWidth()
+            .heightIn(min = zoneHeight)
+            .background(bottomFadeGradient)
+            .padding(top = 34.dp, bottom = 6.dp, start = 22.dp, end = 22.dp)
+            .testTag("now_playing_lyrics_panel"),
+        contentAlignment = Alignment.BottomCenter
     ) {
-        // Fondo atmosférico sutil derivado de la carátula para mantener coherencia visual sin restar legibilidad
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = if (zuneColors.isDark) 0.16f else 0.11f }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Bottom
         ) {
-            EditorialArtworkCanvas(
-                styleIndex = fallbackStyleIndex.coerceAtLeast(0),
-                modifier = Modifier.fillMaxSize()
-            )
-            if (!track.artworkUri.isNullOrBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track.artworkUri)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        // Velo de contraste sobre la carátula tenue
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    backgroundColor.copy(alpha = if (zuneColors.isDark) 0.72f else 0.78f)
-                )
-        )
-
-        when {
-            lyricsState.isLoading -> {
-                LyricsStatusPlaceholder(
-                    icon = {
+            when {
+                isEffectivelyLoading -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(92.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(28.dp),
-                            strokeWidth = 2.6.dp,
-                            color = MaterialTheme.colorScheme.primary
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.2.dp,
+                            color = accentColor
                         )
-                    },
-                    message = stringResource(R.string.lyrics_loading),
-                    hint = stringResource(R.string.lyrics_tap_hint),
-                    onClick = onCloseLyrics
-                )
-            }
+                        Text(
+                            text = stringResource(R.string.lyrics_loading),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.5.sp,
+                            color = adjacentLineColor,
+                            modifier = Modifier.testTag("now_playing_lyrics_status_message")
+                        )
+                    }
+                }
 
-            lyricsState.isInstrumental -> {
-                LyricsStatusPlaceholder(
-                    icon = {
+                lyricsState.isInstrumental -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(92.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.MusicNote,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(30.dp)
+                            tint = accentColor,
+                            modifier = Modifier.size(20.dp)
                         )
-                    },
-                    message = stringResource(R.string.lyrics_instrumental),
-                    hint = stringResource(R.string.lyrics_tap_hint),
-                    onClick = onCloseLyrics
-                )
-            }
-
-            lyricsState.lines.isEmpty() -> {
-                LyricsStatusPlaceholder(
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Lyrics,
-                            contentDescription = null,
-                            tint = zuneColors.mutedMeta,
-                            modifier = Modifier.size(30.dp)
+                        Text(
+                            text = stringResource(R.string.lyrics_instrumental),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            color = activeLineColor,
+                            modifier = Modifier.testTag("now_playing_lyrics_status_message")
                         )
-                    },
-                    message = stringResource(R.string.lyrics_unavailable),
-                    hint = stringResource(R.string.lyrics_tap_hint),
-                    onClick = onCloseLyrics
-                )
-            }
+                    }
+                }
 
-            else -> {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .testTag("now_playing_lyrics_list"),
-                    contentPadding = PaddingValues(
-                        start = 22.dp,
-                        end = 22.dp,
-                        top = 56.dp,
-                        bottom = 72.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(
-                        items = lyricsState.lines,
-                        key = { index, line -> "${index}_${line.timestampMs}" }
-                    ) { index, line ->
-                        val distance = if (activeLineIndex >= 0) abs(index - activeLineIndex) else index
-                        val isActive = index == activeLineIndex
-                        val isPast = activeLineIndex >= 0 && index < activeLineIndex
-
-                        ZuneLyricLineItem(
-                            index = index,
-                            line = line,
-                            isActive = isActive,
-                            isPast = isPast,
-                            distanceFromActive = distance,
-                            animationStyle = preferences.lyricsAnimationStyle,
-                            floatingPillEnabled = preferences.floatingLyricsEnabled,
-                            showTranslation = preferences.lyricsTranslationEnabled,
-                            showRomanization = preferences.lyricsRomanizationEnabled,
-                            onClick = {
-                                userHoldUntilResume = false
-                                onSeekTo(line.timestampMs)
+                lyricsState.lines.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 92.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.lyrics_unavailable),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.5.sp,
+                            textAlign = TextAlign.Center,
+                            color = adjacentLineColor,
+                            modifier = Modifier.testTag("now_playing_lyrics_status_message")
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onRetryLyrics)
+                                .testTag("now_playing_lyrics_retry_button"),
+                            shape = CircleShape,
+                            color = accentColor.copy(alpha = if (isDark) 0.20f else 0.10f),
+                            border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.36f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.lyrics_retry),
+                                    tint = accentColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.lyrics_retry),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.5.sp,
+                                    color = accentColor
+                                )
                             }
+                        }
+                    }
+                }
+
+                isSyncedMode -> {
+                    SyncedThreeLineFocusBlock(
+                        lines = lyricsState.lines,
+                        activeIndex = activeLineIndex.coerceIn(0, lyricsState.lines.lastIndex),
+                        activeLineColor = activeLineColor,
+                        adjacentLineColor = adjacentLineColor,
+                        showTranslation = preferences.lyricsTranslationEnabled,
+                        showRomanization = preferences.lyricsRomanizationEnabled,
+                        onSeekTo = onSeekTo
+                    )
+                }
+
+                else -> {
+                    StaticPlainLyricsScrollBlock(
+                        trackId = track.id,
+                        lines = lyricsState.lines,
+                        primaryColor = activeLineColor,
+                        secondaryColor = adjacentLineColor,
+                        showTranslation = preferences.lyricsTranslationEnabled,
+                        showRomanization = preferences.lyricsRomanizationEnabled,
+                        scrollHeight = (zoneHeight - 54.dp).coerceIn(96.dp, 132.dp)
+                    )
+                }
+            }
+
+            // Indicador de acento inferior (36dp x 3dp, degradado magenta -> naranja)
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 4.dp)
+                    .width(36.dp)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(ZunePalette.Magenta, ZunePalette.Orange)
+                        )
+                    )
+                    .testTag("now_playing_lyrics_accent_bar")
+            )
+        }
+    }
+}
+
+/**
+ * Bloque centrado de 3 líneas visibles (anterior atenuada, actual grande en negrita y siguiente atenuada)
+ * con desplazamiento vertical suave al cambiar de verso.
+ */
+@Composable
+private fun SyncedThreeLineFocusBlock(
+    lines: List<LyricLine>,
+    activeIndex: Int,
+    activeLineColor: Color,
+    adjacentLineColor: Color,
+    showTranslation: Boolean,
+    showRomanization: Boolean,
+    onSeekTo: (Long) -> Unit
+) {
+    AnimatedContent(
+        targetState = activeIndex,
+        transitionSpec = {
+            val movingForward = targetState >= initialState
+            val enter = slideInVertically(
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                initialOffsetY = { fullHeight -> if (movingForward) fullHeight / 3 else -fullHeight / 3 }
+            ) + fadeIn(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
+            val exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                targetOffsetY = { fullHeight -> if (movingForward) -fullHeight / 3 else fullHeight / 3 }
+            ) + fadeOut(animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing))
+            enter togetherWith exit
+        },
+        label = "now_playing_3line_lyrics_transition",
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("now_playing_lyrics_list")
+    ) { index ->
+        val previousLine = lines.getOrNull(index - 1)
+        val currentLine = lines.getOrNull(index)
+        val nextLine = lines.getOrNull(index + 1)
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            // Línea anterior (atenuada)
+            AdjacentLyricText(
+                line = previousLine,
+                color = adjacentLineColor,
+                testTag = "now_playing_lyric_previous",
+                onSeekTo = onSeekTo
+            )
+
+            // Línea actual activa (grande, negrita, alto contraste)
+            if (currentLine != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = currentLine.text,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.5.sp,
+                        lineHeight = 25.sp,
+                        letterSpacing = (-0.45).sp,
+                        textAlign = TextAlign.Center,
+                        color = activeLineColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("now_playing_lyric_active")
+                    )
+
+                    if (showRomanization && !currentLine.romanizedText.isNullOrBlank()) {
+                        Text(
+                            text = currentLine.romanizedText,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontStyle = FontStyle.Italic,
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            textAlign = TextAlign.Center,
+                            color = adjacentLineColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (showTranslation && !currentLine.translatedText.isNullOrBlank()) {
+                        Text(
+                            text = currentLine.translatedText,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
+                            textAlign = TextAlign.Center,
+                            color = adjacentLineColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
+
+            // Línea siguiente (atenuada)
+            AdjacentLyricText(
+                line = nextLine,
+                color = adjacentLineColor,
+                testTag = "now_playing_lyric_next",
+                onSeekTo = onSeekTo
+            )
         }
-
-        // Fundido superior sutil para entrada orgánica de las líneas
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            backgroundColor,
-                            backgroundColor.copy(alpha = 0.72f),
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
-
-        // Fundido inferior hacia el fondo para enlazarse limpiamente con el título de la pista
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            backgroundColor.copy(alpha = 0.76f),
-                            backgroundColor
-                        )
-                    )
-                )
-        )
     }
 }
 
 @Composable
-private fun ZuneLyricLineItem(
-    index: Int,
-    line: LyricLine,
-    isActive: Boolean,
-    isPast: Boolean,
-    distanceFromActive: Int,
-    animationStyle: LyricsAnimationStyle,
-    floatingPillEnabled: Boolean,
+private fun AdjacentLyricText(
+    line: LyricLine?,
+    color: Color,
+    testTag: String,
+    onSeekTo: (Long) -> Unit
+) {
+    if (line == null) {
+        Spacer(modifier = Modifier.height(20.dp))
+    } else {
+        val interactionSource = remember { MutableInteractionSource() }
+        Text(
+            text = line.text,
+            fontFamily = ZuneBodyFontFamily,
+            fontWeight = FontWeight.Normal,
+            fontSize = 14.5.sp,
+            lineHeight = 20.sp,
+            letterSpacing = (-0.15).sp,
+            textAlign = TextAlign.Center,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null
+                ) {
+                    onSeekTo(line.timestampMs)
+                }
+                .testTag(testTag)
+        )
+    }
+}
+
+/**
+ * Respaldo desplazable verticalmente para letras en texto plano (sin marcas de tiempo)
+ * dentro de la misma zona inferior con degradado suave.
+ */
+@Composable
+private fun StaticPlainLyricsScrollBlock(
+    trackId: String,
+    lines: List<LyricLine>,
+    primaryColor: Color,
+    secondaryColor: Color,
     showTranslation: Boolean,
     showRomanization: Boolean,
-    onClick: () -> Unit
+    scrollHeight: Dp
 ) {
-    val zuneColors = ZuneTheme.colors
-    val onBackground = MaterialTheme.colorScheme.onBackground
-    val activeAccent = if (zuneColors.isDark) Color(0xFFFF79B8) else ZunePalette.DeepMagenta
+    val listState = rememberLazyListState()
 
-    val targetAlpha = when (animationStyle) {
-        LyricsAnimationStyle.SIMPLE -> if (isActive) 1f else if (isPast) 0.42f else 0.56f
-        LyricsAnimationStyle.FADE -> when {
-            isActive -> 1f
-            distanceFromActive == 1 -> 0.46f
-            distanceFromActive == 2 -> 0.30f
-            else -> 0.18f
-        }
-        LyricsAnimationStyle.FLUID -> when {
-            isActive -> 1f
-            distanceFromActive == 1 -> 0.48f
-            distanceFromActive == 2 -> 0.28f
-            else -> 0.16f
+    LaunchedEffect(trackId) {
+        if (listState.firstVisibleItemIndex > 0) {
+            listState.scrollToItem(0)
         }
     }
 
-    val animatedAlpha by animateFloatAsState(
-        targetValue = targetAlpha,
-        animationSpec = when (animationStyle) {
-            LyricsAnimationStyle.SIMPLE -> tween(durationMillis = 120)
-            LyricsAnimationStyle.FADE -> tween(durationMillis = 380)
-            LyricsAnimationStyle.FLUID -> spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessLow
-            )
-        },
-        label = "lyric_line_alpha"
-    )
-
-    val animatedScale by animateFloatAsState(
-        targetValue = when {
-            animationStyle == LyricsAnimationStyle.FLUID && isActive -> 1.035f
-            animationStyle == LyricsAnimationStyle.FLUID -> 0.965f
-            animationStyle == LyricsAnimationStyle.FADE && isActive -> 1.015f
-            else -> 1f
-        },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "lyric_line_scale"
-    )
-
-    val animatedTranslationY by animateFloatAsState(
-        targetValue = if (animationStyle == LyricsAnimationStyle.FLUID) {
-            when {
-                isActive -> 0f
-                isPast -> -4f
-                else -> 4f
-            }
-        } else {
-            0f
-        },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "lyric_line_translation"
-    )
-
-    val textColor by animateColorAsState(
-        targetValue = when {
-            isActive && floatingPillEnabled -> activeAccent
-            isActive -> onBackground
-            else -> onBackground
-        },
-        animationSpec = tween(durationMillis = if (animationStyle == LyricsAnimationStyle.SIMPLE) 140 else 280),
-        label = "lyric_line_color"
-    )
-
-    val pillColor by animateColorAsState(
-        targetValue = if (isActive && floatingPillEnabled) zuneColors.softPink else Color.Transparent,
-        animationSpec = tween(durationMillis = 240),
-        label = "lyric_pill_bg"
-    )
-
-    val pillBorderColor = if (isActive && floatingPillEnabled) {
-        activeAccent.copy(alpha = if (zuneColors.isDark) 0.28f else 0.16f)
-    } else {
-        Color.Transparent
-    }
-
-    val shape = RoundedCornerShape(18.dp)
-
-    Surface(
+    LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .graphicsLayer {
-                alpha = animatedAlpha
-                scaleX = animatedScale
-                scaleY = animatedScale
-                translationY = animatedTranslationY
-                transformOrigin = TransformOrigin(0f, 0.5f)
-            }
-            .clip(shape)
-            .clickable(onClick = onClick)
-            .testTag("now_playing_lyric_line_$index"),
-        shape = shape,
-        color = pillColor,
-        border = BorderStroke(0.8.dp, pillBorderColor)
+            .height(scrollHeight)
+            .testTag("now_playing_lyrics_list"),
+        contentPadding = PaddingValues(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    horizontal = if (isActive && floatingPillEnabled) 14.dp else 4.dp,
-                    vertical = if (isActive && floatingPillEnabled) 10.dp else 6.dp
-                ),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(
-                text = line.text,
-                fontFamily = if (isActive) ZuneEditorialTitleFamily else ZuneBodyFontFamily,
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                fontSize = if (isActive) 21.sp else 18.sp,
-                lineHeight = if (isActive) 27.sp else 24.sp,
-                letterSpacing = if (isActive) (-0.3).sp else 0.sp,
-                color = textColor
-            )
-
-            if (showRomanization && !line.romanizedText.isNullOrBlank()) {
+        itemsIndexed(
+            items = lines,
+            key = { index, line -> "${index}_${line.text.hashCode()}" }
+        ) { index, line ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("now_playing_lyric_line_$index"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
-                    text = line.romanizedText,
-                    fontFamily = ZuneBodyFontFamily,
-                    fontStyle = FontStyle.Italic,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = zuneColors.mutedMeta
-                )
-            }
-
-            if (showTranslation && !line.translatedText.isNullOrBlank()) {
-                Text(
-                    text = line.translatedText,
+                    text = line.text,
                     fontFamily = ZuneBodyFontFamily,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 13.5.sp,
-                    lineHeight = 18.sp,
-                    color = if (isActive) {
-                        onBackground.copy(alpha = 0.78f)
-                    } else {
-                        zuneColors.mutedMeta
-                    }
+                    fontSize = 15.5.sp,
+                    lineHeight = 21.sp,
+                    textAlign = TextAlign.Center,
+                    color = primaryColor.copy(alpha = 0.92f)
                 )
+
+                if (showRomanization && !line.romanizedText.isNullOrBlank()) {
+                    Text(
+                        text = line.romanizedText,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontStyle = FontStyle.Italic,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        textAlign = TextAlign.Center,
+                        color = secondaryColor
+                    )
+                }
+
+                if (showTranslation && !line.translatedText.isNullOrBlank()) {
+                    Text(
+                        text = line.translatedText,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.sp,
+                        textAlign = TextAlign.Center,
+                        color = secondaryColor
+                    )
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun LyricsStatusPlaceholder(
-    icon: @Composable () -> Unit,
-    message: String,
-    hint: String,
-    onClick: () -> Unit
-) {
-    val zuneColors = ZuneTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        icon()
-        Spacer(modifier = Modifier.height(14.dp))
-        Text(
-            text = message,
-            fontFamily = ZuneEditorialTitleFamily,
-            fontWeight = FontWeight.Light,
-            fontSize = 20.sp,
-            textAlign = TextAlign.Center,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = hint,
-            fontFamily = ZuneBodyFontFamily,
-            fontSize = 13.sp,
-            textAlign = TextAlign.Center,
-            color = zuneColors.mutedMeta
-        )
     }
 }
 

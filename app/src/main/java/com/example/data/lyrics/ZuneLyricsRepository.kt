@@ -137,14 +137,14 @@ class ZuneLyricsRepository @Inject constructor(
                     Triple(
                         prefs.lyricsTranslationEnabled,
                         prefs.lyricsRomanizationEnabled,
-                        prefs.isOfflineMode || !prefs.isSignedIn
+                        prefs.isOfflineMode
                     )
                 }
                 .distinctUntilChanged()
-                .collectLatest { (translationEnabled, romanizationEnabled, localOnly) ->
+                .collectLatest { (translationEnabled, romanizationEnabled, offlineOnly) ->
                     val track = lastActiveTrack ?: return@collectLatest
                     if (!translationEnabled && !romanizationEnabled) return@collectLatest
-                    val allowNet = lastAllowNetwork && !localOnly
+                    val allowNet = lastAllowNetwork && !offlineOnly
                     runCatching {
                         val enriched = resolveLyricsForTrack(
                             track = track,
@@ -167,7 +167,8 @@ class ZuneLyricsRepository @Inject constructor(
         track: Track,
         allowNetwork: Boolean = true,
         enableTranslation: Boolean? = null,
-        enableRomanization: Boolean? = null
+        enableRomanization: Boolean? = null,
+        forceRefresh: Boolean = false
     ): TrackLyrics = withContext(ioDispatcher) {
         lastActiveTrack = track
         lastAllowNetwork = allowNetwork
@@ -178,7 +179,7 @@ class ZuneLyricsRepository @Inject constructor(
         val targetLang = resolveDeviceLanguageCode()
         val cacheKey = buildCacheKey(track)
 
-        // 0. Caché en Room
+        // 0. Caché en Room (si forceRefresh es true, omite entradas vacías negativas para reintentar)
         val cached = runCatching { lyricsCacheDao.getByTrackKey(cacheKey) }.getOrNull()
         if (cached != null && isCacheFresh(cached)) {
             val cachedLines = runCatching {
@@ -207,15 +208,15 @@ class ZuneLyricsRepository @Inject constructor(
                 return@withContext finalLyrics
             }
 
-            if (!allowNetwork) {
-                val emptyOffline = TrackLyrics(
+            if (!allowNetwork || !forceRefresh) {
+                val emptyCached = TrackLyrics(
                     trackId = track.id,
                     lines = emptyList(),
                     isSynced = false,
                     isInstrumental = false
                 )
-                _liveEnrichedLyricsFlow.value = emptyOffline
-                return@withContext emptyOffline
+                _liveEnrichedLyricsFlow.value = emptyCached
+                return@withContext emptyCached
             }
         }
 
@@ -973,34 +974,109 @@ class ZuneLyricsRepository @Inject constructor(
     private fun resolveFromLrclib(track: Track): TrackLyrics? {
         val cleanTitle = sanitizeQueryComponent(track.title)
         val cleanArtist = sanitizeQueryComponent(track.artist)
+            .takeUnless(::isPlaceholderArtist)
+            .orEmpty()
+        val primaryArtist = extractPrimaryArtist(cleanArtist)
         if (cleanTitle.isBlank()) return null
 
         val cleanAlbum = sanitizeQueryComponent(track.album)
             .takeUnless {
                 it.equals("YouTube Music", ignoreCase = true) ||
                     it.equals("Álbum desconocido", ignoreCase = true) ||
-                    it.equals("Unknown", ignoreCase = true)
+                    it.equals("Unknown", ignoreCase = true) ||
+                    it.equals("Unknown Album", ignoreCase = true)
             }
             .orEmpty()
         val durationSec = (track.durationMs / 1000L).takeIf { it in 10L..3600L }
 
-        val directMatch = fetchLrclibGet(
-            trackName = cleanTitle,
-            artistName = cleanArtist,
-            albumName = cleanAlbum,
-            durationSec = durationSec
-        )
-        if (directMatch != null) {
-            val mapped = mapLrclibDtoToTrackLyrics(track, directMatch)
-            if (mapped != null) return mapped
+        // 2A. Búsqueda exacta /api/get con título + artista
+        if (cleanArtist.isNotBlank()) {
+            val directMatch = fetchLrclibGet(
+                trackName = cleanTitle,
+                artistName = cleanArtist,
+                albumName = cleanAlbum,
+                durationSec = durationSec
+            )
+            if (directMatch != null) {
+                val mapped = mapLrclibDtoToTrackLyrics(track, directMatch)
+                if (mapped != null) return mapped
+            }
+
+            if (primaryArtist.isNotBlank() && !primaryArtist.equals(cleanArtist, ignoreCase = true)) {
+                val primaryDirect = fetchLrclibGet(
+                    trackName = cleanTitle,
+                    artistName = primaryArtist,
+                    albumName = cleanAlbum,
+                    durationSec = durationSec
+                )
+                if (primaryDirect != null) {
+                    val mapped = mapLrclibDtoToTrackLyrics(track, primaryDirect)
+                    if (mapped != null) return mapped
+                }
+            }
         }
 
-        val searchCandidates = fetchLrclibSearch(
+        // 2B. Búsqueda estructurada /api/search?track_name=&artist_name=
+        val structuredCandidates = fetchLrclibSearch(
             trackName = cleanTitle,
-            artistName = cleanArtist
+            artistName = primaryArtist.ifBlank { cleanArtist }
         )
-        val bestCandidate = selectBestLrclibCandidate(searchCandidates, durationSec)
-        return bestCandidate?.let { mapLrclibDtoToTrackLyrics(track, it) }
+        selectBestLrclibCandidate(
+            candidates = structuredCandidates,
+            expectedTitle = cleanTitle,
+            expectedArtist = primaryArtist.ifBlank { cleanArtist },
+            expectedDurationSec = durationSec
+        )?.let { candidate ->
+            mapLrclibDtoToTrackLyrics(track, candidate)?.let { return it }
+        }
+
+        // 2C. Respaldo por consulta libre ?q= (cubre colaboraciones, guiones o metadatos parciales)
+        val broadQuery = listOf(primaryArtist.ifBlank { cleanArtist }, cleanTitle)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        val broadCandidates = fetchLrclibQuerySearch(broadQuery)
+        selectBestLrclibCandidate(
+            candidates = broadCandidates,
+            expectedTitle = cleanTitle,
+            expectedArtist = primaryArtist.ifBlank { cleanArtist },
+            expectedDurationSec = durationSec
+        )?.let { candidate ->
+            mapLrclibDtoToTrackLyrics(track, candidate)?.let { return it }
+        }
+
+        // 2D. Último respaldo solo por título cuando el artista difiere (ej. remixes o canales Topic)
+        if (primaryArtist.isNotBlank()) {
+            val titleOnlyCandidates = fetchLrclibQuerySearch(cleanTitle)
+            selectBestLrclibCandidate(
+                candidates = titleOnlyCandidates,
+                expectedTitle = cleanTitle,
+                expectedArtist = primaryArtist,
+                expectedDurationSec = durationSec
+            )?.let { candidate ->
+                mapLrclibDtoToTrackLyrics(track, candidate)?.let { return it }
+            }
+        }
+
+        return null
+    }
+
+    private fun isPlaceholderArtist(artist: String): Boolean {
+        val normalized = artist.trim().lowercase(Locale.ROOT)
+        return normalized.isBlank() ||
+            normalized == "artista desconocido" ||
+            normalized == "unknown artist" ||
+            normalized == "unknown" ||
+            normalized == "<unknown>" ||
+            normalized == "various artists"
+    }
+
+    private fun extractPrimaryArtist(artist: String): String {
+        if (artist.isBlank()) return ""
+        return artist
+            .split(Regex("\\s*(?:,|&|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bwith\\b|\\bx\\b)\\s*", RegexOption.IGNORE_CASE))
+            .firstOrNull()
+            ?.trim()
+            .orEmpty()
     }
 
     private fun fetchLrclibGet(
@@ -1043,7 +1119,7 @@ class ZuneLyricsRepository @Inject constructor(
         return runCatching {
             val urlBuilder = LRCLIB_SEARCH_URL.toHttpUrl().newBuilder()
                 .addQueryParameter("track_name", trackName)
-            if (artistName.isNotBlank() && !artistName.equals("Artista desconocido", ignoreCase = true)) {
+            if (artistName.isNotBlank() && !isPlaceholderArtist(artistName)) {
                 urlBuilder.addQueryParameter("artist_name", artistName)
             }
 
@@ -1063,28 +1139,86 @@ class ZuneLyricsRepository @Inject constructor(
         }.getOrDefault(emptyList())
     }
 
+    private fun fetchLrclibQuerySearch(query: String): List<LrcLibResponseDto> {
+        val clean = query.trim()
+        if (clean.isBlank()) return emptyList()
+        return runCatching {
+            val url = LRCLIB_SEARCH_URL.toHttpUrl().newBuilder()
+                .addQueryParameter("q", clean)
+                .build()
+
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", LRCLIB_USER_AGENT)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching emptyList()
+                val body = response.body.string()
+                if (body.isBlank()) return@runCatching emptyList()
+                json.decodeFromString<List<LrcLibResponseDto>>(body)
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private fun selectBestLrclibCandidate(
         candidates: List<LrcLibResponseDto>,
+        expectedTitle: String,
+        expectedArtist: String,
         expectedDurationSec: Long?
     ): LrcLibResponseDto? {
         if (candidates.isEmpty()) return null
-        return candidates.maxByOrNull { item ->
+        val normTitle = normalizeMatchToken(expectedTitle)
+        val normArtist = normalizeMatchToken(expectedArtist)
+
+        val validCandidates = candidates.filter { item ->
+            !item.syncedLyrics.isNullOrBlank() ||
+                !item.plainLyrics.isNullOrBlank() ||
+                item.instrumental
+        }
+        if (validCandidates.isEmpty()) return null
+
+        return validCandidates.maxByOrNull { item ->
             val syncedScore = if (!item.syncedLyrics.isNullOrBlank()) 200 else 0
-            val plainScore = if (!item.plainLyrics.isNullOrBlank()) 60 else 0
-            val instrumentalScore = if (item.instrumental) 40 else 0
+            val plainScore = if (!item.plainLyrics.isNullOrBlank()) 90 else 0
+            val instrumentalScore = if (item.instrumental && item.syncedLyrics.isNullOrBlank() && item.plainLyrics.isNullOrBlank()) 35 else 0
+
+            val itemTitle = normalizeMatchToken(item.trackName.orEmpty())
+            val titleScore = when {
+                normTitle.isNotEmpty() && itemTitle == normTitle -> 90
+                normTitle.isNotEmpty() && (itemTitle.contains(normTitle) || normTitle.contains(itemTitle)) -> 55
+                else -> -20
+            }
+
+            val itemArtist = normalizeMatchToken(item.artistName.orEmpty())
+            val artistScore = when {
+                normArtist.isBlank() -> 0
+                itemArtist == normArtist -> 80
+                itemArtist.contains(normArtist) || normArtist.contains(itemArtist) -> 50
+                else -> -15
+            }
+
             val durationScore = if (expectedDurationSec != null && item.duration != null) {
                 val diff = abs(item.duration - expectedDurationSec.toDouble())
                 when {
-                    diff <= 3.0 -> 50
-                    diff <= 8.0 -> 30
-                    diff <= 20.0 -> 10
+                    diff <= 3.0 -> 55
+                    diff <= 8.0 -> 35
+                    diff <= 20.0 -> 15
                     else -> -25
                 }
             } else {
                 0
             }
-            syncedScore + plainScore + instrumentalScore + durationScore
+
+            syncedScore + plainScore + instrumentalScore + titleScore + artistScore + durationScore
         }
+    }
+
+    private fun normalizeMatchToken(value: String): String {
+        return value.lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{N}]"), "")
     }
 
     private fun mapLrclibDtoToTrackLyrics(
@@ -1573,7 +1707,7 @@ class ZuneLyricsRepository @Inject constructor(
 
         private const val MAX_TAG_READ_BYTES = 1_048_576 // 1 MB
         private const val POSITIVE_CACHE_TTL_MS = 14L * 24L * 60L * 60L * 1000L // 14 días
-        private const val NEGATIVE_CACHE_TTL_MS = 6L * 60L * 60L * 1000L // 6 horas
+        private const val NEGATIVE_CACHE_TTL_MS = 15L * 60L * 1000L // 15 minutos
 
         private val LRC_TIMESTAMP_REGEX = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]")
         private val LRC_LINE_REGEX = Regex("\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?]")

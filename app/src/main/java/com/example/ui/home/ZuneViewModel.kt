@@ -25,9 +25,12 @@ import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.LocalArtistGroup
 import com.example.data.repository.LocalHeroSuggestionSeed
 import com.example.data.repository.MoodMoment
+import com.example.data.repository.MoodPlaylistItem
+import com.example.data.repository.MoodPlaylistSection
 import com.example.data.repository.OfflineLibraryEntry
 import com.example.data.repository.OfflineTrackOrigin
 import com.example.domain.model.Track
+import com.example.playback.ZuneCastManager
 import com.example.playback.ZunePlaybackCache
 import com.example.playback.ZunePlayerController
 import com.example.ui.search.SearchSourceFilter
@@ -36,6 +39,7 @@ import com.example.ui.theme.ZuneThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -215,7 +219,9 @@ data class PlaybackUiState(
     val durationMs: Long = 0L,
     val isShuffleEnabled: Boolean = false,
     val repeatMode: ZuneRepeatMode = ZuneRepeatMode.OFF,
-    val playbackError: String? = null
+    val playbackError: String? = null,
+    val isRemotePlayback: Boolean = false,
+    val activeOutputLabel: String? = null
 ) {
     val progress: Float
         get() = if (durationMs > 0L) {
@@ -238,6 +244,36 @@ data class LyricsUiState(
 )
 
 /**
+ * Estado reactivo de la pantalla de detalle de un estado de ánimo ("Momentos" -> playlists curadas).
+ */
+@Immutable
+data class MoodDetailUiState(
+    val mood: MoodMoment? = null,
+    val title: String = "",
+    val isLoading: Boolean = false,
+    val sections: List<MoodPlaylistSection> = emptyList(),
+    val errorMessage: String? = null
+) {
+    val totalPlaylists: Int get() = sections.sumOf { it.playlists.size }
+}
+
+/**
+ * Estado reactivo de la pantalla de detalle de una playlist curada de YouTube Music.
+ */
+@Immutable
+data class MoodPlaylistDetailUiState(
+    val playlist: MoodPlaylistItem? = null,
+    val title: String = "",
+    val subtitle: String = "",
+    val artworkUri: String? = null,
+    val isLoading: Boolean = false,
+    val tracks: List<Track> = emptyList(),
+    val errorMessage: String? = null
+) {
+    val totalDurationMs: Long get() = tracks.sumOf { it.durationMs }
+}
+
+/**
  * Estado unificado de la pantalla principal Zune (`HomeScreen` — Pestañas Music, Momentos, Playlists y Local).
  */
 @Immutable
@@ -249,7 +285,9 @@ data class HomeUiState(
     val downloadedEntries: List<OfflineLibraryEntry> = emptyList(),
     val localFilter: LocalLibraryFilter = LocalLibraryFilter.ALL,
     val artists: List<HomeArtistItem> = DEFAULT_FALLBACK_HOME_ARTISTS,
-    val moodMoments: List<MoodMoment> = HybridMusicRepository.DEFAULT_MOOD_MOMENTS,
+    val moodMoments: List<MoodMoment> = emptyList(),
+    val isLoadingMoodCategories: Boolean = false,
+    val moodCategoriesError: String? = null,
     val loadingMoodId: String? = null,
     val activeMoodTitle: String? = null,
     val activeMoodTracks: List<Track> = emptyList(),
@@ -292,6 +330,7 @@ class ZuneViewModel @Inject constructor(
     private val repository: HybridMusicRepository,
     private val fftAudioProcessor: ZuneFftAudioProcessor,
     private val audioOutputMonitor: AudioOutputMonitor,
+    private val castManager: ZuneCastManager,
     private val playerController: ZunePlayerController,
     private val playbackCache: ZunePlaybackCache,
     private val lyricsRepository: ZuneLyricsRepository
@@ -321,6 +360,12 @@ class ZuneViewModel @Inject constructor(
     private val _lyricsState = MutableStateFlow(LyricsUiState())
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
 
+    private val _moodDetailState = MutableStateFlow(MoodDetailUiState())
+    val moodDetailState: StateFlow<MoodDetailUiState> = _moodDetailState.asStateFlow()
+
+    private val _moodPlaylistDetailState = MutableStateFlow(MoodPlaylistDetailUiState())
+    val moodPlaylistDetailState: StateFlow<MoodPlaylistDetailUiState> = _moodPlaylistDetailState.asStateFlow()
+
     private val searchQueryFlow = MutableStateFlow("")
     private val searchFilterFlow = MutableStateFlow(SearchSourceFilter.HYBRID)
     private val roomRecentHistoryFlow = MutableStateFlow<List<Track>>(emptyList())
@@ -329,10 +374,14 @@ class ZuneViewModel @Inject constructor(
     private val audioPermissionGrantedFlow = MutableStateFlow(checkAudioPermission())
     private val offlineTracksByArtistKey = MutableStateFlow<Map<String, List<Track>>>(emptyMap())
     private var lastLoadedSignature: String? = null
+    private var lastSyncedAccountKey: String? = null
     private var lastRecordedPlaybackTrackId: String? = null
+    private var moodCategoriesJob: Job? = null
+    private var moodDetailJob: Job? = null
+    private var moodPlaylistJob: Job? = null
 
     private fun isLocalOnlyMode(prefs: ZuneUserPreferences = userPreferences.value): Boolean {
-        return prefs.isOfflineMode || !prefs.isSignedIn
+        return prefs.isOfflineMode || !prefs.hasPersistedYouTubeSession
     }
 
     init {
@@ -346,14 +395,19 @@ class ZuneViewModel @Inject constructor(
         observeDownloadedTracks()
         observeLocalMediaStoreRealtime()
         observeSearchQueries()
+        loadMoodCategories(forceRefresh = false)
         if (checkAudioPermission()) {
             refreshLocalLibrary()
         }
     }
 
+    private var manualLyricsJob: Job? = null
+
     /**
-     * Resuelve silenciosamente las letras sincronizadas cada vez que cambia la pista activa
+     * Resuelve silenciosamente las letras sincronizadas o estáticas cada vez que cambia la pista activa
      * o el ajuste de letras sincronizadas / modo sin conexión.
+     * LRCLIB es un servicio público que funciona incluso sin sesión iniciada en YouTube Music,
+     * por lo que solo el modo explícito sin conexión (`isOfflineMode`) deshabilita la consulta de red.
      */
     private fun observeActiveTrackLyrics() {
         viewModelScope.launch {
@@ -362,12 +416,12 @@ class ZuneViewModel @Inject constructor(
                     .map { it.currentTrack }
                     .distinctUntilChangedBy { it?.id },
                 preferencesDataStore.preferencesFlow
-                    .map { it.syncedLyricsEnabled to isLocalOnlyMode(it) }
+                    .map { it.syncedLyricsEnabled to it.isOfflineMode }
                     .distinctUntilChanged()
             ) { track, config ->
                 track to config
             }.collectLatest { (track, config) ->
-                val (syncedEnabled, localOnly) = config
+                val (syncedEnabled, offlineMode) = config
                 if (track == null || !syncedEnabled) {
                     _lyricsState.value = LyricsUiState(trackId = track?.id)
                     return@collectLatest
@@ -378,16 +432,59 @@ class ZuneViewModel @Inject constructor(
                     isLoading = true
                 )
 
-                val resolved = lyricsRepository.resolveLyricsForTrack(
-                    track = track,
-                    allowNetwork = !localOnly
-                )
+                val resolved = runCatching {
+                    lyricsRepository.resolveLyricsForTrack(
+                        track = track,
+                        allowNetwork = !offlineMode
+                    )
+                }.getOrNull()
 
                 _lyricsState.value = LyricsUiState(
                     trackId = track.id,
-                    lines = resolved.lines,
-                    isSynced = resolved.isSynced,
-                    isInstrumental = resolved.isInstrumental,
+                    lines = resolved?.lines.orEmpty(),
+                    isSynced = resolved?.isSynced ?: false,
+                    isInstrumental = resolved?.isInstrumental ?: false,
+                    isLoading = false
+                )
+            }
+        }
+    }
+
+    /**
+     * Fuerza o reintenta la obtención de letras (sincronizadas o texto plano de respaldo) para la
+     * pista en reproducción actual al abrir el panel de letras o pulsar «Reintentar».
+     */
+    fun refreshActiveTrackLyrics(forceRefresh: Boolean = true) {
+        val track = playerController.playbackState.value.currentTrack ?: return
+        val prefs = userPreferences.value
+        if (!prefs.syncedLyricsEnabled) return
+
+        val current = _lyricsState.value
+        if (!forceRefresh && current.trackId == track.id && (current.lines.isNotEmpty() || current.isInstrumental || current.isLoading)) {
+            return
+        }
+
+        manualLyricsJob?.cancel()
+        manualLyricsJob = viewModelScope.launch {
+            _lyricsState.value = LyricsUiState(
+                trackId = track.id,
+                isLoading = true
+            )
+
+            val resolved = runCatching {
+                lyricsRepository.resolveLyricsForTrack(
+                    track = track,
+                    allowNetwork = !prefs.isOfflineMode,
+                    forceRefresh = forceRefresh
+                )
+            }.getOrNull()
+
+            if (playerController.playbackState.value.currentTrack?.id == track.id) {
+                _lyricsState.value = LyricsUiState(
+                    trackId = track.id,
+                    lines = resolved?.lines.orEmpty(),
+                    isSynced = resolved?.isSynced ?: false,
+                    isInstrumental = resolved?.isInstrumental ?: false,
                     isLoading = false
                 )
             }
@@ -493,6 +590,11 @@ class ZuneViewModel @Inject constructor(
         _uiState.update { it.copy(selectedTab = tab) }
         if (tab == HomeTab.LOCAL && checkAudioPermission()) {
             refreshLocalLibrary()
+        } else if (tab == HomeTab.MOMENTOS) {
+            val current = _uiState.value
+            if (current.moodMoments.isEmpty() && !current.isLoadingMoodCategories) {
+                loadMoodCategories(forceRefresh = true)
+            }
         }
     }
 
@@ -636,91 +738,234 @@ class ZuneViewModel @Inject constructor(
     }
 
     /**
-     * Pestaña Momentos: busca y reproduce playlists de ese estado de ánimo en YouTube Music,
-     * o mezcla la biblioteca local sin peticiones de red cuando está en modo sin conexión / local.
+     * Consulta en YouTube Music (`FEmusic_moods_and_genres`) las categorías oficiales de
+     * "Estados de ánimo y géneros" con sus parámetros de navegación (`browseId`, `params`).
      */
-    fun onMoodClick(mood: MoodMoment) {
-        if (isLocalOnlyMode()) {
-            val offlinePool = _uiState.value.allOfflineEntries.map { it.track }.shuffled()
-            if (offlinePool.isNotEmpty()) {
-                _uiState.update { state ->
-                    state.copy(
-                        loadingMoodId = null,
-                        activeMoodTitle = "${mood.title} (Local)",
-                        activeMoodTracks = offlinePool,
-                        statusMessage = "Modo local · Mezcla aleatoria para ${mood.title}"
-                    )
-                }
-                playTrack(offlinePool.first(), offlinePool)
-            } else {
-                _uiState.update { state ->
-                    state.copy(
-                        loadingMoodId = null,
-                        statusMessage = "No hay pistas locales disponibles para ${mood.title}"
-                    )
-                }
+    fun loadMoodCategories(forceRefresh: Boolean = false) {
+        val current = _uiState.value
+        if (!forceRefresh && (current.isLoadingMoodCategories || current.moodMoments.any { it.browseId.isNotBlank() })) {
+            return
+        }
+        if (userPreferences.value.isOfflineMode) {
+            _uiState.update { state ->
+                state.copy(
+                    isLoadingMoodCategories = false,
+                    moodCategoriesError = "El modo sin conexión está activado. Desactívalo para explorar estados de ánimo de YouTube Music."
+                )
             }
             return
         }
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(loadingMoodId = mood.id) }
-            val result = repository.searchMoodTracks(mood, limit = 18)
-            result.fold(
-                onSuccess = { tracks ->
-                    if (tracks.isNotEmpty()) {
-                        val updatedMoods = _uiState.value.moodMoments.map { item ->
-                            if (item.id == mood.id) {
-                                item.copy(
-                                    primaryArtworkUri = tracks.getOrNull(0)?.artworkUri ?: item.primaryArtworkUri,
-                                    secondaryArtworkUri = tracks.getOrNull(1)?.artworkUri ?: item.secondaryArtworkUri
-                                )
-                            } else {
-                                item
-                            }
-                        }
-                        _uiState.update { state ->
-                            state.copy(
-                                moodMoments = updatedMoods,
-                                loadingMoodId = null,
-                                activeMoodTitle = mood.title,
-                                activeMoodTracks = tracks,
-                                statusMessage = "Reproduciendo momento: ${mood.title}"
-                            )
-                        }
-                        playTrack(tracks.first(), tracks)
-                    } else {
-                        _uiState.update { state ->
-                            state.copy(
-                                loadingMoodId = null,
-                                statusMessage = "Sin resultados en YouTube Music para ${mood.title}"
-                            )
-                        }
+        moodCategoriesJob?.cancel()
+        moodCategoriesJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    isLoadingMoodCategories = true,
+                    moodCategoriesError = null
+                )
+            }
+            repository.fetchYouTubeMoodCategories().fold(
+                onSuccess = { categories ->
+                    val availableCovers = (_uiState.value.recentlyPlayed + _uiState.value.localTracks)
+                        .mapNotNull { it.artworkUri }
+                        .distinct()
+                    val enriched = enrichMoodCovers(categories, availableCovers)
+                    _uiState.update { state ->
+                        state.copy(
+                            moodMoments = enriched,
+                            isLoadingMoodCategories = false,
+                            moodCategoriesError = null
+                        )
                     }
                 },
-                onFailure = {
-                    val offlineFallback = _uiState.value.allOfflineEntries.map { it.track }
-                    if (offlineFallback.isNotEmpty()) {
-                        _uiState.update { state ->
-                            state.copy(
-                                loadingMoodId = null,
-                                activeMoodTitle = "${mood.title} (Local)",
-                                activeMoodTracks = offlineFallback,
-                                statusMessage = "Sin conexión · Reproduciendo desde tu biblioteca local"
-                            )
-                        }
-                        playTrack(offlineFallback.first(), offlineFallback)
-                    } else {
-                        _uiState.update { state ->
-                            state.copy(
-                                loadingMoodId = null,
-                                statusMessage = "No se pudo conectar con YouTube Music para ${mood.title}"
-                            )
-                        }
+                onFailure = { error ->
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoadingMoodCategories = false,
+                            moodCategoriesError = error.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "No se pudieron cargar los estados de ánimo desde YouTube Music."
+                        )
                     }
                 }
             )
         }
+    }
+
+    /**
+     * Abre la pantalla de detalle de un estado de ánimo seleccionado y consulta en YouTube Music
+     * todas las playlists oficiales, mezclas curadas y selecciones asociadas a ese momento.
+     */
+    fun openMoodCategory(mood: MoodMoment) {
+        if (userPreferences.value.isOfflineMode) {
+            _moodDetailState.value = MoodDetailUiState(
+                mood = mood,
+                title = mood.title,
+                isLoading = false,
+                sections = emptyList(),
+                errorMessage = "El modo sin conexión está activado. Desactívalo en Configuración para explorar playlists de ${mood.title}."
+            )
+            return
+        }
+
+        moodDetailJob?.cancel()
+        _moodDetailState.value = MoodDetailUiState(
+            mood = mood,
+            title = mood.title,
+            isLoading = true,
+            sections = emptyList(),
+            errorMessage = null
+        )
+
+        moodDetailJob = viewModelScope.launch {
+            repository.fetchMoodCategoryPlaylists(mood).fold(
+                onSuccess = { content ->
+                    val topCovers = content.sections
+                        .flatMap { it.playlists }
+                        .mapNotNull { it.artworkUri }
+                        .distinct()
+                    if (topCovers.isNotEmpty()) {
+                        _uiState.update { state ->
+                            state.copy(
+                                moodMoments = state.moodMoments.map { item ->
+                                    if (item.id == mood.id) {
+                                        item.copy(
+                                            primaryArtworkUri = topCovers.getOrNull(0) ?: item.primaryArtworkUri,
+                                            secondaryArtworkUri = topCovers.getOrNull(1) ?: item.secondaryArtworkUri
+                                        )
+                                    } else {
+                                        item
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    _moodDetailState.value = MoodDetailUiState(
+                        mood = mood,
+                        title = content.title.ifBlank { mood.title },
+                        isLoading = false,
+                        sections = content.sections,
+                        errorMessage = if (content.sections.isEmpty()) {
+                            "YouTube Music no devolvió playlists curadas para ${mood.title}."
+                        } else {
+                            null
+                        }
+                    )
+                },
+                onFailure = { error ->
+                    _moodDetailState.value = MoodDetailUiState(
+                        mood = mood,
+                        title = mood.title,
+                        isLoading = false,
+                        sections = emptyList(),
+                        errorMessage = error.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "No se pudieron cargar las playlists de ${mood.title}. Revisa tu conexión e inténtalo de nuevo."
+                    )
+                }
+            )
+        }
+    }
+
+    /**
+     * Reintenta cargar las playlists curadas del estado de ánimo actualmente abierto.
+     */
+    fun retryMoodCategory() {
+        val currentMood = _moodDetailState.value.mood ?: return
+        openMoodCategory(currentMood)
+    }
+
+    /**
+     * Abre el detalle de una playlist curada dentro de un estado de ánimo y consulta en YouTube Music
+     * su cabecera enriquecida y listado completo de canciones reproducibles.
+     */
+    fun openMoodPlaylist(playlist: MoodPlaylistItem) {
+        if (userPreferences.value.isOfflineMode) {
+            _moodPlaylistDetailState.value = MoodPlaylistDetailUiState(
+                playlist = playlist,
+                title = playlist.title,
+                subtitle = playlist.subtitle,
+                artworkUri = playlist.artworkUri,
+                isLoading = false,
+                tracks = emptyList(),
+                errorMessage = "El modo sin conexión está activado. Desactívalo para abrir esta playlist de YouTube Music."
+            )
+            return
+        }
+
+        moodPlaylistJob?.cancel()
+        _moodPlaylistDetailState.value = MoodPlaylistDetailUiState(
+            playlist = playlist,
+            title = playlist.title,
+            subtitle = playlist.subtitle,
+            artworkUri = playlist.artworkUri,
+            isLoading = true,
+            tracks = emptyList(),
+            errorMessage = null
+        )
+
+        moodPlaylistJob = viewModelScope.launch {
+            repository.fetchCuratedPlaylistDetail(playlist, maxTracks = 60).fold(
+                onSuccess = { detail ->
+                    _moodPlaylistDetailState.value = MoodPlaylistDetailUiState(
+                        playlist = playlist.copy(
+                            title = detail.title,
+                            subtitle = detail.subtitle,
+                            artworkUri = detail.artworkUri ?: playlist.artworkUri
+                        ),
+                        title = detail.title,
+                        subtitle = detail.subtitle,
+                        artworkUri = detail.artworkUri ?: playlist.artworkUri,
+                        isLoading = false,
+                        tracks = detail.tracks,
+                        errorMessage = if (detail.tracks.isEmpty()) {
+                            "Esta playlist no contiene canciones disponibles en este momento."
+                        } else {
+                            null
+                        }
+                    )
+                },
+                onFailure = { error ->
+                    _moodPlaylistDetailState.value = MoodPlaylistDetailUiState(
+                        playlist = playlist,
+                        title = playlist.title,
+                        subtitle = playlist.subtitle,
+                        artworkUri = playlist.artworkUri,
+                        isLoading = false,
+                        tracks = emptyList(),
+                        errorMessage = error.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "No se pudieron cargar las canciones de esta playlist. Revisa tu conexión e inténtalo de nuevo."
+                    )
+                }
+            )
+        }
+    }
+
+    /**
+     * Reintenta cargar las pistas de la playlist curada actualmente abierta.
+     */
+    fun retryMoodPlaylist() {
+        val currentPlaylist = _moodPlaylistDetailState.value.playlist ?: return
+        openMoodPlaylist(currentPlaylist)
+    }
+
+    /**
+     * Añade una lista completa de pistas (por ejemplo, una playlist curada de Momentos) al final
+     * de la cola activa del servicio de reproducción.
+     */
+    fun enqueueTracks(tracks: List<Track>, label: String = "Playlist") {
+        if (tracks.isEmpty()) return
+        tracks.forEach { track ->
+            playerController.enqueueTrack(track)
+        }
+        _uiState.update { state ->
+            state.copy(statusMessage = "${tracks.size} canciones de \"$label\" añadidas a la cola")
+        }
+    }
+
+    /**
+     * Alias de compatibilidad: delega la selección de estado de ánimo al flujo de detalle de YouTube Music.
+     */
+    fun onMoodClick(mood: MoodMoment) {
+        openMoodCategory(mood)
     }
 
     /**
@@ -762,6 +1007,9 @@ class ZuneViewModel @Inject constructor(
     fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
         viewModelScope.launch {
             repository.removeTrackFromPlaylist(playlistId, trackId)
+            _uiState.update {
+                it.copy(statusMessage = "Pista eliminada de la playlist")
+            }
         }
     }
 
@@ -1019,10 +1267,42 @@ class ZuneViewModel @Inject constructor(
         }
     }
 
+    fun playNextTrack(track: Track) {
+        playerController.playNextTrack(track)
+        _uiState.update { state ->
+            state.copy(statusMessage = "Reproducir siguiente: ${track.title}")
+        }
+    }
+
+    fun notifyStatusMessage(message: String) {
+        _uiState.update { state ->
+            state.copy(statusMessage = message)
+        }
+    }
+
+    fun startCastDiscovery() {
+        castManager.startActiveDiscovery()
+    }
+
+    fun stopCastDiscovery() {
+        castManager.stopActiveDiscovery()
+    }
+
+    fun selectCastRoute(routeId: String) {
+        castManager.selectRoute(routeId)
+    }
+
+    fun disconnectCast() {
+        castManager.disconnectCast()
+    }
+
     fun toggleFavorite(trackId: String) {
         val nextFav = !(_uiState.value.playback.currentTrack?.takeIf { it.id == trackId }?.isFavorite
             ?: _uiState.value.recentlyPlayed.firstOrNull { it.id == trackId }?.isFavorite
             ?: _uiState.value.localTracks.firstOrNull { it.id == trackId }?.isFavorite
+            ?: _uiState.value.activeMoodTracks.firstOrNull { it.id == trackId }?.isFavorite
+            ?: _uiState.value.searchResults.firstOrNull { it.id == trackId }?.isFavorite
+            ?: _uiState.value.playlists.flatMap { it.tracks }.firstOrNull { it.id == trackId }?.isFavorite
             ?: false)
 
         playerController.updateTrackFavoriteState(trackId, nextFav)
@@ -1036,7 +1316,14 @@ class ZuneViewModel @Inject constructor(
                 },
                 localTracks = state.localTracks.map {
                     if (it.id == trackId) it.copy(isFavorite = nextFav) else it
-                }
+                },
+                activeMoodTracks = state.activeMoodTracks.map {
+                    if (it.id == trackId) it.copy(isFavorite = nextFav) else it
+                },
+                searchResults = state.searchResults.map {
+                    if (it.id == trackId) it.copy(isFavorite = nextFav) else it
+                },
+                statusMessage = if (nextFav) "Añadida a favoritas" else "Quitada de favoritas"
             )
         }
     }
@@ -1121,6 +1408,10 @@ class ZuneViewModel @Inject constructor(
         viewModelScope.launch { preferencesDataStore.setSwipeUpMiniPlayerToOpen(enabled) }
     }
 
+    fun setMiniPlayerSwipeGesturesEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesDataStore.setMiniPlayerSwipeGesturesEnabled(enabled) }
+    }
+
     fun setAudioPreferences(preferOpus: Boolean, skipSponsorSegments: Boolean) {
         viewModelScope.launch {
             preferencesDataStore.setAudioPreferences(preferOpus, skipSponsorSegments)
@@ -1130,6 +1421,9 @@ class ZuneViewModel @Inject constructor(
     fun resetSession(onReset: () -> Unit) {
         viewModelScope.launch {
             playerController.stopAndClear()
+            lastSyncedAccountKey = null
+            lastLoadedSignature = null
+            repository.clearYouTubeSessionCookies()
             preferencesDataStore.clearSession()
             onReset()
         }
@@ -1178,10 +1472,10 @@ class ZuneViewModel @Inject constructor(
     }
 
     private fun resolveAccountKey(prefs: ZuneUserPreferences): String {
-        return if (prefs.isSignedIn && prefs.userEmail.isNotBlank()) {
-            prefs.userEmail.lowercase()
-        } else {
-            "local"
+        return when {
+            prefs.hasPersistedYouTubeSession && prefs.userEmail.isNotBlank() -> prefs.userEmail.lowercase()
+            prefs.hasPersistedYouTubeSession -> "ytm_account"
+            else -> "local"
         }
     }
 
@@ -1194,7 +1488,9 @@ class ZuneViewModel @Inject constructor(
                     append("|")
                     append(prefs.isOfflineMode)
                     append("|")
-                    append(prefs.isSignedIn)
+                    append(prefs.hasPersistedYouTubeSession)
+                    append("|")
+                    append(resolveAccountKey(prefs))
                     append("|")
                     append(prefs.favoriteArtists.joinToString(",") { it.id })
                     append("|")
@@ -1244,23 +1540,44 @@ class ZuneViewModel @Inject constructor(
             return
         }
 
-        // Modo Online:
-        // Combina los artistas extraídos de los metadatos offline con los artistas favoritos de YouTube Music.
+        // Modo Online con sesión persistida de YouTube Music:
+        // 1. Restaura la sesión y sincroniza automáticamente playlists y biblioteca online.
+        // 2. En paralelo obtiene recomendaciones personalizadas según artistas/géneros favoritos.
         val artists = resolveArtistsForCurrentMode(
             allOfflineTracks = allOfflineTracks,
             prefs = prefs,
             recentHistory = roomRecentHistoryFlow.value
         ).ifEmpty { initialArtists.ifEmpty { DEFAULT_FALLBACK_HOME_ARTISTS } }
 
-        // Prioridad 1 = historial real en Room (`historyDao.observeRecentlyPlayed()`).
-        // Prioridad 2 = recomendaciones de YouTube Music basadas en artistas y géneros favoritos
-        // (o éxitos populares de YouTube Music si no hay artistas/géneros seleccionados).
-        val recommendationBundle = repository.fetchOnlineRecentRecommendations(
-            favoriteArtists = prefs.favoriteArtists,
-            favoriteGenres = prefs.favoriteGenres,
-            targetSize = 15
-        )
-        val onlineRecommendations = recommendationBundle.interleavedTracks
+        val accountKey = resolveAccountKey(prefs)
+        val shouldSyncAccountLibrary = prefs.hasPersistedYouTubeSession && lastSyncedAccountKey != accountKey
+
+        val (syncedLibrary, recommendationBundle) = coroutineScope {
+            val syncDeferred = async {
+                if (shouldSyncAccountLibrary) {
+                    lastSyncedAccountKey = accountKey
+                    val result = repository.syncAuthenticatedYouTubeLibrary(accountKey).getOrNull()
+                    if (result != null && (result.syncedPlaylistsCount > 0 || result.libraryTracks.isNotEmpty())) {
+                        preferencesDataStore.markLibrarySynced()
+                    }
+                    result
+                } else {
+                    null
+                }
+            }
+            val recommendationsDeferred = async {
+                repository.fetchOnlineRecentRecommendations(
+                    favoriteArtists = prefs.favoriteArtists,
+                    favoriteGenres = prefs.favoriteGenres,
+                    targetSize = 15
+                )
+            }
+            syncDeferred.await() to recommendationsDeferred.await()
+        }
+
+        val syncedAccountTracks = syncedLibrary?.libraryTracks.orEmpty()
+        val onlineRecommendations = (syncedAccountTracks + recommendationBundle.interleavedTracks)
+            .distinctBy { it.id }
         onlineRecentFallbackPool.value = onlineRecommendations
 
         val mergedRecentlyPlayed = repository.mergeRecentlyPlayedWithFallback(
@@ -1270,9 +1587,9 @@ class ZuneViewModel @Inject constructor(
             targetSize = 15
         )
 
-        val allRemoteTracks = recommendationBundle.groupedBySeed
-            .flatMap { it.second }
-            .distinctBy { it.id }
+        val allRemoteTracks = (
+            syncedAccountTracks + recommendationBundle.groupedBySeed.flatMap { it.second }
+            ).distinctBy { it.id }
 
         val slides = buildSlidesFromTracks(
             recent = mergedRecentlyPlayed,

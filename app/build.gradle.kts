@@ -94,7 +94,12 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 
 configurations.configureEach {
   resolutionStrategy {
-    force("org.jetbrains.kotlin:kotlin-metadata-jvm:${libs.versions.kotlin.get()}")
+    force(
+      "org.jetbrains.kotlin:kotlin-metadata-jvm:${libs.versions.kotlin.get()}",
+      "com.squareup.okhttp3:okhttp:${libs.versions.okhttp.get()}",
+      "com.squareup.okhttp3:okhttp-android:${libs.versions.okhttp.get()}",
+      "com.squareup.okhttp3:logging-interceptor:${libs.versions.loggingInterceptor.get()}"
+    )
   }
 }
 
@@ -131,7 +136,7 @@ dependencies {
   ksp(libs.androidx.room.compiler)
   implementation(libs.androidx.datastore.preferences)
 
-  // Media3 1.5.1 (Motor de reproducción + MediaLibraryService / Android Auto)
+  // Media3 1.5.1 (Motor de reproducción + MediaLibraryService / Android Auto + Google Cast)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.exoplayer.dash)
   implementation(libs.androidx.media3.exoplayer.hls)
@@ -139,6 +144,10 @@ dependencies {
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.media3.datasource.okhttp)
+  implementation(libs.androidx.media3.cast)
+  implementation(libs.androidx.mediarouter)
+  implementation(libs.androidx.appcompat)
+  implementation(libs.play.services.cast.framework)
 
   // Coil 3 (Imágenes y portadas)
   implementation(libs.coil3.compose)
@@ -154,7 +163,12 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.logging.interceptor)
 
-  // NewPipeExtractor (Búsqueda y extracción directa de audio YouTube Music sin anuncios)
+  // InnerTubeX + NewPipeExtractor (Extracción directa de audio YouTube Music con resolución dinámica y cipher)
+  implementation(libs.innertubex) {
+    exclude(group = "com.github.MetrolistGroup.quackjs", module = "quackjs")
+    exclude(group = "com.github.MetrolistGroup.quackjs", module = "quackjs-android")
+  }
+  implementation(libs.quackjs.jvm)
   implementation(libs.newpipe.extractor)
 
   // Coroutines

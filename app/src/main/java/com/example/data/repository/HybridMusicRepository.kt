@@ -39,7 +39,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Estado de ánimo / momento para la pestaña Momentos (12 tarjetas pastel con 2 carátulas superpuestas).
+ * Estado de ánimo / momento o género oficial obtenido desde YouTube Music (`FEmusic_moods_and_genres`).
  */
 @Immutable
 data class MoodMoment(
@@ -51,7 +51,41 @@ data class MoodMoment(
     val primaryStyleIndex: Int,
     val secondaryStyleIndex: Int,
     val primaryArtworkUri: String? = null,
-    val secondaryArtworkUri: String? = null
+    val secondaryArtworkUri: String? = null,
+    val browseId: String = "",
+    val params: String = "",
+    val sectionTitle: String = "",
+    val stripeColorArgb: Long? = null
+)
+
+/**
+ * Playlist oficial o mezcla curada de YouTube Music asociada a un estado de ánimo.
+ */
+@Immutable
+data class MoodPlaylistItem(
+    val browseId: String,
+    val title: String,
+    val subtitle: String = "",
+    val artworkUri: String? = null,
+    val sectionTitle: String = ""
+)
+
+/**
+ * Sección de playlists curadas devuelta por YouTube Music dentro de un estado de ánimo.
+ */
+@Immutable
+data class MoodPlaylistSection(
+    val title: String,
+    val playlists: List<MoodPlaylistItem>
+)
+
+/**
+ * Contenido completo del detalle de un estado de ánimo en YouTube Music.
+ */
+@Immutable
+data class MoodCategoryContent(
+    val title: String,
+    val sections: List<MoodPlaylistSection>
 )
 
 /**
@@ -129,6 +163,16 @@ data class LocalHeroSuggestionSeed(
 data class OnlineRecommendationBundle(
     val interleavedTracks: List<Track>,
     val groupedBySeed: List<Pair<String, List<Track>>>
+)
+
+/**
+ * Resultado de la sincronización automática de playlists y biblioteca online desde YouTube Music.
+ */
+@Immutable
+data class SyncedYouTubeLibraryResult(
+    val syncedPlaylistsCount: Int = 0,
+    val syncedPlaylistTracksCount: Int = 0,
+    val libraryTracks: List<Track> = emptyList()
 )
 
 /**
@@ -231,6 +275,138 @@ class HybridMusicRepository @Inject constructor(
 
     suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
         playlistDao.deletePlaylistById(playlistId)
+    }
+
+    /**
+     * Restaura las cookies de sesión cifradas (`SAPISID`, `SID`, `HSID`, `SSID`) y `visitorData`
+     * hacia [YouTubeMusicClient] / InnerTubeX.
+     */
+    suspend fun restorePersistedYouTubeSession(): Boolean {
+        return youTubeMusicClient.restorePersistedSession()
+    }
+
+    /**
+     * Limpia las cookies de sesión en WebView e InnerTubeX al cerrar sesión.
+     */
+    suspend fun clearYouTubeSessionCookies() {
+        youTubeMusicClient.clearWebSessionCookies()
+    }
+
+    /**
+     * Sincroniza automáticamente las listas de reproducción y canciones de la biblioteca online
+     * de la cuenta autenticada de YouTube Music hacia Room, evitando duplicados entre reinicios
+     * y preservando las pistas locales agregadas manualmente por el usuario a playlists híbridas.
+     */
+    suspend fun syncAuthenticatedYouTubeLibrary(
+        accountKey: String
+    ): Result<SyncedYouTubeLibraryResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val restored = youTubeMusicClient.restorePersistedSession()
+            if (!restored) {
+                return@runCatching SyncedYouTubeLibraryResult()
+            }
+
+            val normalizedKey = accountKey.trim().ifEmpty { "ytm_account" }
+
+            val (remotePlaylists, remoteLibraryTracks) = coroutineScope {
+                val playlistsDeferred = async {
+                    youTubeMusicClient.fetchAuthenticatedUserPlaylists(
+                        maxPlaylists = 10,
+                        maxTracksPerPlaylist = 40
+                    ).getOrDefault(emptyList())
+                }
+                val libraryDeferred = async {
+                    youTubeMusicClient.fetchAuthenticatedLibraryTracks(limit = 30)
+                        .getOrDefault(emptyList())
+                }
+                playlistsDeferred.await() to libraryDeferred.await()
+            }
+
+            val existingAccountPlaylists = playlistDao.getPlaylistsForAccountOnce(normalizedKey)
+            val existingSyncedByName = existingAccountPlaylists
+                .filter { it.playlist.isSyncedWithAccount }
+                .associateBy { it.playlist.name.trim().lowercase(Locale.ROOT) }
+
+            val now = System.currentTimeMillis()
+            var syncedCount = 0
+            var syncedTracksCount = 0
+
+            remotePlaylists.forEachIndexed { idx, remote ->
+                val cleanTitle = remote.title.trim()
+                if (cleanTitle.isEmpty()) return@forEachIndexed
+
+                val matchKey = cleanTitle.lowercase(Locale.ROOT)
+                val existing = existingSyncedByName[matchKey]
+                val description = remote.subtitle.trim()
+                    .ifBlank { "Sincronizada con YouTube Music" }
+                val coverUri = remote.artworkUri
+                    ?: remote.tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                val updatedAt = now - idx * 10L
+
+                val playlistId = if (existing != null) {
+                    playlistDao.updatePlaylistDetails(
+                        playlistId = existing.playlist.id,
+                        name = cleanTitle,
+                        description = description,
+                        coverUri = coverUri,
+                        isSyncedWithAccount = true,
+                        updatedAt = updatedAt
+                    )
+                    existing.playlist.id
+                } else {
+                    playlistDao.insertPlaylist(
+                        PlaylistEntity(
+                            name = cleanTitle,
+                            description = description,
+                            accountKey = normalizedKey,
+                            coverArtworkUri = coverUri,
+                            isSyncedWithAccount = true,
+                            createdAtEpochMs = updatedAt,
+                            updatedAtEpochMs = updatedAt
+                        )
+                    )
+                }
+
+                if (remote.tracks.isNotEmpty()) {
+                    // Preserva pistas locales que el usuario pudiera haber añadido a una playlist híbrida
+                    val preservedLocalEntries = existing?.tracks
+                        ?.filter { it.source == TrackSource.LOCAL.name }
+                        .orEmpty()
+                    val remoteEntries = remote.tracks.distinctBy { it.id }.mapIndexed { pos, track ->
+                        track.toPlaylistEntity(
+                            playlistId = playlistId,
+                            positionIndex = pos,
+                            addedAt = now
+                        )
+                    }
+                    val remoteTrackIds = remoteEntries.map { it.trackId }.toSet()
+                    val reindexedLocals = preservedLocalEntries
+                        .filterNot { it.trackId in remoteTrackIds }
+                        .mapIndexed { offset, localEntry ->
+                            localEntry.copy(
+                                entryId = 0L,
+                                playlistId = playlistId,
+                                positionIndex = remoteEntries.size + offset
+                            )
+                        }
+
+                    playlistDao.deleteTracksForPlaylist(playlistId)
+                    playlistDao.insertPlaylistTracks(remoteEntries + reindexedLocals)
+                    syncedTracksCount += remoteEntries.size
+                }
+                syncedCount++
+            }
+
+            val combinedLibraryTracks = (
+                remoteLibraryTracks + remotePlaylists.flatMap { it.tracks.take(6) }
+                ).distinctBy { it.id }
+
+            SyncedYouTubeLibraryResult(
+                syncedPlaylistsCount = syncedCount,
+                syncedPlaylistTracksCount = syncedTracksCount,
+                libraryTracks = combinedLibraryTracks
+            )
+        }
     }
 
     /**
@@ -799,7 +975,10 @@ class HybridMusicRepository @Inject constructor(
             }
 
             val requestBuilder = Request.Builder().url(stream.streamUrl)
-            youTubeMusicClient.buildPlaybackHeadersForUrl(stream.streamUrl).forEach { (key, value) ->
+            val downloadHeaders = stream.requestHeaders.ifEmpty {
+                youTubeMusicClient.buildPlaybackHeadersForUrl(stream.streamUrl, videoId = stream.videoId)
+            }
+            downloadHeaders.forEach { (key, value) ->
                 requestBuilder.header(key, value)
             }
             val request = requestBuilder.build()
@@ -843,6 +1022,104 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
+     * Obtiene las categorías reales de "Estados de ánimo y géneros" directamente desde YouTube Music
+     * (`FEmusic_moods_and_genres`), mapeándolas al modelo visual [MoodMoment] con su `browseId` y `params`.
+     */
+    suspend fun fetchYouTubeMoodCategories(): Result<List<MoodMoment>> {
+        return youTubeMusicClient.fetchMoodsAndGenresCategories().map { remoteCategories ->
+            remoteCategories.mapIndexed { index, category ->
+                val (lightHex, darkHex) = resolveMoodPastelColors(
+                    stripeColorArgb = category.stripeColorArgb,
+                    index = index
+                )
+                val normalizedId = buildMoodCategoryId(category.title, category.params, index)
+                MoodMoment(
+                    id = normalizedId,
+                    title = category.title,
+                    ytMusicQuery = category.title,
+                    pastelLightHex = lightHex,
+                    pastelDarkHex = darkHex,
+                    primaryStyleIndex = index % 6,
+                    secondaryStyleIndex = (index + 2) % 6,
+                    browseId = category.browseId,
+                    params = category.params,
+                    sectionTitle = category.sectionTitle,
+                    stripeColorArgb = category.stripeColorArgb
+                )
+            }
+        }
+    }
+
+    /**
+     * Consulta las playlists oficiales, mezclas curadas y selecciones de YouTube Music para un
+     * estado de ánimo específico usando su `browseId` y `params`.
+     */
+    suspend fun fetchMoodCategoryPlaylists(mood: MoodMoment): Result<MoodCategoryContent> {
+        var targetBrowseId = mood.browseId
+        var targetParams = mood.params
+
+        if (targetBrowseId.isBlank()) {
+            val refreshed = fetchYouTubeMoodCategories().getOrNull().orEmpty()
+            val normalizedTarget = normalizeMoodKey(mood.title)
+            val matched = refreshed.firstOrNull { normalizeMoodKey(it.title) == normalizedTarget }
+                ?: refreshed.firstOrNull {
+                    normalizeMoodKey(it.title).contains(normalizedTarget) ||
+                        normalizedTarget.contains(normalizeMoodKey(it.title))
+                }
+            if (matched != null) {
+                targetBrowseId = matched.browseId
+                targetParams = matched.params
+            }
+        }
+
+        if (targetBrowseId.isBlank()) {
+            return Result.failure(
+                IllegalStateException("No se pudo resolver el identificador de YouTube Music para ${mood.title}")
+            )
+        }
+
+        return youTubeMusicClient.fetchMoodCategoryPlaylists(
+            browseId = targetBrowseId,
+            params = targetParams,
+            fallbackTitle = mood.title
+        ).map { detail ->
+            MoodCategoryContent(
+                title = detail.title.ifBlank { mood.title },
+                sections = detail.sections.map { section ->
+                    MoodPlaylistSection(
+                        title = section.title,
+                        playlists = section.playlists.map { playlist ->
+                            MoodPlaylistItem(
+                                browseId = playlist.browseId,
+                                title = playlist.title,
+                                subtitle = playlist.subtitle,
+                                artworkUri = playlist.artworkUri,
+                                sectionTitle = section.title
+                            )
+                        }
+                    )
+                }
+            )
+        }
+    }
+
+    /**
+     * Recupera cabecera y listado completo de pistas de una playlist curada de YouTube Music.
+     */
+    suspend fun fetchCuratedPlaylistDetail(
+        playlist: MoodPlaylistItem,
+        maxTracks: Int = 60
+    ): Result<com.example.data.remote.ytmusic.RemotePlaylistDetail> {
+        return youTubeMusicClient.fetchCuratedPlaylistDetail(
+            browseId = playlist.browseId,
+            fallbackTitle = playlist.title,
+            fallbackSubtitle = playlist.subtitle,
+            fallbackArtworkUri = playlist.artworkUri,
+            maxTracks = maxTracks
+        )
+    }
+
+    /**
      * Busca en YouTube Music canciones y mezclas para el estado de ánimo/momento seleccionado.
      */
     suspend fun searchMoodTracks(mood: MoodMoment, limit: Int = 18): Result<List<Track>> {
@@ -854,6 +1131,37 @@ class HybridMusicRepository @Inject constructor(
      */
     suspend fun searchYouTubeTracks(query: String, limit: Int = 15): Result<List<Track>> {
         return youTubeMusicClient.searchTracks(query = query, limit = limit)
+    }
+
+    private fun buildMoodCategoryId(title: String, params: String, index: Int): String {
+        val slug = normalizeMoodKey(title).replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        val suffix = params.takeLast(6).ifBlank { index.toString() }
+        return "yt_mood_${slug.ifBlank { "cat_$index" }}_$suffix"
+    }
+
+    private fun normalizeMoodKey(raw: String): String {
+        return java.text.Normalizer.normalize(raw.trim().lowercase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+    }
+
+    private fun resolveMoodPastelColors(stripeColorArgb: Long?, index: Int): Pair<Long, Long> {
+        if (stripeColorArgb != null && stripeColorArgb != 0L) {
+            val rgb = stripeColorArgb and 0x00FFFFFFL
+            val r = ((rgb shr 16) and 0xFF).toInt()
+            val g = ((rgb shr 8) and 0xFF).toInt()
+            val b = (rgb and 0xFF).toInt()
+            val lightR = (255 * 0.88f + r * 0.12f).toInt().coerceIn(0, 255)
+            val lightG = (255 * 0.88f + g * 0.12f).toInt().coerceIn(0, 255)
+            val lightB = (255 * 0.88f + b * 0.12f).toInt().coerceIn(0, 255)
+            val darkR = (20 * 0.82f + r * 0.18f).toInt().coerceIn(0, 255)
+            val darkG = (20 * 0.82f + g * 0.18f).toInt().coerceIn(0, 255)
+            val darkB = (26 * 0.82f + b * 0.18f).toInt().coerceIn(0, 255)
+            val lightHex = (0xFFL shl 24) or (lightR.toLong() shl 16) or (lightG.toLong() shl 8) or lightB.toLong()
+            val darkHex = (0xFFL shl 24) or (darkR.toLong() shl 16) or (darkG.toLong() shl 8) or darkB.toLong()
+            return lightHex to darkHex
+        }
+        val fallback = DEFAULT_MOOD_MOMENTS[index % DEFAULT_MOOD_MOMENTS.size]
+        return fallback.pastelLightHex to fallback.pastelDarkHex
     }
 
     /**

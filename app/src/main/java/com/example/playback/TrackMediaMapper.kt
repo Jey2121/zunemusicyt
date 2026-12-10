@@ -32,7 +32,8 @@ object TrackMediaMapper {
 
     fun Track.toMediaItem(
         resolvedUri: String? = null,
-        resolvedMimeType: String? = null
+        resolvedMimeType: String? = null,
+        forCastRemote: Boolean = false
     ): MediaItem {
         val extras = Bundle().apply {
             putString(EXTRA_SOURCE, source.name)
@@ -49,6 +50,8 @@ object TrackMediaMapper {
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album)
+            .setDisplayTitle(title)
+            .setSubtitle(artist)
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
@@ -58,9 +61,19 @@ object TrackMediaMapper {
             runCatching { Uri.parse(art) }.getOrNull()?.let { metadataBuilder.setArtworkUri(it) }
         }
 
-        val effectiveUri = resolvedUri
-            ?: streamUrl?.takeIf { it.isNotBlank() }
-            ?: if (isLocal) mediaUri else ""
+        val isResolvedLocalFile = resolvedUri != null &&
+            (resolvedUri.startsWith("file://") || resolvedUri.startsWith("content://"))
+        val effectiveUri = when {
+            forCastRemote -> resolvedUri?.takeIf { it.startsWith("http") }
+                ?: streamUrl?.takeIf { it.startsWith("http") }
+                ?: ""
+            isResolvedLocalFile -> resolvedUri!!
+            isLocal -> resolvedUri?.takeIf { it.isNotBlank() } ?: mediaUri
+            !videoId.isNullOrBlank() -> ZuneStreamUri.buildVirtualUri(videoId)
+            else -> resolvedUri
+                ?: streamUrl?.takeIf { it.isNotBlank() }
+                ?: ""
+        }
 
         val itemBuilder = MediaItem.Builder()
             .setMediaId(id)
@@ -68,14 +81,30 @@ object TrackMediaMapper {
 
         if (effectiveUri.isNotBlank()) {
             itemBuilder.setUri(effectiveUri)
-            val cleanMime = (resolvedMimeType ?: mimeType)
+            if (!forCastRemote && !videoId.isNullOrBlank() && effectiveUri.startsWith(ZuneStreamUri.SCHEME)) {
+                itemBuilder.setCustomCacheKey(videoId)
+            }
+            val rawMime = (resolvedMimeType ?: mimeType)
                 ?.substringBefore(';')
                 ?.trim()
-                ?.takeIf { mime ->
-                    mime.startsWith("audio/") || mime.equals("application/x-mpegURL", ignoreCase = true)
+                ?.takeIf { it.isNotBlank() }
+
+            if (forCastRemote) {
+                // Media3 DefaultMediaItemConverter exige un mimeType explícito para crear MediaQueueItem en CastPlayer
+                val castMime = when {
+                    rawMime != null -> rawMime
+                    effectiveUri.contains(".m3u8", ignoreCase = true) -> "application/x-mpegURL"
+                    effectiveUri.contains("mime=audio%2Fwebm", ignoreCase = true) -> "audio/webm"
+                    else -> "audio/mp4"
                 }
-            if (cleanMime != null && effectiveUri.startsWith("http")) {
-                itemBuilder.setMimeType(cleanMime)
+                itemBuilder.setMimeType(castMime)
+            } else {
+                val hlsMime = rawMime?.takeIf { it.equals("application/x-mpegURL", ignoreCase = true) }
+                // Solo fijamos MIME explícito para manifiestos HLS localmente; para audio progresivo/adaptativo
+                // dejamos que DefaultExtractorsFactory detecte el contenedor dinámicamente.
+                if (hlsMime != null && !isLocal && !isResolvedLocalFile) {
+                    itemBuilder.setMimeType(hlsMime)
+                }
             }
         }
 

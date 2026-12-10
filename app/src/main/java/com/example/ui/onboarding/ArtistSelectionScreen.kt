@@ -1,19 +1,27 @@
 package com.example.ui.onboarding
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,12 +33,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
@@ -55,8 +62,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -83,11 +93,12 @@ import com.example.ui.theme.ZuneTheme
 
 /**
  * Pantalla 2 del flujo de bienvenida (exclusiva para inicio de sesión online con YouTube Music):
- * - Encabezado con logo Zune, "Elige 3 o más artistas" y píldora contadora monospace.
- * - Buscador en vivo conectado a `YouTubeMusicClient`.
- * - Primeras 2 filas (2 × 3 = 6 artistas principales) con avatares circulares, borde magenta y check blanco.
- * - Tercera fila: Carrusel horizontal deslizable (`LazyRow`) "Sugeridos para ti" actualizado
- *   dinámicamente según los artistas que el usuario selecciona o busca.
+ * - Encabezado limpio con logo Zune, "Elige 3 o más artistas" y píldora contadora monospace.
+ * - Buscador en tiempo real conectado a `YouTubeMusicClient` que filtra únicamente los resultados
+ *   coincidentes en la cuadrícula de 2 filas (sin barra inferior de sugerencias).
+ * - Cuadrícula centrada y adaptable de 2 filas × 3 columnas: al seleccionar un artista, desaparece
+ *   con animación de desvanecimiento (fade-out) y escala, y en ese mismo hueco aparece con fade-in
+ *   suave un nuevo artista recomendado del mismo género musical.
  * - Botón inferior ancho "Continuar ->" (habilitado al elegir 3 o más artistas).
  */
 @Composable
@@ -100,9 +111,8 @@ fun ArtistSelectionScreen(
 ) {
     val zuneColors = ZuneTheme.colors
     val colorScheme = MaterialTheme.colorScheme
-    val primaryRows = remember(uiState.primaryArtists) {
-        uiState.primaryArtists.chunked(3)
-    }
+    val haptics = LocalHapticFeedback.current
+    val visibleArtists = uiState.primaryArtists
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -123,85 +133,178 @@ fun ArtistSelectionScreen(
                 .statusBarsPadding(),
             contentAlignment = Alignment.TopCenter
         ) {
-            LazyColumn(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 560.dp),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                    .widthIn(max = 560.dp)
+                    .padding(top = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // Encabezado Zune + Título + Píldora contadora
-                item(key = "header") {
-                    ArtistSelectionHeader(
-                        selectedCount = uiState.selectedCount,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    )
-                }
+                ArtistSelectionHeader(
+                    selectedCount = uiState.selectedCount,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
 
-                // Buscador conectado en vivo a YouTubeMusicClient
-                item(key = "search_bar") {
-                    ArtistSearchBar(
-                        query = uiState.searchQuery,
-                        isSearching = uiState.isSearching,
-                        onQueryChange = onSearchQueryChange,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    )
-                }
+                Spacer(modifier = Modifier.height(16.dp))
 
-                // Estado vacío cuando una búsqueda no arroja resultados
-                if (uiState.primaryArtists.isEmpty() && !uiState.isSearching) {
-                    item(key = "empty_search") {
-                        Text(
-                            text = stringResource(R.string.artists_search_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = zuneColors.mutedMeta,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 24.dp)
-                        )
-                    }
-                }
+                // Buscador en tiempo real (sin sugerencias fijas debajo)
+                ArtistSearchBar(
+                    query = uiState.searchQuery,
+                    isSearching = uiState.isSearching,
+                    onQueryChange = onSearchQueryChange,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
 
-                // Primeras 2 filas × 3 columnas = 6 artistas principales
-                items(
-                    items = primaryRows,
-                    key = { row -> "primary_row_" + row.joinToString("_") { it.id } }
-                ) { rowArtists ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        rowArtists.forEach { artist ->
-                            val isSelected = artist.id in uiState.selectedArtists
-                            ArtistGridTile(
-                                artist = artist,
-                                isSelected = isSelected,
-                                onClick = { onToggleArtist(artist) },
-                                modifier = Modifier.weight(1f)
+                // Cuadrícula de 2 filas centrada y adaptable al espacio disponible
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("artists_dynamic_grid_container"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val horizontalPadding = 20.dp
+                    val columnGap = 14.dp
+                    val availableRowWidth = (maxWidth - horizontalPadding * 2 - columnGap * 2)
+                        .coerceAtLeast(210.dp)
+                    val cellWidth = availableRowWidth / 3f
+                    val avatarOuterSize = (cellWidth * 0.86f).coerceIn(82.dp, 108.dp)
+                    val rowGap = if (maxHeight > 360.dp) 26.dp else 16.dp
+
+                    when {
+                        visibleArtists.isEmpty() && uiState.isSearching -> {
+                            CircularProgressIndicator(
+                                color = zuneColors.accentMagenta,
+                                strokeWidth = 2.6.dp,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("artists_search_loading")
                             )
                         }
-                        repeat(3 - rowArtists.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
 
-                // Tercera fila: Carrusel horizontal deslizable "Sugeridos para ti"
-                if (uiState.suggestedArtists.isNotEmpty() || uiState.isLoadingSuggestions) {
-                    item(key = "suggested_carousel_section") {
-                        SuggestedForYouCarouselSection(
-                            suggestedArtists = uiState.suggestedArtists,
-                            selectedIds = uiState.selectedArtists.keys,
-                            isLoadingSuggestions = uiState.isLoadingSuggestions,
-                            onToggleArtist = onToggleArtist
-                        )
+                        visibleArtists.isEmpty() -> {
+                            Text(
+                                text = stringResource(R.string.artists_search_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = zuneColors.mutedMeta,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 28.dp, vertical = 24.dp)
+                                    .testTag("artists_search_empty")
+                            )
+                        }
+
+                        else -> {
+                            val rowCount = if (visibleArtists.size > 3) 2 else 1
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = horizontalPadding, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(rowGap, Alignment.CenterVertically),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                for (rowIndex in 0 until rowCount) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(columnGap),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        for (colIndex in 0 until 3) {
+                                            val slotIndex = rowIndex * 3 + colIndex
+                                            val slotArtist = visibleArtists.getOrNull(slotIndex)
+                                            if (slotArtist != null) {
+                                                DynamicArtistGridSlot(
+                                                    artist = slotArtist,
+                                                    isSelected = slotArtist.id in uiState.selectedArtists,
+                                                    isTransitioningOut = slotArtist.id in uiState.transitioningArtistIds,
+                                                    avatarOuterSize = avatarOuterSize,
+                                                    onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onToggleArtist(slotArtist)
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            } else {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * Hueco individual de la cuadrícula de 2×3 artistas:
+ * Al seleccionar un artista, desaparece suavemente con desvanecimiento (fade-out) y escala,
+ * e inserta inmediatamente en esta misma posición un nuevo artista del mismo género con fade-in.
+ */
+@Composable
+private fun DynamicArtistGridSlot(
+    artist: SelectableArtist,
+    isSelected: Boolean,
+    isTransitioningOut: Boolean,
+    avatarOuterSize: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedContent(
+        targetState = artist,
+        contentKey = { it.id },
+        transitionSpec = {
+            val enter = fadeIn(
+                animationSpec = tween(
+                    durationMillis = 320,
+                    delayMillis = 130,
+                    easing = FastOutSlowInEasing
+                )
+            ) + scaleIn(
+                animationSpec = tween(
+                    durationMillis = 320,
+                    delayMillis = 130,
+                    easing = FastOutSlowInEasing
+                ),
+                initialScale = 0.84f
+            )
+            val exit = fadeOut(
+                animationSpec = tween(
+                    durationMillis = 220,
+                    easing = FastOutSlowInEasing
+                )
+            ) + scaleOut(
+                animationSpec = tween(
+                    durationMillis = 220,
+                    easing = FastOutSlowInEasing
+                ),
+                targetScale = 0.72f
+            )
+            (enter togetherWith exit) using SizeTransform(clip = false)
+        },
+        label = "dynamic_artist_slot_transition",
+        modifier = modifier
+    ) { animatedArtist ->
+        val tileIsSelected = animatedArtist.id == artist.id && isSelected
+        val tileIsLeaving = animatedArtist.id == artist.id && isTransitioningOut
+        ArtistGridTile(
+            artist = animatedArtist,
+            isSelected = tileIsSelected,
+            isTransitioningOut = tileIsLeaving,
+            avatarOuterSize = avatarOuterSize,
+            onClick = {
+                if (animatedArtist.id == artist.id && !tileIsLeaving) {
+                    onClick()
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
@@ -334,6 +437,8 @@ private fun ArtistSearchBar(
 private fun ArtistGridTile(
     artist: SelectableArtist,
     isSelected: Boolean,
+    isTransitioningOut: Boolean,
+    avatarOuterSize: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -348,10 +453,28 @@ private fun ArtistGridTile(
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "artist_inner_gap"
     )
+    val exitScale by animateFloatAsState(
+        targetValue = if (isTransitioningOut) 0.88f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "artist_exit_scale"
+    )
+    val exitAlpha by animateFloatAsState(
+        targetValue = if (isTransitioningOut) 0.55f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "artist_exit_alpha"
+    )
+
+    val ringSize = avatarOuterSize - 4.dp
+    val avatarSize = (avatarOuterSize - 12.dp).coerceAtLeast(70.dp)
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .graphicsLayer {
+                scaleX = exitScale
+                scaleY = exitScale
+                alpha = exitAlpha
+            }
+            .clip(RoundedCornerShape(16.dp))
             .clickable(
                 role = Role.Checkbox,
                 onClick = onClick
@@ -362,12 +485,12 @@ private fun ArtistGridTile(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.size(94.dp),
+            modifier = Modifier.size(avatarOuterSize),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(90.dp)
+                    .size(ringSize)
                     .then(
                         if (isSelected) {
                             Modifier.border(
@@ -384,7 +507,7 @@ private fun ArtistGridTile(
             ) {
                 ArtistCircularAvatar(
                     artist = artist,
-                    size = 82.dp
+                    size = avatarSize
                 )
             }
 
@@ -414,13 +537,13 @@ private fun ArtistGridTile(
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(7.dp))
 
         Text(
             text = artist.name,
             fontFamily = ZuneBodyFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 13.sp,
+            fontSize = 13.5.sp,
             color = MaterialTheme.colorScheme.onBackground,
             textAlign = TextAlign.Center,
             maxLines = 1,
@@ -436,226 +559,6 @@ private fun ArtistGridTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-/**
- * Tercera fila: Carrusel horizontal deslizable (`LazyRow`) "Sugeridos para ti" que permite
- * explorar dinámicamente más artistas sugeridos desde `YouTubeMusicClient`.
- */
-@Composable
-private fun SuggestedForYouCarouselSection(
-    suggestedArtists: List<SelectableArtist>,
-    selectedIds: Set<String>,
-    isLoadingSuggestions: Boolean,
-    onToggleArtist: (SelectableArtist) -> Unit
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    val zuneColors = ZuneTheme.colors
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .testTag("artists_suggested_section"),
-        shape = RoundedCornerShape(24.dp),
-        color = colorScheme.surfaceVariant.copy(alpha = 0.68f),
-        border = BorderStroke(0.5.dp, colorScheme.outlineVariant.copy(alpha = 0.7f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.artists_suggested_title),
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.5.sp,
-                        color = colorScheme.onSurface
-                    )
-                    if (isLoadingSuggestions) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = zuneColors.accentMagenta
-                        )
-                    }
-                }
-
-                Text(
-                    text = stringResource(R.string.artists_suggested_swipe_hint),
-                    fontFamily = ZuneMonoFontFamily,
-                    fontSize = 10.5.sp,
-                    color = zuneColors.mutedMeta
-                )
-            }
-
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("artists_suggested_carousel"),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(
-                    items = suggestedArtists,
-                    key = { artist -> "suggested_${artist.id}" }
-                ) { artist ->
-                    val isAdded = artist.id in selectedIds
-                    SuggestedArtistCarouselCard(
-                        artist = artist,
-                        isAdded = isAdded,
-                        onToggle = { onToggleArtist(artist) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SuggestedArtistCarouselCard(
-    artist: SelectableArtist,
-    isAdded: Boolean,
-    onToggle: () -> Unit
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    val zuneColors = ZuneTheme.colors
-
-    Surface(
-        modifier = Modifier
-            .width(128.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(
-                role = Role.Checkbox,
-                onClick = onToggle
-            )
-            .semantics { selected = isAdded }
-            .testTag("suggested_artist_card_${artist.id}"),
-        shape = RoundedCornerShape(18.dp),
-        color = colorScheme.surface,
-        shadowElevation = if (isAdded) 3.dp else 1.dp,
-        border = BorderStroke(
-            width = if (isAdded) 1.5.dp else 1.dp,
-            color = if (isAdded) zuneColors.accentMagenta else colorScheme.outlineVariant
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier.size(62.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(58.dp)
-                        .then(
-                            if (isAdded) {
-                                Modifier.border(2.dp, zuneColors.accentMagenta, CircleShape)
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .padding(if (isAdded) 3.dp else 0.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    ArtistCircularAvatar(
-                        artist = artist,
-                        size = 52.dp
-                    )
-                }
-
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = isAdded,
-                    enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
-                    exit = scaleOut(),
-                    modifier = Modifier.align(Alignment.TopEnd)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(zuneColors.accentDeep)
-                            .border(1.5.dp, colorScheme.surface, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    }
-                }
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                Text(
-                    text = artist.name,
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.5.sp,
-                    color = colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = artist.genre,
-                    fontFamily = ZuneBodyFontFamily,
-                    fontSize = 10.5.sp,
-                    color = zuneColors.mutedMeta,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Surface(
-                shape = CircleShape,
-                color = if (isAdded) zuneColors.accentDeep else zuneColors.softPink
-            ) {
-                Text(
-                    text = if (isAdded) {
-                        "✓ ${stringResource(R.string.artists_added_action)}"
-                    } else {
-                        stringResource(R.string.artists_add_action)
-                    },
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp,
-                    color = if (isAdded) {
-                        Color.White
-                    } else if (zuneColors.isDark) {
-                        Color(0xFFFF80BF)
-                    } else {
-                        zuneColors.accentDeep
-                    },
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
-                )
-            }
-        }
     }
 }
 
@@ -815,12 +718,12 @@ private fun ArtistContinueBottomBar(
 @Preview(showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
 private fun ArtistSelectionScreenPreview() {
-    val sampleArtists = OnboardingViewModel.DEFAULT_CURATED_ARTISTS
+    val sampleArtists = OnboardingViewModel.INITIAL_GRID_ARTISTS
     val preselected = sampleArtists.take(3).associateBy { it.id }
     ZuneTheme {
         ArtistSelectionScreen(
             uiState = ArtistSelectionUiState(
-                catalogArtists = sampleArtists,
+                gridSlots = sampleArtists,
                 selectedArtists = preselected
             ),
             onSearchQueryChange = {},

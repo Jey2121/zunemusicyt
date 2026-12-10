@@ -8,18 +8,23 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Immutable
+import com.example.playback.ZuneCastManager
+import com.example.playback.ZuneCastRoute
+import com.example.playback.ZuneCastState
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Categoría de salida de audio detectada en Android mediante [AudioManager].
+ * Categoría de salida de audio detectada en Android mediante [AudioManager] y Google Cast ([ZuneCastManager]).
  */
 enum class AudioOutputType {
+    CAST,
     BLUETOOTH,
     WIRED_HEADSET,
     USB_AUDIO,
@@ -28,18 +33,20 @@ enum class AudioOutputType {
 }
 
 /**
- * Dispositivo de salida de audio activo o disponible.
+ * Dispositivo de salida de audio activo o disponible (local, Bluetooth o Chromecast).
  */
 @Immutable
 data class AudioOutputDeviceInfo(
     val id: Int,
     val name: String,
     val type: AudioOutputType,
-    val isActive: Boolean
+    val isActive: Boolean,
+    val isRemoteCast: Boolean = false
 )
 
 /**
- * Estado en vivo de los dispositivos de salida de audio (Bluetooth, audífonos cableados, USB, Altavoz).
+ * Estado en vivo de los dispositivos de salida de audio (Google Cast, Bluetooth, audífonos cableados,
+ * USB y Altavoz integrado).
  */
 @Immutable
 data class AudioOutputState(
@@ -49,21 +56,36 @@ data class AudioOutputState(
         type = AudioOutputType.SPEAKER,
         isActive = true
     ),
-    val availableDevices: List<AudioOutputDeviceInfo> = listOf(activeDevice)
+    val availableDevices: List<AudioOutputDeviceInfo> = listOf(activeDevice),
+    val isCasting: Boolean = false,
+    val isCastConnecting: Boolean = false,
+    val isCastFrameworkReady: Boolean = false,
+    val castRoutes: List<ZuneCastRoute> = emptyList()
 )
 
 /**
- * Monitor reactivo de rutas de salida de audio respaldado por [AudioManager] y [AudioDeviceCallback].
- * Detecta en tiempo real audífonos Bluetooth (A2DP / BLE / SCO), audífonos cableados, DAC USB y Altavoz.
+ * Monitor reactivo de rutas de salida de audio respaldado por [AudioManager] ([AudioDeviceCallback])
+ * y [ZuneCastManager] (Google Cast / MediaRouter).
+ * Refleja en tiempo real si la reproducción está en Altavoz, Bluetooth, USB, audífonos o Chromecast.
  */
 @Singleton
 class AudioOutputMonitor @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val castManager: ZuneCastManager
 ) {
     private val audioManager: AudioManager? =
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
-    fun observeOutputState(): Flow<AudioOutputState> = callbackFlow {
+    fun observeOutputState(): Flow<AudioOutputState> {
+        return combine(
+            observeHardwareOutputs(),
+            castManager.castState
+        ) { hardwareState, castState ->
+            mergeHardwareAndCastState(hardwareState, castState)
+        }.distinctUntilChanged()
+    }
+
+    private fun observeHardwareOutputs(): Flow<AudioOutputState> = callbackFlow {
         val manager = audioManager
         if (manager == null) {
             trySend(AudioOutputState())
@@ -95,6 +117,39 @@ class AudioOutputMonitor @Inject constructor(
         }
     }.distinctUntilChanged()
 
+    private fun mergeHardwareAndCastState(
+        hardwareState: AudioOutputState,
+        castState: ZuneCastState
+    ): AudioOutputState {
+        val isCastActive = castState.isCasting || castState.isConnecting
+        if (!isCastActive) {
+            return hardwareState.copy(
+                isCasting = false,
+                isCastConnecting = false,
+                isCastFrameworkReady = castState.isCastFrameworkReady,
+                castRoutes = castState.availableRoutes
+            )
+        }
+
+        val castLabel = castState.connectedDeviceName?.takeIf { it.isNotBlank() } ?: "Chromecast"
+        val castDevice = AudioOutputDeviceInfo(
+            id = CAST_ACTIVE_DEVICE_ID,
+            name = castLabel,
+            type = AudioOutputType.CAST,
+            isActive = true,
+            isRemoteCast = true
+        )
+        val localInactive = hardwareState.availableDevices.map { it.copy(isActive = false) }
+        return AudioOutputState(
+            activeDevice = castDevice,
+            availableDevices = listOf(castDevice) + localInactive,
+            isCasting = castState.isCasting,
+            isCastConnecting = castState.isConnecting,
+            isCastFrameworkReady = castState.isCastFrameworkReady,
+            castRoutes = castState.availableRoutes
+        )
+    }
+
     private fun readCurrentOutputState(manager: AudioManager): AudioOutputState {
         val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         val detected = mutableListOf<Pair<Int, AudioOutputDeviceInfo>>()
@@ -108,7 +163,7 @@ class AudioOutputMonitor @Inject constructor(
             return AudioOutputState()
         }
 
-        // Prioridad: Bluetooth activo -> USB Audio -> Audífonos cableados -> HDMI -> Altavoz integrado
+        // Prioridad local: Bluetooth activo -> USB Audio -> Audífonos cableados -> HDMI -> Altavoz integrado
         val sorted = detected
             .sortedBy { it.first }
             .map { it.second }
@@ -202,5 +257,9 @@ class AudioOutputMonitor @Inject constructor(
 
             else -> null
         }
+    }
+
+    companion object {
+        private const val CAST_ACTIVE_DEVICE_ID = -9901
     }
 }

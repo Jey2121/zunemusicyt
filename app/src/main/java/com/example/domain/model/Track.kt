@@ -116,9 +116,15 @@ data class ResolvedAudioStream(
     val durationMs: Long = 0L,
     val expiresAtEpochMs: Long? = null,
     val sponsorSegments: List<SponsorSegment> = emptyList(),
-    val userAgent: String? = null
+    val userAgent: String? = null,
+    val requestHeaders: Map<String, String> = emptyMap(),
+    val clientName: String? = null,
+    val contentLengthBytes: Long? = null,
+    val useRangeChunks: Boolean = false,
+    val rangeChunkSizeBytes: Long = 0L,
+    val requireBoundedRange: Boolean = false
 ) {
-    fun isExpired(nowEpochMs: Long = System.currentTimeMillis(), safetyBufferMs: Long = 5 * 60_000L): Boolean {
+    fun isExpired(nowEpochMs: Long = System.currentTimeMillis(), safetyBufferMs: Long = 3 * 60_000L): Boolean {
         val expiry = expiresAtEpochMs ?: return false
         return nowEpochMs + safetyBufferMs >= expiry
     }

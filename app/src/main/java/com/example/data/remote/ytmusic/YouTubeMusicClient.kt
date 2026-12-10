@@ -1,7 +1,11 @@
 package com.example.data.remote.ytmusic
 
 import android.net.Uri
+import android.webkit.CookieManager
+import com.example.data.local.preferences.AudioQualityPreset
+import com.example.data.local.preferences.YouTubeAuthCookies
 import com.example.data.local.preferences.ZunePreferencesDataStore
+import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.domain.model.AudioFormat
 import com.example.domain.model.ResolvedAudioStream
 import com.example.domain.model.SponsorSegment
@@ -29,6 +33,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -92,18 +97,14 @@ data class YtSubtitlePayload(
 )
 
 /**
- * Cliente de YouTube Music basado en NewPipeExtractor + Ktor + OkHttp:
- * 1. Busca canciones directamente en el catálogo de YouTube Music (sin anuncios ni trackers).
- * 2. Inyecta las credenciales de sesión autenticada (`Cookie` y `Authorization: SAPISIDHASH`)
- *    en las peticiones web de YouTube Music y genera cabeceras coherentes con el cliente (`c=`)
- *    para los streams CDN de `googlevideo.com` consumidos por ExoPlayer.
- * 3. Selecciona el mejor stream estéreo reproducible (OPUS / M4A con respaldo muxed/HLS),
- *    verifica su disponibilidad real mediante sonda HTTP de rango corto y consulta SponsorBlock
- *    en paralelo sin bloquear el inicio del audio.
+ * Cliente de YouTube Music respaldado por **InnerTubeX** (resolución dinámica de streams con
+ * descifrado QuackJS, rotación multi-cliente anti-403 y cabeceras de sesión exactas) +
+ * **NewPipeExtractor v0.27.1** (búsqueda, artistas, subtítulos y respaldo secundario).
  */
 @Singleton
 class YouTubeMusicClient @Inject constructor(
-    private val preferencesDataStore: ZunePreferencesDataStore
+    private val preferencesDataStore: ZunePreferencesDataStore,
+    private val innerTubeXStreamEngine: InnerTubeXStreamEngine
 ) {
 
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
@@ -112,13 +113,32 @@ class YouTubeMusicClient @Inject constructor(
     private var cachedSapisid: String = ""
 
     @Volatile
+    private var cachedSid: String = ""
+
+    @Volatile
+    private var cachedHsid: String = ""
+
+    @Volatile
+    private var cachedSsid: String = ""
+
+    @Volatile
     private var cachedRawCookies: String = ""
+
+    @Volatile
+    private var cachedVisitorData: String = ""
+
+    @Volatile
+    private var cachedDataSyncId: String = ""
+
+    @Volatile
+    private var cachedAudioQuality: AudioQualityPreset = AudioQualityPreset.HIGH
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val sponsorSegmentsCache = ConcurrentHashMap<String, List<SponsorSegment>>()
 
     private val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
@@ -161,34 +181,293 @@ class YouTubeMusicClient @Inject constructor(
     init {
         backgroundScope.launch {
             preferencesDataStore.preferencesFlow.collect { prefs ->
-                cachedSapisid = prefs.sapisid.trim()
-                cachedRawCookies = prefs.rawCookies.trim()
+                applyPersistedSessionSnapshot(prefs, hydrateWebViewCookieManager = false)
             }
         }
     }
 
     /**
-     * Crea un [OkHttpClient] dedicado para `OkHttpDataSource.Factory` en Media3/ExoPlayer que
-     * inyecta automáticamente el `User-Agent` correspondiente al parámetro `c=` del stream de
-     * `googlevideo.com`, `Accept-Encoding: identity` (para seeking/rangos limpios) y las cabeceras
-     * de autenticación (`Cookie` / `SAPISIDHASH` / `Origin` / `Referer`) cuando corresponde.
+     * Restaura de forma asíncrona la sesión cifrada (cookies `SAPISID`, `SID`, `HSID`, `SSID`,
+     * `visitorData` y estado de sesión) al iniciar la aplicación.
+     */
+    fun restorePersistedSessionAsync() {
+        backgroundScope.launch {
+            restorePersistedSession()
+        }
+    }
+
+    /**
+     * Restaura explícitamente las credenciales persistidas en DataStore hacia [InnerTubeXStreamEngine],
+     * la caché de cabeceras de [YouTubeMusicClient] y [CookieManager], devolviendo `true` si existe
+     * una sesión autenticada lista para sincronizar biblioteca y playlists online.
+     */
+    suspend fun restorePersistedSession(): Boolean = withContext(ioDispatcher) {
+        val prefs = runCatching { preferencesDataStore.preferencesFlow.first() }.getOrNull()
+            ?: return@withContext false
+
+        applyPersistedSessionSnapshot(prefs, hydrateWebViewCookieManager = prefs.hasPersistedYouTubeSession)
+
+        if (!prefs.hasPersistedYouTubeSession) {
+            return@withContext false
+        }
+
+        // Asegura que visitorData esté inicializado y persistido cifrado para futuros arranques
+        val activeVisitor = innerTubeXStreamEngine.prewarmIfNeeded()
+        if (activeVisitor.isNotBlank() && prefs.visitorData.isBlank()) {
+            cachedVisitorData = activeVisitor
+            runCatching { preferencesDataStore.updateVisitorData(activeVisitor) }
+        }
+
+        // Completa metadatos de cuenta (nombre, correo, avatar) si faltaran tras captura rápida
+        if (prefs.userName.isBlank() || prefs.userName == "Usuario Zune" || prefs.userAvatarUrl.isBlank()) {
+            innerTubeXStreamEngine.fetchAuthenticatedAccountProfile().getOrNull()?.let { profile ->
+                runCatching {
+                    preferencesDataStore.updateUserProfileIfMissing(
+                        userName = profile.name,
+                        userEmail = profile.email,
+                        userAvatarUrl = profile.avatarUrl
+                    )
+                }
+            }
+        }
+
+        true
+    }
+
+    /**
+     * Limpia cookies persistentes del WebView (`CookieManager`) y la sesión en memoria al cerrar
+     * sesión o entrar en modo estrictamente local.
+     */
+    suspend fun clearWebSessionCookies() = withContext(ioDispatcher) {
+        cachedSapisid = ""
+        cachedSid = ""
+        cachedHsid = ""
+        cachedSsid = ""
+        cachedRawCookies = ""
+        cachedVisitorData = ""
+        cachedDataSyncId = ""
+        innerTubeXStreamEngine.clearSession()
+        runCatching {
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.removeAllCookies(null)
+            cookieManager.flush()
+        }
+    }
+
+    /**
+     * Obtiene las playlists reales del usuario autenticado en YouTube Music usando la sesión restaurada.
+     */
+    suspend fun fetchAuthenticatedUserPlaylists(
+        maxPlaylists: Int = 10,
+        maxTracksPerPlaylist: Int = 40
+    ): Result<List<RemoteYouTubePlaylist>> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.fetchAuthenticatedPlaylists(
+            maxPlaylists = maxPlaylists,
+            maxTracksPerPlaylist = maxTracksPerPlaylist
+        ).also {
+            persistActiveVisitorDataIfNeeded()
+        }
+    }
+
+    /**
+     * Obtiene canciones del historial y biblioteca online del usuario autenticado en YouTube Music.
+     */
+    suspend fun fetchAuthenticatedLibraryTracks(limit: Int = 30): Result<List<Track>> =
+        withContext(ioDispatcher) {
+            refreshAuthSnapshotIfEmpty()
+            innerTubeXStreamEngine.fetchAuthenticatedLibraryTracks(limit = limit).also {
+                persistActiveVisitorDataIfNeeded()
+            }
+        }
+
+    /**
+     * Obtiene las categorías reales de "Estados de ánimo y géneros" desde YouTube Music
+     * (`FEmusic_moods_and_genres`) junto con sus parámetros de navegación (`browseId`, `params`).
+     */
+    suspend fun fetchMoodsAndGenresCategories(): Result<List<RemoteMoodCategory>> =
+        withContext(ioDispatcher) {
+            refreshAuthSnapshotIfEmpty()
+            innerTubeXStreamEngine.fetchMoodsAndGenresCategories().also {
+                persistActiveVisitorDataIfNeeded()
+            }
+        }
+
+    /**
+     * Obtiene todas las playlists oficiales, mezclas curadas y selecciones de YouTube Music
+     * para una categoría específica de estado de ánimo.
+     */
+    suspend fun fetchMoodCategoryPlaylists(
+        browseId: String,
+        params: String,
+        fallbackTitle: String
+    ): Result<RemoteMoodCategoryDetail> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.fetchMoodCategoryPlaylists(
+            browseId = browseId,
+            params = params,
+            fallbackTitle = fallbackTitle
+        ).also {
+            persistActiveVisitorDataIfNeeded()
+        }
+    }
+
+    /**
+     * Obtiene la cabecera y lista completa de canciones de una playlist curada de YouTube Music.
+     */
+    suspend fun fetchCuratedPlaylistDetail(
+        browseId: String,
+        fallbackTitle: String,
+        fallbackSubtitle: String = "",
+        fallbackArtworkUri: String? = null,
+        maxTracks: Int = 60
+    ): Result<RemotePlaylistDetail> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.fetchCuratedPlaylistDetail(
+            browseId = browseId,
+            fallbackTitle = fallbackTitle,
+            fallbackSubtitle = fallbackSubtitle,
+            fallbackArtworkUri = fallbackArtworkUri,
+            maxTracks = maxTracks
+        ).also {
+            persistActiveVisitorDataIfNeeded()
+        }
+    }
+
+    /**
+     * Precalienta el motor InnerTubeX (visitorData + caché de cifrado) para acelerar el inicio
+     * del primer stream online.
+     */
+    suspend fun prewarmStreamEngine() {
+        refreshAuthSnapshotIfEmpty()
+        val visitor = innerTubeXStreamEngine.prewarmIfNeeded()
+        if (visitor.isNotBlank() && cachedVisitorData.isBlank()) {
+            cachedVisitorData = visitor
+            runCatching { preferencesDataStore.updateVisitorData(visitor) }
+        }
+    }
+
+    private suspend fun applyPersistedSessionSnapshot(
+        prefs: ZuneUserPreferences,
+        hydrateWebViewCookieManager: Boolean
+    ) {
+        cachedAudioQuality = prefs.audioQuality
+        if (!prefs.hasPersistedYouTubeSession) {
+            cachedSapisid = ""
+            cachedSid = ""
+            cachedHsid = ""
+            cachedSsid = ""
+            cachedRawCookies = ""
+            cachedVisitorData = ""
+            cachedDataSyncId = ""
+            innerTubeXStreamEngine.clearSession()
+            return
+        }
+
+        val composedCookies = YouTubeAuthCookies.composeAuthenticatedCookieHeader(
+            rawCookies = prefs.rawCookies,
+            sapisid = prefs.sapisid,
+            sid = prefs.sid,
+            hsid = prefs.hsid,
+            ssid = prefs.ssid
+        )
+        cachedSapisid = prefs.sapisid.trim()
+            .ifBlank { YouTubeAuthCookies.extractCookieValue(composedCookies, YouTubeAuthCookies.COOKIE_SAPISID) }
+        cachedSid = prefs.sid.trim()
+            .ifBlank { YouTubeAuthCookies.extractCookieValue(composedCookies, YouTubeAuthCookies.COOKIE_SID) }
+        cachedHsid = prefs.hsid.trim()
+            .ifBlank { YouTubeAuthCookies.extractCookieValue(composedCookies, YouTubeAuthCookies.COOKIE_HSID) }
+        cachedSsid = prefs.ssid.trim()
+            .ifBlank { YouTubeAuthCookies.extractCookieValue(composedCookies, YouTubeAuthCookies.COOKIE_SSID) }
+        cachedRawCookies = composedCookies
+        cachedVisitorData = prefs.visitorData.trim()
+        cachedDataSyncId = prefs.dataSyncId.trim()
+
+        innerTubeXStreamEngine.syncSession(
+            rawCookies = cachedRawCookies,
+            sapisid = cachedSapisid,
+            sid = cachedSid,
+            hsid = cachedHsid,
+            ssid = cachedSsid,
+            visitorData = cachedVisitorData,
+            dataSyncId = cachedDataSyncId
+        )
+
+        if (hydrateWebViewCookieManager) {
+            hydrateCookieManagerFromSession(
+                rawCookies = cachedRawCookies,
+                sapisid = cachedSapisid,
+                sid = cachedSid,
+                hsid = cachedHsid,
+                ssid = cachedSsid
+            )
+        }
+    }
+
+    private fun hydrateCookieManagerFromSession(
+        rawCookies: String,
+        sapisid: String,
+        sid: String,
+        hsid: String,
+        ssid: String
+    ) {
+        val entries = YouTubeAuthCookies.buildWebViewSetCookieEntries(
+            rawCookies = rawCookies,
+            sapisid = sapisid,
+            sid = sid,
+            hsid = hsid,
+            ssid = ssid
+        )
+        if (entries.isEmpty()) return
+        runCatching {
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            val targetOrigins = listOf(YT_MUSIC_ORIGIN, YT_WEB_ORIGIN)
+            targetOrigins.forEach { origin ->
+                entries.forEach { setCookieHeader ->
+                    cookieManager.setCookie(origin, setCookieHeader)
+                }
+            }
+            cookieManager.flush()
+        }
+    }
+
+    private suspend fun persistActiveVisitorDataIfNeeded() {
+        val activeVisitor = innerTubeXStreamEngine.getActiveVisitorData()
+        if (activeVisitor.isNotBlank() && activeVisitor != cachedVisitorData) {
+            cachedVisitorData = activeVisitor
+            runCatching { preferencesDataStore.updateVisitorData(activeVisitor) }
+        }
+    }
+
+    /**
+     * Crea un [OkHttpClient] dedicado para `OkHttpDataSource.Factory` en Media3/ExoPlayer.
+     * Prioriza las cabeceras exactas emitidas por InnerTubeX (ya adjuntadas en el `DataSpec` o
+     * registradas para la URL/redirección) y completa cualquier cabecera faltante coherente con
+     * el parámetro `c=` del stream para evitar errores HTTP 403 y cortes de audio.
      */
     fun createPlaybackOkHttpClient(): OkHttpClient {
         val playbackHeaderInterceptor = Interceptor { chain ->
             val original = chain.request()
             val urlStr = original.url.toString()
-            val headers = buildPlaybackHeadersForUrl(urlStr)
+            val resolvedHeaders = buildPlaybackHeadersForUrl(urlStr)
             val builder = original.newBuilder()
 
-            headers.forEach { (name, value) ->
-                builder.header(name, value)
+            resolvedHeaders.forEach { (name, value) ->
+                if (original.header(name).isNullOrBlank()) {
+                    builder.header(name, value)
+                }
+            }
+            if (original.header("Accept-Encoding").isNullOrBlank()) {
+                builder.header("Accept-Encoding", "identity")
             }
             chain.proceed(builder.build())
         }
 
         return okHttpClient.newBuilder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -199,10 +478,18 @@ class YouTubeMusicClient @Inject constructor(
 
     /**
      * Calcula las cabeceras HTTP exactas requeridas por una URL de reproducción de YouTube Music
-     * o de su CDN (`googlevideo.com`), alineando el `User-Agent` con el parámetro de cliente `c=`
-     * que firmó la URL para evitar bloqueos silenciosos o 403.
+     * o de su CDN (`googlevideo.com`). Prioriza las cabeceras exactas generadas por InnerTubeX
+     * para la URL/videoId y alinea `User-Agent`, `Origin`, `Referer` y sesión autenticada (`Cookie`
+     * / `SAPISIDHASH`) para evitar bloqueos o errores HTTP 403.
      */
-    fun buildPlaybackHeadersForUrl(url: String): Map<String, String> {
+    fun buildPlaybackHeadersForUrl(
+        url: String,
+        videoId: String? = null
+    ): Map<String, String> {
+        innerTubeXStreamEngine.lookupResolvedHeaders(url = url, videoId = videoId)
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { return LinkedHashMap(it) }
+
         val parsed = runCatching { Uri.parse(url) }.getOrNull()
         val host = parsed?.host?.lowercase(Locale.ROOT).orEmpty()
         val clientParam = parsed?.getQueryParameter("c")?.uppercase(Locale.ROOT).orEmpty()
@@ -211,7 +498,7 @@ class YouTubeMusicClient @Inject constructor(
             "ANDROID" -> ANDROID_CLIENT_USER_AGENT
             "ANDROID_VR" -> ANDROID_VR_USER_AGENT
             "ANDROID_MUSIC" -> ANDROID_MUSIC_USER_AGENT
-            "IOS" -> IOS_CLIENT_USER_AGENT
+            "IOS", "IOS_PRODUCER" -> IOS_CLIENT_USER_AGENT
             "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> TV_CLIENT_USER_AGENT
             else -> USER_AGENT
         }
@@ -270,9 +557,18 @@ class YouTubeMusicClient @Inject constructor(
         if (cachedRawCookies.isBlank() || cachedSapisid.isBlank()) {
             runCatching {
                 val prefs = preferencesDataStore.preferencesFlow.first()
-                cachedSapisid = prefs.sapisid.trim()
-                cachedRawCookies = prefs.rawCookies.trim()
+                applyPersistedSessionSnapshot(prefs, hydrateWebViewCookieManager = false)
             }
+        } else {
+            innerTubeXStreamEngine.syncSession(
+                rawCookies = cachedRawCookies,
+                sapisid = cachedSapisid,
+                sid = cachedSid,
+                hsid = cachedHsid,
+                ssid = cachedSsid,
+                visitorData = cachedVisitorData,
+                dataSyncId = cachedDataSyncId
+            )
         }
     }
 
@@ -283,6 +579,10 @@ class YouTubeMusicClient @Inject constructor(
         val cookies = cachedRawCookies
         if (cookies.isNotBlank()) {
             targetHeaders["Cookie"] = cookies
+        }
+        val visitor = cachedVisitorData.ifBlank { innerTubeXStreamEngine.getActiveVisitorData() }
+        if (visitor.isNotBlank()) {
+            targetHeaders["X-Goog-Visitor-Id"] = visitor
         }
         val sapisid = cachedSapisid.ifBlank { extractCookieValue(cookies, "SAPISID") }
         if (sapisid.isNotBlank()) {
@@ -433,21 +733,23 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     /**
-     * Extrae la URL directa verificada del mejor stream de audio estéreo sin anuncios
-     * (OPUS o M4A con respaldo automático a stream muxed/HLS si el candidato principal devuelve
-     * error HTTP o cuerpo vacío), consultando SponsorBlock en paralelo sin bloquear el inicio.
+     * Extrae la URL directa verificada del mejor stream de audio estéreo sin anuncios:
+     * 1. Motor primario: **InnerTubeX** (`InnerTubeXStreamEngine`) con descifrado QuackJS,
+     *    sincronización de sesión autenticada, rotación multi-cliente anti-403 y cabeceras exactas.
+     * 2. Motor de respaldo automático: **NewPipeExtractor v0.27.1** con sonda HTTP de rango si
+     *    InnerTubeX no devuelve un stream alcanzable.
+     * 3. Consulta SponsorBlock en paralelo con ventana de gracia de 250 ms para no retrasar el inicio.
      */
     suspend fun resolveDirectAudioStream(
         videoIdOrUrl: String,
         preferOpus: Boolean = true,
-        includeSponsorSegments: Boolean = true
+        includeSponsorSegments: Boolean = true,
+        forceAlternateFormat: Boolean = false
     ): Result<ResolvedAudioStream> = withContext(ioDispatcher) {
         runCatching {
             refreshAuthSnapshotIfEmpty()
-            ensureInitialized()
             val videoId = extractVideoId(videoIdOrUrl)
                 ?: throw IllegalArgumentException("No se pudo extraer el videoId de: $videoIdOrUrl")
-            val watchUrl = buildWatchUrl(videoId)
 
             val sponsorSegmentsDeferred = if (includeSponsorSegments) {
                 backgroundScope.async {
@@ -457,62 +759,113 @@ class YouTubeMusicClient @Inject constructor(
                 null
             }
 
-            coroutineScope {
-                val streamInfoDeferred = async(ioDispatcher) {
-                    StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
-                }
+            // 1. Resolución primaria vía InnerTubeX (con QuackJS + fallback multi-cliente + sonda HTTP)
+            val innerTubeResult = innerTubeXStreamEngine.extractDirectAudioStream(
+                videoId = videoId,
+                preferOpus = preferOpus,
+                qualityPreset = cachedAudioQuality,
+                forceAlternateFormat = forceAlternateFormat
+            )
 
-                val streamInfo = streamInfoDeferred.await()
-                val candidates = buildOrderedStreamCandidates(
-                    streamInfo = streamInfo,
-                    preferOpus = preferOpus
-                )
-                if (candidates.isEmpty()) {
-                    throw IllegalStateException("No se encontró ningún stream de audio directo para $videoId")
-                }
-
-                // Verifica los primeros candidatos con una sonda HTTP rápida de rango (0-2047 bytes)
-                // para descartar URLs bloqueadas (403/404/410) o vacías antes de entregarlas a ExoPlayer.
-                val verifiedCandidate = selectFirstReachableCandidate(candidates)
-
-                val expiresAtEpochMs = extractExpiryEpochMs(verifiedCandidate.url)
-                // Nunca bloquea el inicio de la reproducción si SponsorBlock responde lento o falla
-                val sponsorSegments = if (sponsorSegmentsDeferred != null) {
-                    withTimeoutOrNull(SPONSORBLOCK_JOIN_GRACE_MS) {
-                        sponsorSegmentsDeferred.await()
-                    } ?: sponsorSegmentsCache[videoId].orEmpty()
-                } else {
-                    sponsorSegmentsCache[videoId].orEmpty()
-                }
-
-                ResolvedAudioStream(
+            val resolvedBase = innerTubeResult.getOrNull()
+                ?: resolveWithNewPipeFallback(
                     videoId = videoId,
-                    streamUrl = verifiedCandidate.url,
-                    mimeType = verifiedCandidate.mimeType,
-                    audioFormat = verifiedCandidate.audioFormat,
-                    bitrateKbps = verifiedCandidate.bitrateKbps,
-                    codec = verifiedCandidate.codec,
-                    durationMs = (streamInfo.duration * 1000L).coerceAtLeast(0L),
-                    expiresAtEpochMs = expiresAtEpochMs,
-                    sponsorSegments = sponsorSegments
+                    preferOpus = if (forceAlternateFormat) !preferOpus else preferOpus
                 )
+
+            // Asegura registro de cabeceras exactas para OkHttpDataSource y descargas offline
+            val finalHeaders = resolvedBase.requestHeaders.ifEmpty {
+                buildPlaybackHeadersForUrl(resolvedBase.streamUrl, videoId = videoId)
             }
+            innerTubeXStreamEngine.registerResolvedHeaders(
+                videoId = videoId,
+                streamUrl = resolvedBase.streamUrl,
+                headers = finalHeaders
+            )
+
+            // Nunca bloquea el inicio de la reproducción si SponsorBlock responde lento o falla
+            val sponsorSegments = if (sponsorSegmentsDeferred != null) {
+                withTimeoutOrNull(SPONSORBLOCK_JOIN_GRACE_MS) {
+                    sponsorSegmentsDeferred.await()
+                } ?: sponsorSegmentsCache[videoId].orEmpty()
+            } else {
+                sponsorSegmentsCache[videoId].orEmpty()
+            }
+
+            resolvedBase.copy(
+                sponsorSegments = sponsorSegments,
+                requestHeaders = finalHeaders
+            )
         }
     }
 
     /**
+     * Respaldo secundario sobre NewPipeExtractor v0.27.1 en caso de que InnerTubeX no logre
+     * obtener un stream verificable para un `videoId` concreto.
+     */
+    private suspend fun resolveWithNewPipeFallback(
+        videoId: String,
+        preferOpus: Boolean
+    ): ResolvedAudioStream = coroutineScope {
+        ensureInitialized()
+        val watchUrl = buildWatchUrl(videoId)
+        val streamInfoDeferred = async(ioDispatcher) {
+            StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+        }
+
+        val streamInfo = streamInfoDeferred.await()
+        val candidates = buildOrderedStreamCandidates(
+            streamInfo = streamInfo,
+            preferOpus = preferOpus
+        )
+        if (candidates.isEmpty()) {
+            throw IllegalStateException("No se encontró ningún stream de audio directo para $videoId")
+        }
+
+        val verifiedCandidate = selectFirstReachableCandidate(candidates)
+        val expiresAtEpochMs = extractExpiryEpochMs(verifiedCandidate.url)
+        val headers = buildPlaybackHeadersForUrl(verifiedCandidate.url)
+        val matchedUa = headers["User-Agent"]
+
+        ResolvedAudioStream(
+            videoId = videoId,
+            streamUrl = verifiedCandidate.url,
+            mimeType = verifiedCandidate.mimeType,
+            audioFormat = verifiedCandidate.audioFormat,
+            bitrateKbps = verifiedCandidate.bitrateKbps,
+            codec = verifiedCandidate.codec,
+            durationMs = (streamInfo.duration * 1000L).coerceAtLeast(0L),
+            expiresAtEpochMs = expiresAtEpochMs,
+            userAgent = matchedUa,
+            requestHeaders = headers,
+            clientName = "NEWPIPE_FALLBACK",
+            useRangeChunks = verifiedCandidate.url.contains("googlevideo.com", ignoreCase = true) &&
+                !verifiedCandidate.mimeType.equals("application/x-mpegURL", ignoreCase = true),
+            rangeChunkSizeBytes = DEFAULT_FALLBACK_RANGE_CHUNK_BYTES,
+            requireBoundedRange = false
+        )
+    }
+
+    /**
      * Solicita una URL de stream completamente fresca para un `videoId` cuyo enlace haya expirado
-     * (errores HTTP 403 o 410), reutilizando los segmentos de SponsorBlock ya cacheados para
-     * reanudar la reproducción lo más rápido posible.
+     * o devuelto HTTP 403/410, limpiando las cabeceras antiguas y reutilizando los segmentos de
+     * SponsorBlock ya cacheados para reanudar la reproducción sin cortes.
      */
     suspend fun refreshExpiredAudioStream(
         videoIdOrUrl: String,
-        preferOpus: Boolean = true
-    ): Result<ResolvedAudioStream> = resolveDirectAudioStream(
-        videoIdOrUrl = videoIdOrUrl,
-        preferOpus = preferOpus,
-        includeSponsorSegments = getCachedSponsorSegments(videoIdOrUrl) == null
-    )
+        preferOpus: Boolean = true,
+        forceAlternateFormat: Boolean = false
+    ): Result<ResolvedAudioStream> {
+        extractVideoId(videoIdOrUrl)?.let { id ->
+            innerTubeXStreamEngine.clearCachedHeadersForVideo(id)
+        }
+        return resolveDirectAudioStream(
+            videoIdOrUrl = videoIdOrUrl,
+            preferOpus = preferOpus,
+            includeSponsorSegments = getCachedSponsorSegments(videoIdOrUrl) == null,
+            forceAlternateFormat = forceAlternateFormat
+        )
+    }
 
     /**
      * Devuelve la pista enriquecida con su stream de audio directo listo para Media3.
@@ -1019,6 +1372,7 @@ class YouTubeMusicClient @Inject constructor(
 
         private const val DEFAULT_SEARCH_LIMIT = 25
         private const val MAX_CANDIDATE_PROBES = 4
+        private const val DEFAULT_FALLBACK_RANGE_CHUNK_BYTES = 1_048_576L
         private const val MIN_SPONSOR_SEGMENT_MS = 1_000L
         private const val SEGMENT_MERGE_GAP_MS = 500L
         private const val SPONSORBLOCK_JOIN_GRACE_MS = 250L

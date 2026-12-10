@@ -41,6 +41,11 @@
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
 
+        <!-- Configuración oficial de Google Cast / Chromecast para Media3 CastPlayer -->
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="com.example.playback.ZuneCastOptionsProvider" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -52,7 +57,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Servicio Media3 (MediaLibraryService) en primer plano + Android Auto -->
+        <!-- Servicio Media3 (MediaLibraryService) en primer plano + Android Auto + Google Cast -->
         <service
             android:name=".playback.ZunePlaybackService"
             android:exported="true"
@@ -60,6 +65,7 @@
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="android.media.browse.MediaBrowserService" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
     </application>

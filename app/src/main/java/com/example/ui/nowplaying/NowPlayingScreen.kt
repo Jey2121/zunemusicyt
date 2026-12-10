@@ -2,13 +2,17 @@ package com.example.ui.nowplaying
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -31,14 +35,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.LibraryAdd
-import androidx.compose.material.icons.rounded.LibraryAddCheck
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -57,11 +63,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,7 +82,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -97,12 +105,14 @@ import com.example.audio.AudioOutputDeviceInfo
 import com.example.audio.AudioOutputState
 import com.example.audio.AudioOutputType
 import com.example.audio.AudioSpectrumSnapshot
-import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.lyrics.ZuneLyricsRepository
+import com.example.data.repository.HybridPlaylist
 import com.example.domain.model.AudioFormat
 import com.example.domain.model.Track
 import com.example.domain.model.TrackSource
+import com.example.ui.home.AddToPlaylistPickerSheet
+import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.home.LyricsUiState
 import com.example.ui.home.PlaybackUiState
@@ -112,6 +122,8 @@ import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -142,8 +154,17 @@ fun NowPlayingScreen(
     onSelectQueueIndex: (Int) -> Unit,
     onRemoveQueueIndex: (Int) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-    onEnqueueTrack: (Track) -> Unit = {}
+    onRequestLyricsRefresh: (Boolean) -> Unit = {},
+    playlists: List<HybridPlaylist> = emptyList(),
+    onEnqueueTrack: (Track) -> Unit = {},
+    onPlayNextTrack: (Track) -> Unit = {},
+    onAddTrackToPlaylist: (HybridPlaylist, Track) -> Unit = { _, _ -> },
+    onCreateHybridPlaylist: (name: String, description: String, tracks: List<Track>) -> Unit = { _, _, _ -> },
+    onStartCastDiscovery: () -> Unit = {},
+    onStopCastDiscovery: () -> Unit = {},
+    onSelectCastRoute: (String) -> Unit = {},
+    onDisconnectCast: () -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
     val track = playback.currentTrack ?: return
     val backgroundColor = MaterialTheme.colorScheme.background
@@ -155,29 +176,50 @@ fun NowPlayingScreen(
 
     var showQueueSheet by rememberSaveable { mutableStateOf(false) }
     var showAudioOutputSheet by rememberSaveable { mutableStateOf(false) }
-    var showLyricsView by rememberSaveable { mutableStateOf(false) }
+    // Ocultas por defecto al abrir el reproductor; se activan/ocultan únicamente con el botón de Letras
+    var showLyricsView by remember { mutableStateOf(false) }
+    var pendingQueueTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
+    var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
 
     // Combina las letras recibidas del ViewModel con cualquier enriquecimiento reactivo
     // (traducción / romanización) completado silenciosamente por ZuneLyricsRepository
     val liveEnrichedLyrics by ZuneLyricsRepository.liveEnrichedLyricsFlow.collectAsStateWithLifecycle()
     val effectiveLyricsState = remember(lyricsState, liveEnrichedLyrics, track.id) {
         val enriched = liveEnrichedLyrics
-        if (enriched != null && enriched.trackId == track.id && enriched.lines.isNotEmpty()) {
-            lyricsState.copy(
-                trackId = enriched.trackId,
-                lines = enriched.lines,
-                isSynced = enriched.isSynced,
-                isInstrumental = enriched.isInstrumental,
-                isLoading = false
+        when {
+            enriched != null && enriched.trackId == track.id && (enriched.lines.isNotEmpty() || enriched.isInstrumental) -> {
+                lyricsState.copy(
+                    trackId = enriched.trackId,
+                    lines = enriched.lines,
+                    isSynced = enriched.isSynced,
+                    isInstrumental = enriched.isInstrumental,
+                    isLoading = false
+                )
+            }
+            lyricsState.trackId == track.id -> lyricsState
+            else -> LyricsUiState(
+                trackId = track.id,
+                isLoading = true
             )
-        } else {
-            lyricsState
         }
     }
+
+    val latestOnRequestLyricsRefresh by rememberUpdatedState(onRequestLyricsRefresh)
 
     LaunchedEffect(preferences.syncedLyricsEnabled) {
         if (!preferences.syncedLyricsEnabled) {
             showLyricsView = false
+        }
+    }
+
+    // Al abrir el panel de letras, garantiza la obtención o reintento si la pista aún no tiene letra cargada
+    LaunchedEffect(showLyricsView, track.id, preferences.syncedLyricsEnabled) {
+        if (showLyricsView && preferences.syncedLyricsEnabled) {
+            val hasLoadedForTrack = lyricsState.trackId == track.id &&
+                (lyricsState.lines.isNotEmpty() || lyricsState.isInstrumental || lyricsState.isLoading)
+            if (!hasLoadedForTrack) {
+                latestOnRequestLyricsRefresh(true)
+            }
         }
     }
 
@@ -194,24 +236,130 @@ fun NowPlayingScreen(
         }
     }
 
-    // Gesto horizontal sobre la carátula (swipeRightAction / swipeLeftAction)
-    val artworkSwipeOffsetX = remember { Animatable(0f) }
-    val horizontalThresholdPx = with(density) { 74.dp.toPx() }
-    val maxHorizontalDragPx = with(density) { 112.dp.toPx() }
-
-    val executeArtworkSwipeAction: (TrackSwipeAction, Boolean) -> Unit = { action, isRightSwipe ->
-        when (action) {
-            TrackSwipeAction.TOGGLE_FAVORITE,
-            TrackSwipeAction.LIBRARY_TOGGLE -> onToggleFavorite(track.id)
-            TrackSwipeAction.ADD_TO_QUEUE -> {
-                onEnqueueTrack(track)
-                showQueueSheet = true
-            }
-            TrackSwipeAction.PLAY_NEXT -> {
-                if (isRightSwipe) onSkipPrevious() else onSkipNext()
-            }
-            TrackSwipeAction.NONE -> Unit
+    // Carrusel fluido de carátulas en dirección natural (derecha -> izquierda = siguiente pista,
+    // izquierda -> derecha = pista anterior). Las acciones configurables de Configuración están
+    // completamente desactivadas en el reproductor expandido.
+    val effectiveQueue = remember(playback.queue, track) {
+        playback.queue.ifEmpty { listOf(track) }
+    }
+    val queueSize = effectiveQueue.size
+    val activeQueueIndex = remember(effectiveQueue, playback.currentIndex, track.id) {
+        if (playback.currentIndex in effectiveQueue.indices &&
+            effectiveQueue[playback.currentIndex].id == track.id
+        ) {
+            playback.currentIndex
+        } else {
+            effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         }
+    }
+
+    var coverTransitionDirection by remember { mutableIntStateOf(1) }
+    val artworkPagerState = rememberPagerState(
+        initialPage = centerVirtualPageFor(activeQueueIndex, queueSize),
+        pageCount = { if (effectiveQueue.size > 1) VIRTUAL_PAGER_COUNT else 1 }
+    )
+
+    var isProgrammaticPagerSync by remember { mutableStateOf(false) }
+    var pendingSwipeTargetIndex by remember { mutableStateOf<Int?>(null) }
+    var lastSettledPage by remember { mutableIntStateOf(artworkPagerState.currentPage) }
+    var previousQueueSize by remember { mutableIntStateOf(queueSize) }
+
+    val latestOnSkipNext by rememberUpdatedState(onSkipNext)
+    val latestOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
+    val latestOnSelectQueueIndex by rememberUpdatedState(onSelectQueueIndex)
+    val latestQueueSize by rememberUpdatedState(queueSize)
+    val latestActiveQueueIndex by rememberUpdatedState(activeQueueIndex)
+
+    // Sincronización del gesto del usuario en el carrusel -> cambio inmediato de pista en cola
+    LaunchedEffect(artworkPagerState) {
+        snapshotFlow { artworkPagerState.settledPage to artworkPagerState.isScrollInProgress }
+            .filter { (_, isScrolling) -> !isScrolling }
+            .distinctUntilChanged()
+            .collect { (settledPage, _) ->
+                val currentSize = latestQueueSize
+                if (currentSize <= 1) {
+                    lastSettledPage = settledPage
+                    return@collect
+                }
+                if (isProgrammaticPagerSync) {
+                    lastSettledPage = settledPage
+                    return@collect
+                }
+                if (settledPage != lastSettledPage) {
+                    coverTransitionDirection = if (settledPage > lastSettledPage) 1 else -1
+                }
+                lastSettledPage = settledPage
+
+                val settledQueueIndex = mapPageToQueueIndex(settledPage, currentSize)
+                if (settledQueueIndex != latestActiveQueueIndex) {
+                    pendingSwipeTargetIndex = settledQueueIndex
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    latestOnSelectQueueIndex(settledQueueIndex)
+                }
+            }
+    }
+
+    // Sincronización de cambios externos de pista (botones Siguiente/Anterior, fin de canción o Cola) -> carrusel
+    LaunchedEffect(activeQueueIndex, queueSize) {
+        if (queueSize != previousQueueSize) {
+            previousQueueSize = queueSize
+            pendingSwipeTargetIndex = null
+            isProgrammaticPagerSync = true
+            try {
+                val reanchoredPage = centerVirtualPageFor(activeQueueIndex, queueSize)
+                artworkPagerState.scrollToPage(reanchoredPage)
+                lastSettledPage = reanchoredPage
+            } finally {
+                isProgrammaticPagerSync = false
+            }
+            return@LaunchedEffect
+        }
+
+        if (pendingSwipeTargetIndex == activeQueueIndex) {
+            pendingSwipeTargetIndex = null
+            return@LaunchedEffect
+        }
+
+        if (artworkPagerState.isScrollInProgress) {
+            return@LaunchedEffect
+        }
+
+        pendingSwipeTargetIndex = null
+        val currentMappedIndex = mapPageToQueueIndex(artworkPagerState.currentPage, queueSize)
+        if (currentMappedIndex != activeQueueIndex) {
+            val targetPage = nearestVirtualPageFor(
+                currentPage = artworkPagerState.currentPage,
+                targetQueueIndex = activeQueueIndex,
+                queueSize = queueSize,
+                preferredDirection = coverTransitionDirection
+            )
+            isProgrammaticPagerSync = true
+            try {
+                if (abs(targetPage - artworkPagerState.currentPage) <= 2) {
+                    artworkPagerState.animateScrollToPage(
+                        page = targetPage,
+                        animationSpec = tween(
+                            durationMillis = 320,
+                            easing = FastOutSlowInEasing
+                        )
+                    )
+                } else {
+                    artworkPagerState.scrollToPage(targetPage)
+                }
+                lastSettledPage = artworkPagerState.currentPage
+            } finally {
+                isProgrammaticPagerSync = false
+            }
+        }
+    }
+
+    val triggerSkipNext: () -> Unit = {
+        coverTransitionDirection = 1
+        latestOnSkipNext()
+    }
+    val triggerSkipPrevious: () -> Unit = {
+        coverTransitionDirection = -1
+        latestOnSkipPrevious()
     }
 
     Box(
@@ -292,195 +440,111 @@ fun NowPlayingScreen(
                     .then(if (preferences.showPlayerTopBar) Modifier.statusBarsPadding() else Modifier),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // 1. Carátula limpia edge-to-edge (tocar para alternar letras si están activas; sin botones en esquinas superiores)
+                // 1. Carátula limpia edge-to-edge (sin disparadores táctiles de letras) + bloque inferior de letras solo al pulsar su botón
                 val isLyricsVisible = showLyricsView && preferences.syncedLyricsEnabled
-                AnimatedContent(
-                    targetState = isLyricsVisible,
-                    transitionSpec = {
-                        fadeIn(animationSpec = tween(durationMillis = 260)) togetherWith
-                            fadeOut(animationSpec = tween(durationMillis = 200))
-                    },
-                    label = "now_playing_hero_lyrics_switch",
+                val lyricsZoneHeight = (heroHeight * 0.44f).coerceIn(146.dp, 204.dp)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(heroHeight)
-                ) { showingLyrics ->
-                    if (showingLyrics) {
+                        .testTag("now_playing_artwork")
+                ) {
+                    HorizontalPager(
+                        state = artworkPagerState,
+                        beyondViewportPageCount = 1,
+                        userScrollEnabled = effectiveQueue.size > 1,
+                        key = { page -> page },
+                        flingBehavior = PagerDefaults.flingBehavior(
+                            state = artworkPagerState,
+                            pagerSnapDistance = PagerSnapDistance.atMost(1),
+                            snapPositionalThreshold = 0.28f,
+                            snapAnimationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        ),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("now_playing_artwork_pager")
+                    ) { page ->
+                        val pageQueueIndex = mapPageToQueueIndex(page, effectiveQueue.size)
+                        val pageTrack = effectiveQueue.getOrNull(pageQueueIndex) ?: track
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val pageOffset = (
+                                        (artworkPagerState.currentPage - page) +
+                                            artworkPagerState.currentPageOffsetFraction
+                                        ).coerceIn(-1f, 1f)
+                                    val absOffset = abs(pageOffset)
+                                    val scale = 1f - absOffset * 0.04f
+                                    scaleX = scale
+                                    scaleY = scale
+                                    alpha = 1f - absOffset * 0.14f
+                                }
+                        ) {
+                            EditorialArtworkCanvas(
+                                styleIndex = pageQueueIndex,
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            if (!pageTrack.artworkUri.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(pageTrack.artworkUri)
+                                        .crossfade(160)
+                                        .build(),
+                                    contentDescription = pageTrack.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    // Degradado suave hacia el color de fondo (70% de portada o transición sutil)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(
+                                if (preferences.coverGradientEnabled) heroHeight * 0.62f
+                                else heroHeight * 0.24f
+                            )
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Transparent,
+                                        0.38f to backgroundColor.copy(
+                                            alpha = if (preferences.coverGradientEnabled) 0.34f else 0.15f
+                                        ),
+                                        0.74f to backgroundColor.copy(alpha = 0.85f),
+                                        1.0f to backgroundColor
+                                    )
+                                )
+                            )
+                    )
+
+                    // Bloque de letras integrado en el tercio inferior de la carátula (solo visible vía botón de Letras)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isLyricsVisible,
+                        enter = fadeIn(animationSpec = tween(durationMillis = 240)),
+                        exit = fadeOut(animationSpec = tween(durationMillis = 190)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    ) {
                         ZuneSyncedLyricsPanel(
                             track = track,
                             lyricsState = effectiveLyricsState,
                             positionMs = playback.positionMs,
                             preferences = preferences,
-                            fallbackStyleIndex = playback.currentIndex.coerceAtLeast(0),
+                            zoneHeight = lyricsZoneHeight,
                             onSeekTo = onSeekTo,
-                            onCloseLyrics = { showLyricsView = false },
-                            modifier = Modifier.fillMaxSize()
+                            onRetryLyrics = { latestOnRequestLyricsRefresh(true) }
                         )
-                    } else {
-                        val canSwipeRight = preferences.swipeRightAction != TrackSwipeAction.NONE
-                        val canSwipeLeft = preferences.swipeLeftAction != TrackSwipeAction.NONE
-                        val swipeOffset = artworkSwipeOffsetX.value
-                        val swipeProgress = (abs(swipeOffset) / horizontalThresholdPx).coerceIn(0f, 1f)
-                        val isThresholdReached = abs(swipeOffset) >= horizontalThresholdPx
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(
-                                    if (canSwipeRight || canSwipeLeft) {
-                                        Modifier.pointerInput(
-                                            track.id,
-                                            preferences.swipeRightAction,
-                                            preferences.swipeLeftAction
-                                        ) {
-                                            var crossedThresholdHaptic = false
-                                            detectHorizontalDragGestures(
-                                                onDragStart = {
-                                                    crossedThresholdHaptic = false
-                                                },
-                                                onHorizontalDrag = { change, dragAmount ->
-                                                    val candidate = artworkSwipeOffsetX.value + dragAmount * 0.72f
-                                                    val clamped = when {
-                                                        candidate > 0f && !canSwipeRight -> 0f
-                                                        candidate < 0f && !canSwipeLeft -> 0f
-                                                        else -> candidate.coerceIn(-maxHorizontalDragPx, maxHorizontalDragPx)
-                                                    }
-                                                    if (clamped != 0f) {
-                                                        change.consume()
-                                                    }
-                                                    if (!crossedThresholdHaptic && abs(clamped) >= horizontalThresholdPx) {
-                                                        crossedThresholdHaptic = true
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    } else if (crossedThresholdHaptic && abs(clamped) < horizontalThresholdPx * 0.7f) {
-                                                        crossedThresholdHaptic = false
-                                                    }
-                                                    coroutineScope.launch {
-                                                        artworkSwipeOffsetX.snapTo(clamped)
-                                                    }
-                                                },
-                                                onDragEnd = {
-                                                    val finalOffset = artworkSwipeOffsetX.value
-                                                    when {
-                                                        finalOffset >= horizontalThresholdPx && canSwipeRight -> {
-                                                            if (!crossedThresholdHaptic) {
-                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            }
-                                                            executeArtworkSwipeAction(preferences.swipeRightAction, true)
-                                                        }
-                                                        finalOffset <= -horizontalThresholdPx && canSwipeLeft -> {
-                                                            if (!crossedThresholdHaptic) {
-                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            }
-                                                            executeArtworkSwipeAction(preferences.swipeLeftAction, false)
-                                                        }
-                                                    }
-                                                    coroutineScope.launch {
-                                                        artworkSwipeOffsetX.animateTo(
-                                                            targetValue = 0f,
-                                                            animationSpec = spring(
-                                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                                stiffness = Spring.StiffnessMedium
-                                                            )
-                                                        )
-                                                    }
-                                                },
-                                                onDragCancel = {
-                                                    coroutineScope.launch {
-                                                        artworkSwipeOffsetX.animateTo(
-                                                            targetValue = 0f,
-                                                            animationSpec = spring(
-                                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                                stiffness = Spring.StiffnessMedium
-                                                            )
-                                                        )
-                                                    }
-                                                }
-                                            )
-                                        }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .then(
-                                    if (preferences.syncedLyricsEnabled) {
-                                        Modifier.clickable { showLyricsView = true }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .testTag("now_playing_artwork")
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        translationX = swipeOffset
-                                        rotationZ = (swipeOffset / maxHorizontalDragPx) * 2.2f
-                                    }
-                            ) {
-                                EditorialArtworkCanvas(
-                                    styleIndex = playback.currentIndex.coerceAtLeast(0),
-                                    modifier = Modifier.fillMaxSize()
-                                )
-
-                                if (!track.artworkUri.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(context)
-                                            .data(track.artworkUri)
-                                            .crossfade(true)
-                                            .build(),
-                                        contentDescription = track.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                            }
-
-                            // Degradado suave hacia el color de fondo (70% de portada o transición sutil)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(
-                                        if (preferences.coverGradientEnabled) heroHeight * 0.62f
-                                        else heroHeight * 0.24f
-                                    )
-                                    .align(Alignment.BottomCenter)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colorStops = arrayOf(
-                                                0.0f to Color.Transparent,
-                                                0.38f to backgroundColor.copy(
-                                                    alpha = if (preferences.coverGradientEnabled) 0.34f else 0.15f
-                                                ),
-                                                0.74f to backgroundColor.copy(alpha = 0.85f),
-                                                1.0f to backgroundColor
-                                            )
-                                        )
-                                    )
-                            )
-
-                            // Indicador visual sutil durante el deslizamiento horizontal de la carátula
-                            if (abs(swipeOffset) > 10f) {
-                                val isRight = swipeOffset > 0f
-                                val activeAction = if (isRight) {
-                                    preferences.swipeRightAction
-                                } else {
-                                    preferences.swipeLeftAction
-                                }
-                                if (activeAction != TrackSwipeAction.NONE) {
-                                    ArtworkSwipeFeedbackBadge(
-                                        action = activeAction,
-                                        isRightSwipe = isRight,
-                                        isFavorite = track.isFavorite,
-                                        progress = swipeProgress,
-                                        isArmed = isThresholdReached,
-                                        modifier = Modifier
-                                            .align(if (isRight) Alignment.CenterStart else Alignment.CenterEnd)
-                                            .padding(horizontal = 20.dp)
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -508,32 +572,54 @@ fun NowPlayingScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = track.title,
-                                fontFamily = ZuneEditorialTitleFamily,
-                                fontWeight = FontWeight.Thin,
-                                fontSize = 36.sp,
-                                lineHeight = 40.sp,
-                                letterSpacing = (-0.8).sp,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("now_playing_title")
-                            )
-                            Text(
-                                text = "${track.artist} · ${track.album}",
-                                fontFamily = ZuneBodyFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 15.sp,
-                                color = zuneColors.mutedMeta,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("now_playing_subtitle")
-                            )
+                        AnimatedContent(
+                            targetState = track,
+                            contentKey = { it.id },
+                            transitionSpec = {
+                                val goingNext = coverTransitionDirection >= 0
+                                val enter = slideInHorizontally(
+                                    animationSpec = tween(280, easing = FastOutSlowInEasing),
+                                    initialOffsetX = { width ->
+                                        if (goingNext) (width / 6) else -(width / 6)
+                                    }
+                                ) + fadeIn(tween(240, easing = FastOutSlowInEasing))
+                                val exit = slideOutHorizontally(
+                                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                    targetOffsetX = { width ->
+                                        if (goingNext) -(width / 6) else (width / 6)
+                                    }
+                                ) + fadeOut(tween(160, easing = FastOutSlowInEasing))
+                                enter togetherWith exit
+                            },
+                            label = "now_playing_metadata_transition",
+                            modifier = Modifier.weight(1f)
+                        ) { animatedMetaTrack ->
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = animatedMetaTrack.title,
+                                    fontFamily = ZuneEditorialTitleFamily,
+                                    fontWeight = FontWeight.Thin,
+                                    fontSize = 36.sp,
+                                    lineHeight = 40.sp,
+                                    letterSpacing = (-0.8).sp,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("now_playing_title")
+                                )
+                                Text(
+                                    text = "${animatedMetaTrack.artist} · ${animatedMetaTrack.album}",
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 15.sp,
+                                    color = zuneColors.mutedMeta,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("now_playing_subtitle")
+                                )
+                            }
                         }
 
                         val favoriteSurfaceColor = if (zuneColors.isDark) {
@@ -593,13 +679,13 @@ fun NowPlayingScreen(
                         isShuffleEnabled = playback.isShuffleEnabled,
                         repeatMode = playback.repeatMode,
                         onToggleShuffle = onToggleShuffle,
-                        onSkipPrevious = onSkipPrevious,
+                        onSkipPrevious = triggerSkipPrevious,
                         onTogglePlayPause = onTogglePlayPause,
-                        onSkipNext = onSkipNext,
+                        onSkipNext = triggerSkipNext,
                         onCycleRepeatMode = onCycleRepeatMode
                     )
 
-                    // Fila inferior: píldora de salida de audio (Bluetooth/Altavoz) + botón discreto Letras + botón circular Cola
+                    // Fila inferior: píldora de salida de audio (Altavoz/Bluetooth/Chromecast) + Letras + Cola
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -607,8 +693,21 @@ fun NowPlayingScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val effectiveOutputDevice = remember(audioOutputState, playback.isRemotePlayback, playback.activeOutputLabel) {
+                            if (playback.isRemotePlayback && audioOutputState.activeDevice.type != AudioOutputType.CAST) {
+                                AudioOutputDeviceInfo(
+                                    id = -9901,
+                                    name = playback.activeOutputLabel?.takeIf { it.isNotBlank() } ?: "Chromecast",
+                                    type = AudioOutputType.CAST,
+                                    isActive = true,
+                                    isRemoteCast = true
+                                )
+                            } else {
+                                audioOutputState.activeDevice
+                            }
+                        }
                         AudioOutputPill(
-                            device = audioOutputState.activeDevice,
+                            device = effectiveOutputDevice,
                             onClick = { showAudioOutputSheet = true }
                         )
 
@@ -682,15 +781,45 @@ fun NowPlayingScreen(
             queue = playback.queue,
             currentIndex = playback.currentIndex,
             isPlaying = playback.isPlaying,
+            swipeRightAction = preferences.swipeRightAction,
+            swipeLeftAction = preferences.swipeLeftAction,
             onSelectIndex = onSelectQueueIndex,
             onRemoveIndex = onRemoveQueueIndex,
+            onEnqueueTrack = onEnqueueTrack,
+            onPlayNextTrack = onPlayNextTrack,
+            onAddToPlaylist = { targetTrack ->
+                pendingQueueTrackForPlaylist = targetTrack
+            },
+            onToggleFavorite = onToggleFavorite,
             onDismiss = { showQueueSheet = false }
+        )
+    }
+
+    if (showCreatePlaylistSheet) {
+        CreateHybridPlaylistSheet(
+            availableTracks = playback.queue,
+            onCreate = onCreateHybridPlaylist,
+            onDismiss = { showCreatePlaylistSheet = false }
+        )
+    }
+
+    pendingQueueTrackForPlaylist?.let { targetTrack ->
+        AddToPlaylistPickerSheet(
+            track = targetTrack,
+            playlists = playlists,
+            onSelectPlaylist = { playlist -> onAddTrackToPlaylist(playlist, targetTrack) },
+            onCreateNewPlaylist = { showCreatePlaylistSheet = true },
+            onDismiss = { pendingQueueTrackForPlaylist = null }
         )
     }
 
     if (showAudioOutputSheet) {
         AudioOutputSheet(
             outputState = audioOutputState,
+            onStartCastDiscovery = onStartCastDiscovery,
+            onStopCastDiscovery = onStopCastDiscovery,
+            onSelectCastRoute = onSelectCastRoute,
+            onDisconnectCast = onDisconnectCast,
             onDismiss = { showAudioOutputSheet = false }
         )
     }
@@ -1045,88 +1174,44 @@ private fun AudioOutputPill(
     }
 }
 
-/**
- * Retroalimentación visual discreta mostrada únicamente mientras el usuario desliza horizontalmente
- * la carátula en `NowPlayingScreen` según `swipeRightAction` / `swipeLeftAction`.
- */
-@Composable
-private fun ArtworkSwipeFeedbackBadge(
-    action: TrackSwipeAction,
-    isRightSwipe: Boolean,
-    isFavorite: Boolean,
-    progress: Float,
-    isArmed: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val zuneColors = ZuneTheme.colors
-    val icon: ImageVector = when (action) {
-        TrackSwipeAction.TOGGLE_FAVORITE -> if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder
-        TrackSwipeAction.LIBRARY_TOGGLE -> if (isFavorite) Icons.Rounded.LibraryAddCheck else Icons.Rounded.LibraryAdd
-        TrackSwipeAction.ADD_TO_QUEUE -> Icons.AutoMirrored.Rounded.QueueMusic
-        TrackSwipeAction.PLAY_NEXT -> if (isRightSwipe) Icons.Rounded.SkipPrevious else Icons.Rounded.SkipNext
-        TrackSwipeAction.NONE -> Icons.Rounded.FavoriteBorder
-    }
-    val label: String = when (action) {
-        TrackSwipeAction.TOGGLE_FAVORITE -> stringResource(R.string.settings_swipe_action_favorite)
-        TrackSwipeAction.LIBRARY_TOGGLE -> stringResource(R.string.settings_swipe_action_library)
-        TrackSwipeAction.ADD_TO_QUEUE -> stringResource(R.string.settings_swipe_action_queue)
-        TrackSwipeAction.PLAY_NEXT -> stringResource(
-            if (isRightSwipe) R.string.content_desc_previous else R.string.content_desc_next
-        )
-        TrackSwipeAction.NONE -> ""
-    }
+private const val VIRTUAL_PAGER_HALF = 50_000
+private const val VIRTUAL_PAGER_COUNT = VIRTUAL_PAGER_HALF * 2
 
-    val containerColor = if (isArmed) {
-        MaterialTheme.colorScheme.primary
-    } else if (zuneColors.isDark) {
-        Color.Black.copy(alpha = 0.72f)
-    } else {
-        Color.White.copy(alpha = 0.90f)
-    }
-    val contentColor = if (isArmed) {
-        Color.White
-    } else {
-        MaterialTheme.colorScheme.onBackground
-    }
+private fun mapPageToQueueIndex(page: Int, queueSize: Int): Int {
+    if (queueSize <= 1) return 0
+    return ((page % queueSize) + queueSize) % queueSize
+}
 
-    Surface(
-        modifier = modifier
-            .graphicsLayer {
-                alpha = (0.25f + progress * 0.75f).coerceIn(0f, 1f)
-                val scale = if (isArmed) 1.06f else 0.92f + progress * 0.08f
-                scaleX = scale
-                scaleY = scale
-            }
-            .testTag(if (isRightSwipe) "now_playing_swipe_right_feedback" else "now_playing_swipe_left_feedback"),
-        shape = RoundedCornerShape(22.dp),
-        color = containerColor,
-        shadowElevation = if (isArmed) 10.dp else 4.dp,
-        border = BorderStroke(
-            width = 0.8.dp,
-            color = if (isArmed) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-        )
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = contentColor,
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = label,
-                fontFamily = ZuneBodyFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.5.sp,
-                color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+private fun centerVirtualPageFor(queueIndex: Int, queueSize: Int): Int {
+    if (queueSize <= 1) return 0
+    val safeIndex = queueIndex.coerceIn(0, queueSize - 1)
+    val base = VIRTUAL_PAGER_HALF - (VIRTUAL_PAGER_HALF % queueSize)
+    return base + safeIndex
+}
+
+private fun nearestVirtualPageFor(
+    currentPage: Int,
+    targetQueueIndex: Int,
+    queueSize: Int,
+    preferredDirection: Int
+): Int {
+    if (queueSize <= 1) return 0
+    val currentQueueIndex = mapPageToQueueIndex(currentPage, queueSize)
+    if (currentQueueIndex == targetQueueIndex) return currentPage
+    var delta = targetQueueIndex - currentQueueIndex
+    val half = queueSize / 2
+    if (delta > half) {
+        delta -= queueSize
+    } else if (delta < -half) {
+        delta += queueSize
+    } else if (queueSize % 2 == 0 && abs(delta) == half) {
+        delta = if (preferredDirection >= 0) half else -half
+    }
+    val candidate = currentPage + delta
+    return if (candidate in 1 until (VIRTUAL_PAGER_COUNT - 1)) {
+        candidate
+    } else {
+        centerVirtualPageFor(targetQueueIndex, queueSize)
     }
 }
 

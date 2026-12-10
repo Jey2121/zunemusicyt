@@ -15,15 +15,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,6 +37,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -105,6 +111,7 @@ import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 import com.example.ui.theme.ZuneThemeMode
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Pantalla Principal Zune (`HomeScreen`) con soporte completo para las 4 pestañas:
@@ -132,14 +139,18 @@ fun HomeScreen(
     onDeleteDownloadedTrack: (Track) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit = {},
     onOpenNowPlaying: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onEnqueueTrack: (Track) -> Unit,
+    onPlayNextTrack: (Track) -> Unit = {},
     onToggleFavorite: (String) -> Unit,
     onAudioPermissionResult: (Boolean) -> Unit,
     onClearStatusMessage: () -> Unit,
+    onNotifyMessage: (String) -> Unit = {},
     onRetryRecentlyPlayed: () -> Unit = onRefreshLocalLibrary,
+    onRetryMoodCategories: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
@@ -195,9 +206,11 @@ fun HomeScreen(
                     track = activeTrack,
                     playback = uiState.playback,
                     swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
+                    horizontalSwipeEnabled = preferences.miniPlayerSwipeGesturesEnabled,
                     onOpenNowPlaying = onOpenNowPlaying,
                     onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext
+                    onSkipNext = onSkipNext,
+                    onSkipPrevious = onSkipPrevious
                 )
             }
         }
@@ -214,7 +227,7 @@ fun HomeScreen(
                     bottom = innerPadding.calculateBottomPadding() + 18.dp
                 )
             ) {
-                // 1 y 2. Carrusel Hero automático + Header flotante + Bloque "Tu música" y Chips (intactos)
+                // 1 y 2. Carrusel Hero automático + Header flotante + Bloque "Tu música" (Slide 1 intacto) / Sugerencias inmersivas (Slides 2+) + Chips
                 item(key = "hero_and_editorial") {
                     HomeHeroCarousel(
                         slides = uiState.heroSlides,
@@ -222,8 +235,11 @@ fun HomeScreen(
                         onSettingsClick = onOpenSettings,
                         onPlaySuggestion = onPlayHeroSuggestion,
                         onCoverWallTileClick = onCoverWallTileClick,
-                        editorialFooterOverlay = {
-                            EditorialHeaderAndChips(
+                        coverWallHeaderOverlay = {
+                            EditorialCoverWallHeader()
+                        },
+                        tabChipsOverlay = {
+                            HomeTabChipsRow(
                                 selectedTab = activeTab,
                                 isOfflineMode = preferences.isOfflineMode,
                                 onSelectTab = onSelectTab
@@ -288,15 +304,10 @@ fun HomeScreen(
                         item(key = "moments_tab") {
                             MomentsTabContent(
                                 moods = uiState.moodMoments,
-                                loadingMoodId = uiState.loadingMoodId,
-                                activeMoodTitle = uiState.activeMoodTitle,
-                                activeMoodTracks = uiState.activeMoodTracks,
-                                activeTrackId = uiState.playback.currentTrack?.id,
-                                isPlaying = uiState.playback.isPlaying,
+                                isLoadingCategories = uiState.isLoadingMoodCategories,
+                                categoriesError = uiState.moodCategoriesError,
                                 onMoodClick = onMoodClick,
-                                onPlayMoodTrack = onPlayTrack,
-                                onRequestAddToPlaylist = { track -> pendingTrackForPlaylist = track },
-                                onDownloadOffline = onDownloadTrackOffline
+                                onRetryCategories = onRetryMoodCategories
                             )
                         }
                     }
@@ -313,6 +324,10 @@ fun HomeScreen(
                                 onPlayTrackFromPlaylist = { track, playlist ->
                                     onPlayTrack(track, playlist.tracks)
                                 },
+                                onEnqueueTrack = onEnqueueTrack,
+                                onPlayNextTrack = onPlayNextTrack,
+                                onRequestAddToPlaylist = { track -> pendingTrackForPlaylist = track },
+                                onToggleFavorite = onToggleFavorite,
                                 onRemoveTrackFromPlaylist = onRemoveTrackFromPlaylist,
                                 onDeletePlaylist = onDeletePlaylist
                             )
@@ -329,14 +344,18 @@ fun HomeScreen(
                                 hasAudioPermission = uiState.hasAudioPermission,
                                 activeTrackId = uiState.playback.currentTrack?.id,
                                 isPlaying = uiState.playback.isPlaying,
+                                swipeRightAction = preferences.swipeRightAction,
+                                swipeLeftAction = preferences.swipeLeftAction,
                                 onSelectFilter = onSelectLocalFilter,
                                 onRefreshClick = onRefreshLocalLibrary,
                                 onRequestPermission = { permissionLauncher.launch(audioPermission) },
                                 onPlayTrack = onPlayTrack,
                                 onEnqueueTrack = onEnqueueTrack,
+                                onPlayNextTrack = onPlayNextTrack,
                                 onRequestAddToPlaylist = { track -> pendingTrackForPlaylist = track },
                                 onToggleFavorite = onToggleFavorite,
-                                onDeleteDownload = onDeleteDownloadedTrack
+                                onDeleteDownload = onDeleteDownloadedTrack,
+                                onNotifyMessage = onNotifyMessage
                             )
                         }
                     }
@@ -365,17 +384,12 @@ fun HomeScreen(
 }
 
 @Composable
-private fun EditorialHeaderAndChips(
-    selectedTab: HomeTab,
-    isOfflineMode: Boolean,
-    onSelectTab: (HomeTab) -> Unit
-) {
+private fun EditorialCoverWallHeader() {
     val zuneColors = ZuneTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 4.dp),
+            .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
@@ -393,43 +407,49 @@ private fun EditorialHeaderAndChips(
             fontSize = 14.sp,
             color = zuneColors.mutedMeta
         )
+    }
+}
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+@Composable
+private fun HomeTabChipsRow(
+    selectedTab: HomeTab,
+    isOfflineMode: Boolean,
+    onSelectTab: (HomeTab) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        HomePillChip(
+            label = stringResource(R.string.home_tab_music),
+            selected = selectedTab == HomeTab.MUSIC,
+            onClick = { onSelectTab(HomeTab.MUSIC) },
+            testTag = "home_tab_music"
+        )
+        if (!isOfflineMode) {
             HomePillChip(
-                label = stringResource(R.string.home_tab_music),
-                selected = selectedTab == HomeTab.MUSIC,
-                onClick = { onSelectTab(HomeTab.MUSIC) },
-                testTag = "home_tab_music"
-            )
-            if (!isOfflineMode) {
-                HomePillChip(
-                    label = stringResource(R.string.home_tab_moments),
-                    selected = selectedTab == HomeTab.MOMENTOS,
-                    onClick = { onSelectTab(HomeTab.MOMENTOS) },
-                    testTag = "home_tab_momentos"
-                )
-            }
-            HomePillChip(
-                label = stringResource(R.string.home_tab_playlists),
-                selected = selectedTab == HomeTab.PLAYLISTS,
-                onClick = { onSelectTab(HomeTab.PLAYLISTS) },
-                testTag = "home_tab_playlists"
-            )
-            HomePillChip(
-                label = stringResource(R.string.home_tab_local),
-                selected = selectedTab == HomeTab.LOCAL,
-                onClick = { onSelectTab(HomeTab.LOCAL) },
-                testTag = "home_tab_local"
+                label = stringResource(R.string.home_tab_moments),
+                selected = selectedTab == HomeTab.MOMENTOS,
+                onClick = { onSelectTab(HomeTab.MOMENTOS) },
+                testTag = "home_tab_momentos"
             )
         }
+        HomePillChip(
+            label = stringResource(R.string.home_tab_playlists),
+            selected = selectedTab == HomeTab.PLAYLISTS,
+            onClick = { onSelectTab(HomeTab.PLAYLISTS) },
+            testTag = "home_tab_playlists"
+        )
+        HomePillChip(
+            label = stringResource(R.string.home_tab_local),
+            selected = selectedTab == HomeTab.LOCAL,
+            onClick = { onSelectTab(HomeTab.LOCAL) },
+            testTag = "home_tab_local"
+        )
     }
 }
 
@@ -440,7 +460,7 @@ private fun HomePillChip(
     onClick: () -> Unit,
     testTag: String
 ) {
-    val activeFill = Color(0xFFB8006D)
+    val activeFill = ZuneTheme.colors.accentColor.deepColor
     val inactiveFill = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
     Surface(
         modifier = Modifier
@@ -595,40 +615,76 @@ private fun RecentlyPlayedSection(
                 }
             }
             else -> {
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val columnWidth = (maxWidth * 0.84f).coerceIn(272.dp, 360.dp)
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                val pagerState = rememberPagerState(
+                    initialPage = 0,
+                    pageCount = { columns.size }
+                )
+
+                LaunchedEffect(columns.size) {
+                    if (columns.isNotEmpty() && pagerState.currentPage >= columns.size) {
+                        pagerState.scrollToPage(columns.lastIndex)
+                    }
+                }
+
+                val strictFlingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    pagerSnapDistance = PagerSnapDistance.atMost(1),
+                    snapPositionalThreshold = 0.25f,
+                    snapAnimationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+
+                HorizontalPager(
+                    state = pagerState,
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    pageSpacing = 12.dp,
+                    beyondViewportPageCount = 1,
+                    verticalAlignment = Alignment.Top,
+                    userScrollEnabled = columns.size > 1,
+                    flingBehavior = strictFlingBehavior,
+                    key = { colIndex ->
+                        val colTracks = columns.getOrNull(colIndex).orEmpty()
+                        "col_${colIndex}_${colTracks.joinToString("_") { it.id }}"
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_recently_played_pager")
+                ) { colIndex ->
+                    val columnTracks = columns.getOrNull(colIndex).orEmpty()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_recently_played_column_$colIndex"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Top)
                     ) {
-                        itemsIndexed(
-                            items = columns,
-                            key = { colIndex, columnTracks ->
-                                "col_${colIndex}_${columnTracks.joinToString("_") { it.id }}"
-                            }
-                        ) { colIndex, columnTracks ->
-                            Column(
-                                modifier = Modifier.width(columnWidth),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                columnTracks.forEachIndexed { rowIndex, track ->
-                                    val isCurrent = track.id == activeTrackId
-                                    RecentTrackRow(
-                                        track = track,
-                                        fallbackStyleIndex = colIndex * 3 + rowIndex,
-                                        isActive = isCurrent,
-                                        isPlaying = isCurrent && isPlaying,
-                                        onClick = { onTrackClick(track) },
-                                        onEnqueue = { onEnqueueTrack(track) },
-                                        onAddToPlaylist = { onAddToPlaylist(track) },
-                                        onDownloadOffline = if (track.isRemote) {
-                                            { onDownloadOffline(track) }
-                                        } else null,
-                                        onToggleFavorite = { onToggleFavorite(track.id) }
-                                    )
-                                }
-                            }
+                        columnTracks.forEachIndexed { rowIndex, track ->
+                            val isCurrent = track.id == activeTrackId
+                            RecentTrackRow(
+                                track = track,
+                                fallbackStyleIndex = colIndex * 3 + rowIndex,
+                                isActive = isCurrent,
+                                isPlaying = isCurrent && isPlaying,
+                                onClick = { onTrackClick(track) },
+                                onEnqueue = { onEnqueueTrack(track) },
+                                onAddToPlaylist = { onAddToPlaylist(track) },
+                                onDownloadOffline = if (track.isRemote) {
+                                    { onDownloadOffline(track) }
+                                } else null,
+                                onToggleFavorite = { onToggleFavorite(track.id) }
+                            )
+                        }
+
+                        // Relleno invisible para conservar la altura uniforme del contenedor
+                        // manteniendo las canciones de la última columna alineadas en la parte superior
+                        val missingSlots = (3 - columnTracks.size).coerceAtLeast(0)
+                        repeat(missingSlots) {
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(RECENT_TRACK_ROW_MIN_HEIGHT)
+                            )
                         }
                     }
                 }
@@ -636,6 +692,8 @@ private fun RecentlyPlayedSection(
         }
     }
 }
+
+private val RECENT_TRACK_ROW_MIN_HEIGHT = 64.dp
 
 @Composable
 private fun RecentlyPlayedSkeletonCarousel() {
@@ -651,64 +709,54 @@ private fun RecentlyPlayedSkeletonCarousel() {
     )
     val placeholderColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = shimmerAlpha)
 
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val columnWidth = (maxWidth * 0.84f).coerceIn(272.dp, 360.dp)
-        LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("home_recently_played_loading"),
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            userScrollEnabled = false
-        ) {
-            items(2) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .testTag("home_recently_played_loading"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        repeat(3) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = RECENT_TRACK_ROW_MIN_HEIGHT)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(placeholderColor)
+                )
                 Column(
-                    modifier = Modifier.width(columnWidth),
+                    modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    repeat(3) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(placeholderColor)
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.68f)
-                                        .height(14.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(placeholderColor)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.48f)
-                                        .height(11.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(placeholderColor)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .width(36.dp)
-                                    .height(11.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(placeholderColor)
-                            )
-                        }
-                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.68f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(placeholderColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.48f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(placeholderColor)
+                    )
                 }
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(11.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(placeholderColor)
+                )
             }
         }
     }
@@ -740,6 +788,7 @@ private fun RecentTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = RECENT_TRACK_ROW_MIN_HEIGHT)
             .clip(RoundedCornerShape(18.dp))
             .background(rowBackground)
             .clickable(onClick = onClick)
@@ -1010,13 +1059,15 @@ private fun HomeArtistsSection(
 }
 
 @Composable
-private fun FloatingZuneMiniPlayer(
+internal fun FloatingZuneMiniPlayer(
     track: Track,
     playback: PlaybackUiState,
     swipeUpEnabled: Boolean,
+    horizontalSwipeEnabled: Boolean = true,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onSkipNext: () -> Unit
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -1030,13 +1081,26 @@ private fun FloatingZuneMiniPlayer(
         Color(0xFFF7F5F8)
     }
 
+    val latestOnOpenNowPlaying by rememberUpdatedState(onOpenNowPlaying)
+    val latestOnSkipNext by rememberUpdatedState(onSkipNext)
+    val latestOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
+
     val miniDragOffsetY = remember { Animatable(0f) }
+    val miniDragOffsetX = remember { Animatable(0f) }
     val swipeUpThresholdPx = with(density) { 40.dp.toPx() }
     val maxMiniLiftPx = with(density) { 58.dp.toPx() }
+    val swipeHorizontalThresholdPx = with(density) { 56.dp.toPx() }
+    val maxHorizontalDragPx = with(density) { 88.dp.toPx() }
 
     LaunchedEffect(swipeUpEnabled) {
         if (!swipeUpEnabled && miniDragOffsetY.value != 0f) {
             miniDragOffsetY.snapTo(0f)
+        }
+    }
+
+    LaunchedEffect(horizontalSwipeEnabled) {
+        if (!horizontalSwipeEnabled && miniDragOffsetX.value != 0f) {
+            miniDragOffsetX.snapTo(0f)
         }
     }
 
@@ -1053,6 +1117,11 @@ private fun FloatingZuneMiniPlayer(
                 .widthIn(max = 600.dp)
                 .graphicsLayer {
                     translationY = if (swipeUpEnabled) miniDragOffsetY.value else 0f
+                    translationX = if (horizontalSwipeEnabled) miniDragOffsetX.value else 0f
+                    if (horizontalSwipeEnabled && miniDragOffsetX.value != 0f) {
+                        val dragProgress = (abs(miniDragOffsetX.value) / maxHorizontalDragPx).coerceIn(0f, 1f)
+                        alpha = 1f - (dragProgress * 0.12f)
+                    }
                 }
                 .clip(RoundedCornerShape(18.dp))
                 .clickable(
@@ -1061,7 +1130,7 @@ private fun FloatingZuneMiniPlayer(
                 )
                 .then(
                     if (swipeUpEnabled) {
-                        Modifier.pointerInput(swipeUpEnabled, onOpenNowPlaying) {
+                        Modifier.pointerInput(swipeUpEnabled) {
                             var triggeredInGesture = false
                             detectVerticalDragGestures(
                                 onDragStart = {
@@ -1079,7 +1148,7 @@ private fun FloatingZuneMiniPlayer(
                                     if (!triggeredInGesture && next <= -swipeUpThresholdPx) {
                                         triggeredInGesture = true
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onOpenNowPlaying()
+                                        latestOnOpenNowPlaying()
                                         coroutineScope.launch {
                                             miniDragOffsetY.animateTo(
                                                 targetValue = 0f,
@@ -1094,7 +1163,7 @@ private fun FloatingZuneMiniPlayer(
                                 onDragEnd = {
                                     if (!triggeredInGesture && miniDragOffsetY.value <= -swipeUpThresholdPx * 0.8f) {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onOpenNowPlaying()
+                                        latestOnOpenNowPlaying()
                                     }
                                     coroutineScope.launch {
                                         miniDragOffsetY.animateTo(
@@ -1109,6 +1178,70 @@ private fun FloatingZuneMiniPlayer(
                                 onDragCancel = {
                                     coroutineScope.launch {
                                         miniDragOffsetY.animateTo(0f)
+                                    }
+                                }
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+                .then(
+                    if (horizontalSwipeEnabled) {
+                        Modifier.pointerInput(horizontalSwipeEnabled) {
+                            var thresholdTickTriggered = false
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    thresholdTickTriggered = false
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val resistance = if (abs(miniDragOffsetX.value) >= swipeHorizontalThresholdPx) {
+                                        0.32f
+                                    } else {
+                                        0.72f
+                                    }
+                                    val nextX = (miniDragOffsetX.value + dragAmount * resistance)
+                                        .coerceIn(-maxHorizontalDragPx, maxHorizontalDragPx)
+                                    if (!thresholdTickTriggered && abs(nextX) >= swipeHorizontalThresholdPx) {
+                                        thresholdTickTriggered = true
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    coroutineScope.launch {
+                                        miniDragOffsetX.snapTo(nextX)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val finalOffset = miniDragOffsetX.value
+                                    when {
+                                        finalOffset <= -swipeHorizontalThresholdPx -> {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            latestOnSkipNext()
+                                        }
+                                        finalOffset >= swipeHorizontalThresholdPx -> {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            latestOnSkipPrevious()
+                                        }
+                                    }
+                                    coroutineScope.launch {
+                                        miniDragOffsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
+                                    }
+                                },
+                                onDragCancel = {
+                                    coroutineScope.launch {
+                                        miniDragOffsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
                                     }
                                 }
                             )
