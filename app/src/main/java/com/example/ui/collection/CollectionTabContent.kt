@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -44,77 +44,57 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.example.R
 import com.example.ui.home.EditorialArtworkCanvas
-import com.example.ui.home.HomeUiState
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 import com.example.ui.theme.ZuneThemeMode
 
 /**
- * Pestaña "Colección" rediseñada en `HomeScreen`:
+ * Extensión virtualizada de [LazyListScope] para la pestaña "Colección" en `HomeScreen`:
  * - Barra superior de filtros tipo píldora con únicamente: "Todo", "Historial" y "Géneros".
  * - Cuadrícula 2x2: Canciones, Listas de reproducción, Álbumes y Artistas.
  * - Dos tarjetas anchas inferiores: Añadido recientemente y Tus "me gusta".
- * Totalmente adaptada a los temas Claro, Pizarra y AMOLED y al gradiente Zono (`#EC008C` -> `#F7941D`).
+ * Cada fila/tarjeta se emite como un ítem independiente con `key` y `contentType` estable.
  */
-@Composable
-fun CollectionTabContent(
-    uiState: HomeUiState,
-    isOfflineMode: Boolean,
-    onOpenCategory: (CollectionCategory) -> Unit,
-    modifier: Modifier = Modifier
+fun LazyListScope.collectionTabItems(
+    overview: CollectionOverviewData,
+    onOpenCategory: (CollectionCategory) -> Unit
 ) {
-    val overview = remember(
-        uiState.localTracks,
-        uiState.downloadedEntries,
-        uiState.playlists,
-        uiState.artists,
-        uiState.favoriteTracks,
-        uiState.listeningHistory,
-        uiState.recentlyPlayed,
-        uiState.moodMoments,
-        isOfflineMode
+    // 1. Barra superior de filtros tipo píldora (únicamente "Todo", "Historial" y "Géneros")
+    item(
+        key = "collection_filter_bar",
+        contentType = "collection_filter_bar"
     ) {
-        buildCollectionOverviewData(uiState = uiState, isOfflineMode = isOfflineMode)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .testTag("home_collection_tab_content")
+        ) {
+            CollectionFilterPillBar(
+                onSelectAll = { /* Ya estamos en la vista general "Todo" */ },
+                onOpenHistory = { onOpenCategory(CollectionCategory.HISTORY) },
+                onOpenGenres = { onOpenCategory(CollectionCategory.GENRES) }
+            )
+        }
     }
 
-    val songsCovers = remember(overview.allSongs) {
-        overview.allSongs.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(2)
-    }
-    val playlistCovers = remember(overview.playlists) {
-        overview.playlists.flatMap { it.coverUris }.distinct().take(2)
-    }
-    val albumCovers = remember(overview.albums) {
-        overview.albums.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(2)
-    }
-    val artistAvatars = remember(overview.artists) {
-        overview.artists.mapNotNull { it.avatarUrl?.takeIf(String::isNotBlank) }.distinct().take(2)
-    }
-    val recentAddedCovers = remember(overview.recentlyAdded) {
-        overview.recentlyAdded.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(2)
-    }
-    val likedBackCover = remember(overview.likedSongs, overview.allSongs) {
-        overview.likedSongs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
-            ?: overview.allSongs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .testTag("home_collection_tab_content"),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    // 2. Cuadrícula 2x2: Fila 1 (Canciones + Listas de reproducción)
+    item(
+        key = "collection_grid_row_1",
+        contentType = "collection_grid_row"
     ) {
-        // 1. Barra superior de filtros tipo píldora (únicamente "Todo", "Historial" y "Géneros")
-        CollectionFilterPillBar(
-            onSelectAll = { /* Ya estamos en la vista general "Todo" */ },
-            onOpenHistory = { onOpenCategory(CollectionCategory.HISTORY) },
-            onOpenGenres = { onOpenCategory(CollectionCategory.GENRES) }
-        )
+        val songsCovers = remember(overview.allSongs) {
+            overview.allSongs.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(2)
+        }
+        val playlistCovers = remember(overview.playlists) {
+            overview.playlists.flatMap { it.coverUris }.distinct().take(2)
+        }
 
-        // 2. Cuadrícula 2x2: Fila 1 (Canciones + Listas de reproducción)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             CollectionSummaryCard(
@@ -149,10 +129,24 @@ fun CollectionTabContent(
                 )
             }
         }
+    }
 
-        // 3. Cuadrícula 2x2: Fila 2 (Álbumes + Artistas)
+    // 3. Cuadrícula 2x2: Fila 2 (Álbumes + Artistas)
+    item(
+        key = "collection_grid_row_2",
+        contentType = "collection_grid_row"
+    ) {
+        val albumCovers = remember(overview.albums) {
+            overview.albums.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(2)
+        }
+        val artistAvatars = remember(overview.artists) {
+            overview.artists.mapNotNull { it.avatarUrl?.takeIf(String::isNotBlank) }.distinct().take(2)
+        }
+
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             CollectionSummaryCard(
@@ -186,14 +180,24 @@ fun CollectionTabContent(
                 )
             }
         }
+    }
 
-        // 4. Tarjeta ancha inferior 1: Añadido recientemente
+    // 4. Tarjeta ancha inferior 1: Añadido recientemente
+    item(
+        key = "collection_wide_recently_added",
+        contentType = "collection_wide_card"
+    ) {
+        val recentAddedCovers = remember(overview.recentlyAdded) {
+            overview.recentlyAdded.mapNotNull { it.artworkUri?.takeIf(String::isNotBlank) }.distinct().take(2)
+        }
+
         CollectionSummaryCard(
             title = stringResource(R.string.collection_recently_added),
             count = overview.recentlyAdded.size,
             onClick = { onOpenCategory(CollectionCategory.RECENTLY_ADDED) },
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 14.dp)
                 .height(126.dp)
                 .testTag("collection_card_recently_added")
         ) {
@@ -203,14 +207,25 @@ fun CollectionTabContent(
                 isWide = true
             )
         }
+    }
 
-        // 5. Tarjeta ancha inferior 2: Tus "me gusta"
+    // 5. Tarjeta ancha inferior 2: Tus "me gusta"
+    item(
+        key = "collection_wide_liked_songs",
+        contentType = "collection_wide_card"
+    ) {
+        val likedBackCover = remember(overview.likedSongs, overview.allSongs) {
+            overview.likedSongs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                ?: overview.allSongs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+        }
+
         CollectionSummaryCard(
             title = stringResource(R.string.collection_liked_songs),
             count = overview.likedSongs.size,
             onClick = { onOpenCategory(CollectionCategory.LIKED_SONGS) },
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 14.dp)
                 .height(126.dp)
                 .testTag("collection_card_liked_songs")
         ) {
@@ -430,14 +445,18 @@ private fun StackedTiltedThumbnails(
         }
 
         // Miniatura frontal inclinada ligeramente a la derecha
+        val frontBorderColor = if (ZuneTheme.colors.isDark) {
+            Color.White.copy(alpha = 0.20f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+        }
         Box(
             modifier = Modifier
                 .offset(x = (-4).dp, y = 8.dp)
                 .rotate(5f)
                 .size(thumbSize)
-                .shadow(6.dp, thumbShape, clip = false)
                 .clip(thumbShape)
-                .border(0.75.dp, Color.White.copy(alpha = 0.16f), thumbShape)
+                .border(1.dp, frontBorderColor, thumbShape)
         ) {
             EditorialArtworkCanvas(
                 styleIndex = fallbackStyleStart,
@@ -502,13 +521,17 @@ private fun StackedCircularArtistThumbnails(
         }
 
         // Avatar frontal circular superpuesto
+        val avatarBorderColor = if (ZuneTheme.colors.isDark) {
+            Color.White.copy(alpha = 0.24f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
         Box(
             modifier = Modifier
                 .offset(x = (-4).dp, y = 10.dp)
                 .size(62.dp)
-                .shadow(6.dp, CircleShape, clip = false)
                 .clip(CircleShape)
-                .border(1.5.dp, MaterialTheme.colorScheme.surface.copy(alpha = 0.35f), CircleShape)
+                .border(1.5.dp, avatarBorderColor, CircleShape)
         ) {
             EditorialArtworkCanvas(
                 styleIndex = fallbackStyleStart,
@@ -585,10 +608,9 @@ private fun LikedSongsStackedThumbnails(
                 .offset(x = (-4).dp, y = 8.dp)
                 .rotate(6f)
                 .size(80.dp)
-                .shadow(8.dp, thumbShape, clip = false)
                 .clip(thumbShape)
                 .background(zonoHeartGradient)
-                .border(0.8.dp, Color.White.copy(alpha = 0.25f), thumbShape),
+                .border(1.dp, Color.White.copy(alpha = 0.28f), thumbShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(

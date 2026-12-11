@@ -3,8 +3,6 @@ package com.example.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.preferences.TrackSwipeAction
+import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneTheme
 
@@ -144,6 +143,8 @@ fun SwipeableTrackRow(
                 dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
             val isDestructive = activeAction == TrackSwipeAction.REMOVE_ITEM
 
+            val animConfig = LocalAnimationConfig.current
+
             val targetBgColor = when {
                 activeAction == TrackSwipeAction.NONE -> Color.Transparent
                 isDestructive && !canRemove -> MaterialTheme.colorScheme.surfaceContainerHighest
@@ -154,7 +155,7 @@ fun SwipeableTrackRow(
             }
             val animatedBgColor by animateColorAsState(
                 targetValue = targetBgColor,
-                animationSpec = tween(durationMillis = 160),
+                animationSpec = animConfig.scaledTween(160),
                 label = "swipe_track_bg_color"
             )
 
@@ -168,13 +169,13 @@ fun SwipeableTrackRow(
             }
             val animatedContentColor by animateColorAsState(
                 targetValue = targetContentColor,
-                animationSpec = tween(durationMillis = 160),
+                animationSpec = animConfig.scaledTween(160),
                 label = "swipe_track_content_color"
             )
 
             val iconScale by animateFloatAsState(
                 targetValue = if (isArmed) 1.12f else 0.92f,
-                animationSpec = spring(
+                animationSpec = animConfig.scaledSpring(
                     dampingRatio = Spring.DampingRatioMediumBouncy,
                     stiffness = Spring.StiffnessMedium
                 ),

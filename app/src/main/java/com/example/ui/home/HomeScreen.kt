@@ -4,20 +4,28 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.DraggableAnchors
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.animateTo
+import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -83,17 +91,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -119,16 +124,33 @@ import com.example.domain.model.Track
 import com.example.domain.model.TrackSource
 import com.example.playback.LocalPlaybackPositionFlow
 import com.example.ui.collection.CollectionCategory
-import com.example.ui.collection.CollectionTabContent
+import com.example.ui.collection.buildCollectionOverviewData
+import com.example.ui.collection.collectionTabItems
 import com.example.ui.theme.LocalAnimationConfig
+import com.example.ui.theme.LocalIsObscuredByPlayer
+import com.example.ui.theme.LocalNowPlayingSharedScopeTag
+import com.example.ui.theme.LocalSharedTransitionScope
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 import com.example.ui.theme.ZuneThemeMode
-import kotlinx.coroutines.Job
+import com.example.ui.theme.nowPlayingSharedArtworkKey
+import com.example.ui.theme.rememberIsLifecycleResumed
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+private enum class MiniPlayerHorizontalAnchor {
+    Previous,
+    Center,
+    Next
+}
+
+private enum class MiniPlayerVerticalAnchor {
+    Collapsed,
+    Expanded
+}
 
 /**
  * Pantalla Principal Zune (`HomeScreen`) con soporte completo para las 4 pestañas:
@@ -170,6 +192,7 @@ fun HomeScreen(
     onRetryMostPlayed: () -> Unit = {},
     onRetryMoodCategories: () -> Unit = {},
     onOpenCollectionCategory: (CollectionCategory) -> Unit = {},
+    isObscuredByPlayer: Boolean = LocalIsObscuredByPlayer.current,
     modifier: Modifier = Modifier
 ) {
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
@@ -217,6 +240,31 @@ fun HomeScreen(
             uiState.activeMoodTracks).distinctBy { it.id }
     }
 
+    val localQueue = remember(uiState.filteredOfflineEntries) {
+        uiState.filteredOfflineEntries.map { it.track }
+    }
+    val collectionOverview = remember(
+        activeTab,
+        uiState.localTracks,
+        uiState.downloadedEntries,
+        uiState.playlists,
+        uiState.artists,
+        uiState.favoriteTracks,
+        uiState.listeningHistory,
+        uiState.recentlyPlayed,
+        uiState.moodMoments,
+        preferences.isOfflineMode
+    ) {
+        if (activeTab == HomeTab.PLAYLISTS) {
+            buildCollectionOverviewData(
+                uiState = uiState,
+                isOfflineMode = preferences.isOfflineMode
+            )
+        } else {
+            null
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -258,7 +306,7 @@ fun HomeScreen(
                 item(key = "hero_and_editorial", contentType = "home_hero") {
                     HomeHeroCarousel(
                         slides = uiState.heroSlides,
-                        isViewportVisible = isHeroVisible,
+                        isViewportVisible = isHeroVisible && !isObscuredByPlayer,
                         onSearchClick = onOpenSearch,
                         onSettingsClick = onOpenSettings,
                         onPlaySuggestion = onPlayHeroSuggestion,
@@ -322,15 +370,23 @@ fun HomeScreen(
                             val effectiveMostPlayed = remember(
                                 uiState.mostPlayedTracks,
                                 uiState.allOfflineEntries,
+                                uiState.recentlyPlayed,
                                 preferences.isOfflineMode
                             ) {
                                 val primary = uiState.mostPlayedTracks.filter(::isIndividualRecentTrack)
-                                if (primary.isNotEmpty() || !preferences.isOfflineMode) {
-                                    primary
-                                } else {
-                                    uiState.allOfflineEntries
+                                when {
+                                    primary.isNotEmpty() -> primary
+                                    preferences.isOfflineMode -> uiState.allOfflineEntries
                                         .map { it.track }
                                         .filter(::isIndividualRecentTrack)
+                                        .take(18)
+                                    else -> uiState.recentlyPlayed
+                                        .filter(::isIndividualRecentTrack)
+                                        .ifEmpty {
+                                            uiState.allOfflineEntries
+                                                .map { it.track }
+                                                .filter(::isIndividualRecentTrack)
+                                        }
                                         .take(18)
                                 }
                             }
@@ -338,7 +394,7 @@ fun HomeScreen(
                                 tracks = effectiveMostPlayed,
                                 activeTrackId = uiState.playback.currentTrack?.id,
                                 isPlaying = uiState.playback.isPlaying,
-                                isLoading = (uiState.isLoadingMostPlayed || uiState.isLoadingFeed) && effectiveMostPlayed.isEmpty(),
+                                isLoading = uiState.isLoadingMostPlayed && effectiveMostPlayed.isEmpty(),
                                 isOfflineMode = preferences.isOfflineMode,
                                 onTrackClick = { track -> onPlayTrack(track, effectiveMostPlayed) },
                                 onEnqueueTrack = onEnqueueTrack,
@@ -366,51 +422,47 @@ fun HomeScreen(
                     }
 
                     HomeTab.MOMENTOS -> {
-                        item(key = "moments_tab", contentType = "moments_tab") {
-                            MomentsTabContent(
-                                moods = uiState.moodMoments,
-                                isLoadingCategories = uiState.isLoadingMoodCategories,
-                                categoriesError = uiState.moodCategoriesError,
-                                onMoodClick = onMoodClick,
-                                onRetryCategories = onRetryMoodCategories
-                            )
-                        }
+                        momentsTabItems(
+                            moods = uiState.moodMoments,
+                            isLoadingCategories = uiState.isLoadingMoodCategories,
+                            categoriesError = uiState.moodCategoriesError,
+                            onMoodClick = onMoodClick,
+                            onRetryCategories = onRetryMoodCategories
+                        )
                     }
 
                     HomeTab.PLAYLISTS -> {
-                        item(key = "collection_tab", contentType = "collection_tab") {
-                            CollectionTabContent(
-                                uiState = uiState,
-                                isOfflineMode = preferences.isOfflineMode,
+                        collectionOverview?.let { overview ->
+                            collectionTabItems(
+                                overview = overview,
                                 onOpenCategory = onOpenCollectionCategory
                             )
                         }
                     }
 
                     HomeTab.LOCAL -> {
-                        item(key = "local_tab", contentType = "local_tab") {
-                            LocalTabContent(
-                                entries = uiState.filteredOfflineEntries,
-                                totalDeviceCount = uiState.localTracks.size,
-                                totalDownloadCount = uiState.downloadedEntries.size,
-                                selectedFilter = uiState.localFilter,
-                                hasAudioPermission = uiState.hasAudioPermission,
-                                activeTrackId = uiState.playback.currentTrack?.id,
-                                isPlaying = uiState.playback.isPlaying,
-                                swipeRightAction = preferences.swipeRightAction,
-                                swipeLeftAction = preferences.swipeLeftAction,
-                                onSelectFilter = onSelectLocalFilter,
-                                onRefreshClick = onRefreshLocalLibrary,
-                                onRequestPermission = { permissionLauncher.launch(audioPermission) },
-                                onPlayTrack = onPlayTrack,
-                                onEnqueueTrack = onEnqueueTrack,
-                                onPlayNextTrack = onPlayNextTrack,
-                                onRequestAddToPlaylist = { track -> pendingTrackForPlaylist = track },
-                                onToggleFavorite = onToggleFavorite,
-                                onDeleteDownload = onDeleteDownloadedTrack,
-                                onNotifyMessage = onNotifyMessage
-                            )
-                        }
+                        localTabItems(
+                            entries = uiState.filteredOfflineEntries,
+                            queue = localQueue,
+                            totalDeviceCount = uiState.localTracks.size,
+                            totalDownloadCount = uiState.downloadedEntries.size,
+                            selectedFilter = uiState.localFilter,
+                            hasAudioPermission = uiState.hasAudioPermission,
+                            activeTrackId = uiState.playback.currentTrack?.id,
+                            isPlaying = uiState.playback.isPlaying,
+                            swipeRightAction = preferences.swipeRightAction,
+                            swipeLeftAction = preferences.swipeLeftAction,
+                            onSelectFilter = onSelectLocalFilter,
+                            onRefreshClick = onRefreshLocalLibrary,
+                            onRequestPermission = { permissionLauncher.launch(audioPermission) },
+                            onPlayTrack = onPlayTrack,
+                            onEnqueueTrack = onEnqueueTrack,
+                            onPlayNextTrack = onPlayNextTrack,
+                            onRequestAddToPlaylist = { track -> pendingTrackForPlaylist = track },
+                            onToggleFavorite = onToggleFavorite,
+                            onDeleteDownload = onDeleteDownloadedTrack,
+                            onNotifyMessage = onNotifyMessage
+                        )
                     }
                 }
             }
@@ -890,7 +942,10 @@ private fun RecentTrackCarouselCard(
 @Composable
 private fun RecentlyPlayedSkeletonCarousel() {
     val animConfig = LocalAnimationConfig.current
-    val shimmerAlpha = if (animConfig.enabled) {
+    val isObscured = LocalIsObscuredByPlayer.current
+    val isResumed = rememberIsLifecycleResumed()
+    val staticAlpha = remember { mutableFloatStateOf(0.4f) }
+    val shimmerAlphaState: androidx.compose.runtime.State<Float> = if (animConfig.enabled && !isObscured && isResumed) {
         val transition = rememberInfiniteTransition(label = "recent_skeleton_pulse")
         transition.animateFloat(
             initialValue = 0.25f,
@@ -900,21 +955,26 @@ private fun RecentlyPlayedSkeletonCarousel() {
                 repeatMode = RepeatMode.Reverse
             ),
             label = "recent_skeleton_alpha"
-        ).value
+        )
     } else {
-        0.4f
+        staticAlpha
     }
-    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = shimmerAlpha)
+    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant
 
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer { alpha = shimmerAlphaState.value }
             .testTag("home_recently_played_loading"),
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         userScrollEnabled = false
     ) {
-        items(3) {
+        items(
+            count = 3,
+            key = { index -> "recent_skeleton_$index" },
+            contentType = { "recent_skeleton_card" }
+        ) {
             Column(
                 modifier = Modifier.width(156.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1312,7 +1372,10 @@ private fun MostPlayedRankedTrackRow(
 @Composable
 private fun MostPlayedSkeletonColumns() {
     val animConfig = LocalAnimationConfig.current
-    val shimmerAlpha = if (animConfig.enabled) {
+    val isObscured = LocalIsObscuredByPlayer.current
+    val isResumed = rememberIsLifecycleResumed()
+    val staticAlpha = remember { mutableFloatStateOf(0.4f) }
+    val shimmerAlphaState: androidx.compose.runtime.State<Float> = if (animConfig.enabled && !isObscured && isResumed) {
         val transition = rememberInfiniteTransition(label = "most_played_skeleton_pulse")
         transition.animateFloat(
             initialValue = 0.25f,
@@ -1322,16 +1385,17 @@ private fun MostPlayedSkeletonColumns() {
                 repeatMode = RepeatMode.Reverse
             ),
             label = "most_played_skeleton_alpha"
-        ).value
+        )
     } else {
-        0.4f
+        staticAlpha
     }
-    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = shimmerAlpha)
+    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
+            .graphicsLayer { alpha = shimmerAlphaState.value }
             .testTag("home_most_played_loading"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -1585,6 +1649,7 @@ private fun HomeArtistsSection(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun FloatingZuneMiniPlayer(
     track: Track,
@@ -1599,8 +1664,23 @@ internal fun FloatingZuneMiniPlayer(
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    val coroutineScope = rememberCoroutineScope()
     val zuneColors = ZuneTheme.colors
+    val animConfig = LocalAnimationConfig.current
+    val sharedTransitionScope = LocalSharedTransitionScope.current
+    val isObscuredByPlayer = LocalIsObscuredByPlayer.current
+    val sharedScopeTag = LocalNowPlayingSharedScopeTag.current
+    val sharedArtworkKey = remember(track.id, sharedScopeTag) {
+        nowPlayingSharedArtworkKey(track.id, sharedScopeTag)
+    }
+    val sharedBoundsTransform = remember(animConfig.enabled, animConfig.speedMultiplier) {
+        BoundsTransform { _, _ ->
+            if (animConfig.enabled) {
+                animConfig.scaledTween(baseMs = 300, easing = FastOutSlowInEasing)
+            } else {
+                snap()
+            }
+        }
+    }
     val surfaceColor = if (zuneColors.isDark) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
@@ -1610,84 +1690,138 @@ internal fun FloatingZuneMiniPlayer(
     val latestOnOpenNowPlaying by rememberUpdatedState(onOpenNowPlaying)
     val latestOnSkipNext by rememberUpdatedState(onSkipNext)
     val latestOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
-    val latestAnimConfig by rememberUpdatedState(LocalAnimationConfig.current)
+    val latestAnimConfig by rememberUpdatedState(animConfig)
 
-    // Estado de arrastre síncrono sin lanzar corrutinas por evento táctil (seguimiento 1:1)
-    var miniDragOffsetY by remember { mutableFloatStateOf(0f) }
-    var miniDragOffsetX by remember { mutableFloatStateOf(0f) }
-    var settleJobY by remember { mutableStateOf<Job?>(null) }
-    var settleJobX by remember { mutableStateOf<Job?>(null) }
+    val horizontalTravelPx = with(density) { 84.dp.toPx() }
+    val verticalLiftPx = with(density) { 56.dp.toPx() }
 
-    val swipeUpThresholdPx = with(density) { 36.dp.toPx() }
-    val maxMiniLiftPx = with(density) { 58.dp.toPx() }
-    val swipeUpVelocityPx = with(density) { 480.dp.toPx() }
-    val swipeHorizontalThresholdPx = with(density) { 54.dp.toPx() }
-    val maxHorizontalDragPx = with(density) { 88.dp.toPx() }
-    val swipeHorizontalVelocityPx = with(density) { 520.dp.toPx() }
+    val horizontalDragState = remember {
+        AnchoredDraggableState(
+            initialValue = MiniPlayerHorizontalAnchor.Center,
+            anchors = DraggableAnchors {
+                MiniPlayerHorizontalAnchor.Previous at horizontalTravelPx
+                MiniPlayerHorizontalAnchor.Center at 0f
+                MiniPlayerHorizontalAnchor.Next at -horizontalTravelPx
+            }
+        )
+    }
 
-    LaunchedEffect(swipeUpEnabled) {
-        if (!swipeUpEnabled && miniDragOffsetY != 0f) {
-            settleJobY?.cancel()
-            miniDragOffsetY = 0f
+    val verticalDragState = remember {
+        AnchoredDraggableState(
+            initialValue = MiniPlayerVerticalAnchor.Collapsed,
+            anchors = DraggableAnchors {
+                MiniPlayerVerticalAnchor.Collapsed at 0f
+                MiniPlayerVerticalAnchor.Expanded at -verticalLiftPx
+            }
+        )
+    }
+
+    LaunchedEffect(horizontalTravelPx) {
+        horizontalDragState.updateAnchors(
+            DraggableAnchors {
+                MiniPlayerHorizontalAnchor.Previous at horizontalTravelPx
+                MiniPlayerHorizontalAnchor.Center at 0f
+                MiniPlayerHorizontalAnchor.Next at -horizontalTravelPx
+            }
+        )
+    }
+
+    LaunchedEffect(verticalLiftPx) {
+        verticalDragState.updateAnchors(
+            DraggableAnchors {
+                MiniPlayerVerticalAnchor.Collapsed at 0f
+                MiniPlayerVerticalAnchor.Expanded at -verticalLiftPx
+            }
+        )
+    }
+
+    val springReturnSpec = remember(animConfig.enabled, animConfig.speedMultiplier) {
+        if (animConfig.enabled) {
+            animConfig.scaledSpring<Float>(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        } else {
+            snap()
         }
+    }
+
+    val horizontalFlingBehavior = AnchoredDraggableDefaults.flingBehavior(
+        state = horizontalDragState,
+        positionalThreshold = { distance -> distance * 0.36f },
+        animationSpec = springReturnSpec
+    )
+
+    val verticalFlingBehavior = AnchoredDraggableDefaults.flingBehavior(
+        state = verticalDragState,
+        positionalThreshold = { distance -> distance * 0.34f },
+        animationSpec = springReturnSpec
+    )
+
+    // Feedback háptico sutil al cruzar el umbral horizontal hacia pista siguiente o anterior
+    LaunchedEffect(horizontalDragState) {
+        snapshotFlow { horizontalDragState.targetValue }
+            .distinctUntilChanged()
+            .collect { target ->
+                if (target != MiniPlayerHorizontalAnchor.Center) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            }
+    }
+
+    // Dispara siguiente/anterior al asentarse en un extremo y retorna elásticamente al centro
+    LaunchedEffect(horizontalDragState) {
+        snapshotFlow { horizontalDragState.settledValue }
+            .distinctUntilChanged()
+            .collect { settled ->
+                when (settled) {
+                    MiniPlayerHorizontalAnchor.Next -> {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        latestOnSkipNext()
+                        if (latestAnimConfig.enabled) {
+                            horizontalDragState.animateTo(MiniPlayerHorizontalAnchor.Center)
+                        } else {
+                            horizontalDragState.snapTo(MiniPlayerHorizontalAnchor.Center)
+                        }
+                    }
+
+                    MiniPlayerHorizontalAnchor.Previous -> {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        latestOnSkipPrevious()
+                        if (latestAnimConfig.enabled) {
+                            horizontalDragState.animateTo(MiniPlayerHorizontalAnchor.Center)
+                        } else {
+                            horizontalDragState.snapTo(MiniPlayerHorizontalAnchor.Center)
+                        }
+                    }
+
+                    MiniPlayerHorizontalAnchor.Center -> Unit
+                }
+            }
+    }
+
+    // Gesto vertical hacia arriba: expande NowPlayingScreen y reinicia el ancla en reposo
+    LaunchedEffect(verticalDragState) {
+        snapshotFlow { verticalDragState.settledValue }
+            .distinctUntilChanged()
+            .collect { settled ->
+                if (settled == MiniPlayerVerticalAnchor.Expanded) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    latestOnOpenNowPlaying()
+                    verticalDragState.snapTo(MiniPlayerVerticalAnchor.Collapsed)
+                }
+            }
     }
 
     LaunchedEffect(horizontalSwipeEnabled) {
-        if (!horizontalSwipeEnabled && miniDragOffsetX != 0f) {
-            settleJobX?.cancel()
-            miniDragOffsetX = 0f
+        if (!horizontalSwipeEnabled && horizontalDragState.settledValue != MiniPlayerHorizontalAnchor.Center) {
+            horizontalDragState.snapTo(MiniPlayerHorizontalAnchor.Center)
         }
     }
 
-    val animateBackY: () -> Unit = remember {
-        {
-            val start = miniDragOffsetY
-            if (start != 0f) {
-                settleJobY?.cancel()
-                settleJobY = coroutineScope.launch {
-                    val cfg = latestAnimConfig
-                    if (!cfg.enabled) {
-                        miniDragOffsetY = 0f
-                    } else {
-                        animate(
-                            initialValue = start,
-                            targetValue = 0f,
-                            animationSpec = cfg.scaledSpring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        ) { value, _ ->
-                            miniDragOffsetY = value
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    val animateBackX: () -> Unit = remember {
-        {
-            val start = miniDragOffsetX
-            if (start != 0f) {
-                settleJobX?.cancel()
-                settleJobX = coroutineScope.launch {
-                    val cfg = latestAnimConfig
-                    if (!cfg.enabled) {
-                        miniDragOffsetX = 0f
-                    } else {
-                        animate(
-                            initialValue = start,
-                            targetValue = 0f,
-                            animationSpec = cfg.scaledSpring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        ) { value, _ ->
-                            miniDragOffsetX = value
-                        }
-                    }
-                }
-            }
+    LaunchedEffect(swipeUpEnabled) {
+        if (!swipeUpEnabled && verticalDragState.settledValue != MiniPlayerVerticalAnchor.Collapsed) {
+            verticalDragState.snapTo(MiniPlayerVerticalAnchor.Collapsed)
         }
     }
 
@@ -1703,125 +1837,31 @@ internal fun FloatingZuneMiniPlayer(
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
                 .graphicsLayer {
-                    val ty = if (swipeUpEnabled) miniDragOffsetY else 0f
-                    val tx = if (horizontalSwipeEnabled) miniDragOffsetX else 0f
-                    translationY = ty
+                    val tx = if (horizontalSwipeEnabled) horizontalDragState.requireOffset() else 0f
+                    val ty = if (swipeUpEnabled) verticalDragState.requireOffset().coerceAtMost(0f) else 0f
                     translationX = tx
+                    translationY = ty
                     if (horizontalSwipeEnabled && tx != 0f) {
-                        val dragProgress = (abs(tx) / maxHorizontalDragPx).coerceIn(0f, 1f)
-                        alpha = 1f - (dragProgress * 0.12f)
+                        val dragProgress = (abs(tx) / horizontalTravelPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        alpha = 1f - (dragProgress * 0.14f)
                     }
                 }
                 .clip(RoundedCornerShape(18.dp))
+                .anchoredDraggable(
+                    state = horizontalDragState,
+                    orientation = Orientation.Horizontal,
+                    enabled = horizontalSwipeEnabled,
+                    flingBehavior = horizontalFlingBehavior
+                )
+                .anchoredDraggable(
+                    state = verticalDragState,
+                    orientation = Orientation.Vertical,
+                    enabled = swipeUpEnabled,
+                    flingBehavior = verticalFlingBehavior
+                )
                 .clickable(
                     onClickLabel = stringResource(R.string.content_desc_open_now_playing),
                     onClick = onOpenNowPlaying
-                )
-                .then(
-                    if (swipeUpEnabled || horizontalSwipeEnabled) {
-                        // Detector único con bloqueo direccional y VelocityTracker: elimina conflictos
-                        // entre gestos verticales (abrir reproductor) y horizontales (siguiente/anterior).
-                        Modifier.pointerInput(swipeUpEnabled, horizontalSwipeEnabled) {
-                            val touchSlop = viewConfiguration.touchSlop
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val velocityTracker = VelocityTracker()
-                                velocityTracker.addPosition(down.uptimeMillis, down.position)
-
-                                var totalDx = 0f
-                                var totalDy = 0f
-                                var lockedAxis = 0 // 0 = libre, 1 = vertical, 2 = horizontal
-                                var triggeredUp = false
-                                var thresholdTickTriggered = false
-
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) break
-
-                                    val delta = change.positionChange()
-                                    if (delta == Offset.Zero) continue
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-
-                                    if (lockedAxis == 0) {
-                                        totalDx += delta.x
-                                        totalDy += delta.y
-                                        val absX = abs(totalDx)
-                                        val absY = abs(totalDy)
-                                        if (swipeUpEnabled && totalDy < -touchSlop && absY >= absX * 0.85f) {
-                                            lockedAxis = 1
-                                            settleJobY?.cancel()
-                                        } else if (horizontalSwipeEnabled && absX > touchSlop && absX > absY) {
-                                            lockedAxis = 2
-                                            settleJobX?.cancel()
-                                        }
-                                    }
-
-                                    when (lockedAxis) {
-                                        1 -> {
-                                            change.consume()
-                                            val nextY = (miniDragOffsetY + delta.y * 0.82f)
-                                                .coerceIn(-maxMiniLiftPx, 0f)
-                                            miniDragOffsetY = nextY
-                                            if (!triggeredUp && nextY <= -swipeUpThresholdPx) {
-                                                triggeredUp = true
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                latestOnOpenNowPlaying()
-                                            }
-                                        }
-                                        2 -> {
-                                            change.consume()
-                                            val resistance = if (abs(miniDragOffsetX) >= swipeHorizontalThresholdPx) {
-                                                0.32f
-                                            } else {
-                                                0.76f
-                                            }
-                                            val nextX = (miniDragOffsetX + delta.x * resistance)
-                                                .coerceIn(-maxHorizontalDragPx, maxHorizontalDragPx)
-                                            miniDragOffsetX = nextX
-                                            if (!thresholdTickTriggered && abs(nextX) >= swipeHorizontalThresholdPx) {
-                                                thresholdTickTriggered = true
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                val velocity = velocityTracker.calculateVelocity()
-                                when (lockedAxis) {
-                                    1 -> {
-                                        if (!triggeredUp && (
-                                                miniDragOffsetY <= -swipeUpThresholdPx * 0.72f ||
-                                                    (miniDragOffsetY < -8f && velocity.y <= -swipeUpVelocityPx)
-                                                )
-                                        ) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            latestOnOpenNowPlaying()
-                                        }
-                                        animateBackY()
-                                    }
-                                    2 -> {
-                                        val finalOffset = miniDragOffsetX
-                                        when {
-                                            finalOffset <= -swipeHorizontalThresholdPx ||
-                                                (finalOffset < -16f && velocity.x <= -swipeHorizontalVelocityPx) -> {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                latestOnSkipNext()
-                                            }
-                                            finalOffset >= swipeHorizontalThresholdPx ||
-                                                (finalOffset > 16f && velocity.x >= swipeHorizontalVelocityPx) -> {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                latestOnSkipPrevious()
-                                            }
-                                        }
-                                        animateBackX()
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Modifier
-                    }
                 )
                 .testTag("home_floating_mini_player"),
             shape = RoundedCornerShape(18.dp),
@@ -1837,10 +1877,24 @@ internal fun FloatingZuneMiniPlayer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val miniArtworkShape = remember { RoundedCornerShape(11.dp) }
+                    val artworkSharedModifier = if (animConfig.enabled && sharedTransitionScope != null) {
+                        with(sharedTransitionScope) {
+                            Modifier.sharedElementWithCallerManagedVisibility(
+                                sharedContentState = rememberSharedContentState(key = sharedArtworkKey),
+                                visible = !isObscuredByPlayer,
+                                boundsTransform = sharedBoundsTransform,
+                                clipInOverlayDuringTransition = OverlayClip(miniArtworkShape)
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
                     Box(
                         modifier = Modifier
+                            .then(artworkSharedModifier)
                             .size(44.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                            .clip(miniArtworkShape)
                     ) {
                         EditorialArtworkCanvas(
                             styleIndex = 0,
@@ -1851,7 +1905,7 @@ internal fun FloatingZuneMiniPlayer(
                                 model = ImageRequest.Builder(context)
                                     .data(track.artworkUri)
                                     .size(160)
-                                    .crossfade(120)
+                                    .crossfade(animConfig.scaledDuration(120))
                                     .build(),
                                 contentDescription = track.title,
                                 contentScale = ContentScale.Crop,

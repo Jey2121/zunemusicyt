@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryAdd
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -67,7 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -154,7 +153,6 @@ fun CollectionDetailScreen(
     var sortOption by rememberSaveable { mutableStateOf(CollectionSortOption.DATE_ADDED) }
     var searchVisible by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var topMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
@@ -426,13 +424,13 @@ fun CollectionDetailScreen(
                     bottom = innerPadding.calculateBottomPadding() + 24.dp
                 )
             ) {
-                // 1. Barra superior: botón circular `<` a la izquierda + botón circular `...` a la derecha
+                // 1. Barra superior: botón circular `<` a la izquierda
                 item(key = "collection_top_bar", contentType = "top_bar") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.Start,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CollectionTopCircleButton(
@@ -445,55 +443,6 @@ fun CollectionDetailScreen(
                                 tint = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.size(28.dp)
                             )
-                        }
-
-                        Box {
-                            CollectionTopCircleButton(
-                                onClick = { topMenuExpanded = true },
-                                testTag = "collection_detail_more_button"
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreHoriz,
-                                    contentDescription = stringResource(R.string.content_desc_more_options),
-                                    tint = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-
-                            DropdownMenu(
-                                expanded = topMenuExpanded,
-                                onDismissRequest = { topMenuExpanded = false }
-                            ) {
-                                if (playableQueue.isNotEmpty()) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.mood_playlist_shuffle)) },
-                                        leadingIcon = { Icon(Icons.Rounded.Shuffle, contentDescription = null) },
-                                        onClick = {
-                                            topMenuExpanded = false
-                                            val shuffled = playableQueue.shuffled()
-                                            shuffled.firstOrNull()?.let { onPlayTrack(it, shuffled) }
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.home_menu_add_queue)) },
-                                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
-                                        onClick = {
-                                            topMenuExpanded = false
-                                            onEnqueueAllTracks(playableQueue, heroTitle)
-                                        }
-                                    )
-                                }
-                                if (category == CollectionCategory.PLAYLISTS && drillDown == null) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.playlists_new_cta)) },
-                                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                                        onClick = {
-                                            topMenuExpanded = false
-                                            showCreatePlaylistSheet = true
-                                        }
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -741,7 +690,7 @@ fun CollectionDetailScreen(
                 when {
                     isTrackListingMode -> {
                         if (displayedTracks.isEmpty()) {
-                            item(key = "collection_tracks_empty") {
+                            item(key = "collection_tracks_empty", contentType = "collection_empty_state") {
                                 CollectionEmptyStateCard(
                                     message = if (normalizedQuery.isNotEmpty()) {
                                         stringResource(R.string.search_no_results, searchQuery)
@@ -780,7 +729,7 @@ fun CollectionDetailScreen(
 
                     category == CollectionCategory.PLAYLISTS -> {
                         if (displayedPlaylists.isEmpty()) {
-                            item(key = "collection_playlists_empty") {
+                            item(key = "collection_playlists_empty", contentType = "collection_empty_state") {
                                 CollectionEmptyStateCard(
                                     message = stringResource(R.string.playlists_empty_subtitle),
                                     actionLabel = stringResource(R.string.playlists_new_cta),
@@ -810,7 +759,7 @@ fun CollectionDetailScreen(
 
                     category == CollectionCategory.ALBUMS -> {
                         if (displayedAlbums.isEmpty()) {
-                            item(key = "collection_albums_empty") {
+                            item(key = "collection_albums_empty", contentType = "collection_empty_state") {
                                 CollectionEmptyStateCard(
                                     message = stringResource(R.string.collection_albums_empty)
                                 )
@@ -840,7 +789,7 @@ fun CollectionDetailScreen(
 
                     category == CollectionCategory.ARTISTS -> {
                         if (displayedArtists.isEmpty()) {
-                            item(key = "collection_artists_empty") {
+                            item(key = "collection_artists_empty", contentType = "collection_empty_state") {
                                 CollectionEmptyStateCard(
                                     message = stringResource(R.string.collection_artists_empty)
                                 )
@@ -848,7 +797,8 @@ fun CollectionDetailScreen(
                         } else {
                             itemsIndexed(
                                 items = displayedArtists,
-                                key = { _, artist -> artist.id }
+                                key = { _, artist -> artist.id },
+                                contentType = { _, _ -> "collection_artist_row" }
                             ) { _, artist ->
                                 CollectionArtistRow(
                                     artist = artist,
@@ -868,7 +818,7 @@ fun CollectionDetailScreen(
 
                     category == CollectionCategory.GENRES -> {
                         if (displayedGenres.isEmpty()) {
-                            item(key = "collection_genres_empty") {
+                            item(key = "collection_genres_empty", contentType = "collection_empty_state") {
                                 CollectionEmptyStateCard(
                                     message = stringResource(R.string.collection_genres_empty)
                                 )
@@ -876,7 +826,8 @@ fun CollectionDetailScreen(
                         } else {
                             itemsIndexed(
                                 items = displayedGenres,
-                                key = { _, genre -> genre.id }
+                                key = { _, genre -> genre.id },
+                                contentType = { _, _ -> "collection_genre_row" }
                             ) { _, genre ->
                                 CollectionGenreRow(
                                     genre = genre,
@@ -995,12 +946,17 @@ private fun CollectionDetailHeroGraphic(
 
     if (!artworkUri.isNullOrBlank()) {
         val shape = if (isCircularArtwork) CircleShape else RoundedCornerShape(26.dp)
+        val borderColor = if (zuneColors.isDark) {
+            Color.White.copy(alpha = 0.14f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+        }
         Box(
             modifier = modifier
                 .size(136.dp)
-                .shadow(14.dp, shape, clip = false)
                 .clip(shape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .border(1.dp, borderColor, shape),
             contentAlignment = Alignment.Center
         ) {
             AsyncImage(

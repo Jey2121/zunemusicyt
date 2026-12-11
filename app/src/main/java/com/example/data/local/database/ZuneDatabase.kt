@@ -13,10 +13,12 @@ import androidx.room.Query
 import androidx.room.Relation
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Entidad Room para playlists híbridas creadas por el usuario y sincronizadas por cuenta.
+ * Entidad Room para playlists híbridas creadas por el usuario y playlists guardadas localmente.
  */
 @Entity(tableName = "playlists")
 data class PlaylistEntity(
@@ -25,6 +27,7 @@ data class PlaylistEntity(
     val description: String = "",
     val accountKey: String = "local",
     val coverArtworkUri: String? = null,
+    val sourceBrowseId: String? = null,
     val isSyncedWithAccount: Boolean = false,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val updatedAtEpochMs: Long = System.currentTimeMillis()
@@ -130,8 +133,15 @@ interface PlaylistDao {
         updatedAt: Long
     )
 
+    @Transaction
+    @Query("SELECT * FROM playlists WHERE sourceBrowseId = :sourceBrowseId LIMIT 1")
+    suspend fun getBySourceBrowseId(sourceBrowseId: String): PlaylistWithTracks?
+
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylistById(playlistId: Long)
+
+    @Query("DELETE FROM playlists WHERE sourceBrowseId = :sourceBrowseId")
+    suspend fun deleteBySourceBrowseId(sourceBrowseId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPlaylistTrack(entry: PlaylistTrackEntity): Long
@@ -243,7 +253,7 @@ interface DownloadedTrackDao {
         RecentlyPlayedEntity::class,
         LyricsCacheEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class ZuneDatabase : RoomDatabase() {
@@ -251,4 +261,14 @@ abstract class ZuneDatabase : RoomDatabase() {
     abstract fun downloadedTrackDao(): DownloadedTrackDao
     abstract fun historyDao(): HistoryDao
     abstract fun lyricsCacheDao(): LyricsCacheDao
+
+    companion object {
+        const val SHARED_ACCOUNT_KEY = "shared"
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN sourceBrowseId TEXT DEFAULT NULL")
+            }
+        }
+    }
 }

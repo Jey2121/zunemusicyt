@@ -679,8 +679,10 @@ class InnerTubeXStreamEngine @Inject constructor() {
     }
 
     /**
-     * Obtiene el perfil completo de un artista (`browse(UC...)`) con sus canciones principales
-     * y playlists relacionadas, enriqueciendo con `searchOfficialSongs` si el canal devuelve pocas pistas.
+     * Obtiene el perfil completo de un artista (`browse(UC...)`) con cabecera/banner,
+     * canciones populares, álbumes, artistas relacionados y playlists. Si no se dispone
+     * de un `browseId` oficial (`UC...`), lo resuelve automáticamente por nombre mediante
+     * `searchOfficialArtists`.
      */
     suspend fun fetchArtistDetail(
         browseId: String,
@@ -690,7 +692,31 @@ class InnerTubeXStreamEngine @Inject constructor() {
         maxTracks: Int = 25
     ): Result<RemoteArtistDetail> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanBrowseId = browseId.trim()
+            var cleanBrowseId = browseId.trim()
+            var resolvedFallbackAvatar = fallbackAvatarUrl
+            var resolvedFallbackSubtitle = fallbackSubtitle
+
+            // Si el artista viene de Home/Local sin browseId UC..., resolver canal oficial primero
+            if (!cleanBrowseId.startsWith("UC") && fallbackName.isNotBlank()) {
+                val matchedArtist = searchOfficialArtists(query = fallbackName, limit = 5)
+                    .getOrDefault(emptyList())
+                    .let { candidates ->
+                        candidates.firstOrNull {
+                            it.browseId.startsWith("UC") &&
+                                it.name.equals(fallbackName.trim(), ignoreCase = true)
+                        } ?: candidates.firstOrNull { it.browseId.startsWith("UC") }
+                    }
+                if (matchedArtist != null) {
+                    cleanBrowseId = matchedArtist.browseId
+                    if (resolvedFallbackAvatar.isNullOrBlank()) {
+                        resolvedFallbackAvatar = matchedArtist.avatarUrl
+                    }
+                    if (resolvedFallbackSubtitle.isBlank() && matchedArtist.subtitle.isNotBlank()) {
+                        resolvedFallbackSubtitle = matchedArtist.subtitle
+                    }
+                }
+            }
+
             var detail: RemoteArtistDetail? = null
 
             if (cleanBrowseId.startsWith("UC")) {
@@ -706,12 +732,19 @@ class InnerTubeXStreamEngine @Inject constructor() {
                             rawJson = rawJson,
                             browseId = cleanBrowseId,
                             fallbackName = fallbackName,
-                            fallbackSubtitle = fallbackSubtitle,
-                            fallbackAvatarUrl = fallbackAvatarUrl,
+                            fallbackSubtitle = resolvedFallbackSubtitle,
+                            fallbackAvatarUrl = resolvedFallbackAvatar,
                             maxTracks = maxTracks
                         )
                     }.getOrNull()
-                    if (parsed != null && (parsed.topTracks.isNotEmpty() || parsed.playlists.isNotEmpty())) {
+                    if (
+                        parsed != null && (
+                            parsed.topTracks.isNotEmpty() ||
+                                parsed.albums.isNotEmpty() ||
+                                parsed.relatedArtists.isNotEmpty() ||
+                                parsed.playlists.isNotEmpty()
+                            )
+                    ) {
                         detail = parsed
                         break
                     }
@@ -721,24 +754,31 @@ class InnerTubeXStreamEngine @Inject constructor() {
             val base = detail ?: RemoteArtistDetail(
                 browseId = cleanBrowseId,
                 name = fallbackName,
-                subtitle = fallbackSubtitle.ifBlank { "Artista" },
-                avatarUrl = fallbackAvatarUrl,
+                subtitle = resolvedFallbackSubtitle.ifBlank { "Artista" },
+                avatarUrl = resolvedFallbackAvatar,
+                heroBannerUrl = resolvedFallbackAvatar,
                 topTracks = emptyList(),
+                albums = emptyList(),
+                relatedArtists = emptyList(),
                 playlists = emptyList()
             )
 
-            if (base.topTracks.size >= 8) {
-                return@runCatching base
+            val mergedTracks = if (base.topTracks.size >= 8) {
+                base.topTracks
+            } else {
+                val searchedSongs = searchOfficialSongs(query = base.name, limit = maxTracks)
+                    .getOrDefault(emptyList())
+                (base.topTracks + searchedSongs)
+                    .distinctBy { it.videoId ?: it.id }
+                    .take(maxTracks)
             }
 
-            val searchedSongs = searchOfficialSongs(query = base.name, limit = maxTracks)
-                .getOrDefault(emptyList())
-            val mergedTracks = (base.topTracks + searchedSongs)
-                .distinctBy { it.videoId ?: it.id }
-                .take(maxTracks)
+            val resolvedArtwork = base.avatarUrl
+                ?: mergedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
 
             base.copy(
-                avatarUrl = base.avatarUrl ?: mergedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                avatarUrl = resolvedArtwork,
+                heroBannerUrl = base.heroBannerUrl ?: resolvedArtwork,
                 topTracks = mergedTracks
             )
         }

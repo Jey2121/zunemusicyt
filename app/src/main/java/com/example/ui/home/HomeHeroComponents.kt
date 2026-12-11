@@ -5,19 +5,13 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,14 +43,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.DrawResult
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -63,9 +64,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -83,11 +84,14 @@ import com.example.R
 import com.example.ui.components.ZuneLogoMark
 import com.example.ui.components.ZuneWordmark
 import com.example.ui.theme.LocalAnimationConfig
+import com.example.ui.theme.LocalIsObscuredByPlayer
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
+import com.example.ui.theme.rememberIsLifecycleResumed
 import kotlinx.coroutines.delay
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -144,17 +148,21 @@ fun HomeHeroCarousel(
     }
 
     val animConfig = LocalAnimationConfig.current
+    val isObscuredByPlayer = LocalIsObscuredByPlayer.current
+    val isLifecycleResumed = rememberIsLifecycleResumed()
+    val isHeroActive = isViewportVisible && !isObscuredByPlayer && isLifecycleResumed
 
-    // Rotación automática: se pausa cuando el usuario se desplaza hacia abajo o desliza el carrusel
+    // Rotación automática: se pausa cuando el usuario hace scroll hacia abajo, desliza el carrusel,
+    // abre NowPlayingScreen o la app pierde el estado RESUMED.
     LaunchedEffect(
-        isViewportVisible,
+        isHeroActive,
         pagerState.currentPage,
         pagerState.isScrollInProgress,
         pages.size,
         animConfig.enabled,
         animConfig.speedMultiplier
     ) {
-        if (!isViewportVisible || pages.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
+        if (!isHeroActive || pages.size <= 1 || pagerState.isScrollInProgress) return@LaunchedEffect
         val delayMs = if (pagerState.currentPage == 0) {
             HERO_COVER_WALL_DURATION_MS
         } else {
@@ -206,7 +214,7 @@ fun HomeHeroCarousel(
                 is HeroSlide.CoverWall -> {
                     DiagonalCoverWallSlide(
                         slide = slide,
-                        isActive = isViewportVisible && pagerState.currentPage == 0,
+                        isActive = isHeroActive && pagerState.currentPage == 0,
                         backgroundColor = backgroundColor,
                         onTileClick = onCoverWallTileClick
                     )
@@ -427,9 +435,12 @@ private fun DiagonalCoverWallSlide(
         }
     }
 
+    val animConfig = LocalAnimationConfig.current
+    val isMotionActive = isActive && animConfig.enabled
+
     // Cambio dinámico de 2 o 3 portadas cada 1.2 segundos de forma escalonada mientras Slide 1 está activo
-    LaunchedEffect(isActive, effectivePool.size) {
-        if (!isActive || effectivePool.size <= 1) return@LaunchedEffect
+    LaunchedEffect(isMotionActive, effectivePool.size) {
+        if (!isMotionActive || effectivePool.size <= 1) return@LaunchedEffect
         var tick = 0
         while (true) {
             delay(MOSAIC_ROTATION_INTERVAL_MS)
@@ -460,46 +471,29 @@ private fun DiagonalCoverWallSlide(
         }
     }
 
-    // Transiciones continuas infinitas leídas exclusivamente dentro de graphicsLayer (fase de dibujo):
-    // 0 recomposiciones por fotograma, y completamente pausadas cuando el Hero no está visible.
-    val animConfig = LocalAnimationConfig.current
-    val staticZeroState = remember { mutableStateOf(0f) }
-    val oddRowTopProgressState: androidx.compose.runtime.State<Float>
-    val evenRowMiddleProgressState: androidx.compose.runtime.State<Float>
-    val oddRowBottomProgressState: androidx.compose.runtime.State<Float>
-    if (isActive && animConfig.enabled) {
-        val infiniteTransition = rememberInfiniteTransition(label = "zune_mosaic_infinite")
-        oddRowTopProgressState = infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = animConfig.scaledDuration(22_000).coerceAtLeast(1000), easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "zune_mosaic_row_top_marquee"
-        )
-        evenRowMiddleProgressState = infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = animConfig.scaledDuration(26_000).coerceAtLeast(1000), easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "zune_mosaic_row_middle_marquee"
-        )
-        oddRowBottomProgressState = infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = animConfig.scaledDuration(24_500).coerceAtLeast(1000), easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "zune_mosaic_row_bottom_marquee"
-        )
-    } else {
-        oddRowTopProgressState = staticZeroState
-        evenRowMiddleProgressState = staticZeroState
-        oddRowBottomProgressState = staticZeroState
+    // Fases continuas leídas exclusivamente dentro de graphicsLayer (fase de dibujo):
+    // 0 recomposiciones por fotograma, pausa total al ocultar/minimizar y reanudación sin saltos.
+    val oddRowTopProgress = remember { mutableFloatStateOf(0f) }
+    val evenRowMiddleProgress = remember { mutableFloatStateOf(0f) }
+    val oddRowBottomProgress = remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isMotionActive, animConfig.effectiveMultiplier) {
+        if (!isMotionActive) return@LaunchedEffect
+        val topCycleNs = animConfig.scaledDuration(22_000).coerceAtLeast(1000) * 1_000_000f
+        val midCycleNs = animConfig.scaledDuration(26_000).coerceAtLeast(1000) * 1_000_000f
+        val botCycleNs = animConfig.scaledDuration(24_500).coerceAtLeast(1000) * 1_000_000f
+        var lastFrameNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val dtNs = (frameNanos - lastFrameNanos).coerceIn(0L, 64_000_000L)
+                    oddRowTopProgress.floatValue = (oddRowTopProgress.floatValue + dtNs / topCycleNs) % 1f
+                    evenRowMiddleProgress.floatValue = (evenRowMiddleProgress.floatValue + dtNs / midCycleNs) % 1f
+                    oddRowBottomProgress.floatValue = (oddRowBottomProgress.floatValue + dtNs / botCycleNs) % 1f
+                }
+                lastFrameNanos = frameNanos
+            }
+        }
     }
 
     Box(
@@ -527,9 +521,9 @@ private fun DiagonalCoverWallSlide(
                         .wrapContentWidth(unbounded = true)
                         .graphicsLayer {
                             translationX = when (row) {
-                                0 -> (0.5f - oddRowTopProgressState.value) * cycleWidthPx
-                                1 -> (evenRowMiddleProgressState.value - 0.5f) * cycleWidthPx
-                                else -> (0.5f - oddRowBottomProgressState.value) * cycleWidthPx
+                                0 -> (0.5f - oddRowTopProgress.floatValue) * cycleWidthPx
+                                1 -> (evenRowMiddleProgress.floatValue - 0.5f) * cycleWidthPx
+                                else -> (0.5f - oddRowBottomProgress.floatValue) * cycleWidthPx
                             }
                         },
                     horizontalArrangement = Arrangement.spacedBy(tileSpacing),
@@ -859,35 +853,53 @@ private fun HeroSuggestionPageDots(
     activeColor: Color,
     inactiveColor: Color
 ) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        val visibleDots = count.coerceAtMost(5)
-        val mappedActive = if (count <= visibleDots) {
-            activeIndex.coerceIn(0, visibleDots - 1)
-        } else {
-            ((activeIndex.toFloat() / (count - 1).coerceAtLeast(1)) * (visibleDots - 1))
-                .toInt()
-                .coerceIn(0, visibleDots - 1)
-        }
-        val dotAnimConfig = LocalAnimationConfig.current
-        for (i in 0 until visibleDots) {
-            val isCurrent = i == mappedActive
-            val dotWidth by animateDpAsState(
-                targetValue = if (isCurrent) 18.dp else 6.dp,
-                animationSpec = dotAnimConfig.scaledTween(220, FastOutSlowInEasing),
-                label = "hero_dot_width_$i"
-            )
-            Box(
-                modifier = Modifier
-                    .width(dotWidth)
-                    .height(6.dp)
-                    .clip(CircleShape)
-                    .background(if (isCurrent) activeColor else inactiveColor)
-            )
-        }
+    val visibleDots = count.coerceAtMost(5)
+    if (visibleDots <= 0) return
+
+    val mappedActive = if (count <= visibleDots) {
+        activeIndex.coerceIn(0, visibleDots - 1)
+    } else {
+        ((activeIndex.toFloat() / (count - 1).coerceAtLeast(1)) * (visibleDots - 1))
+            .toInt()
+            .coerceIn(0, visibleDots - 1)
     }
+    val dotAnimConfig = LocalAnimationConfig.current
+    val dotProgressStates = List(visibleDots) { i ->
+        animateFloatAsState(
+            targetValue = if (i == mappedActive) 1f else 0f,
+            animationSpec = dotAnimConfig.scaledTween(220, FastOutSlowInEasing),
+            label = "hero_dot_progress_$i"
+        )
+    }
+
+    // Ancho fijo constante (1 punto activo de 18dp + (N-1) inactivos de 6dp + (N-1) espacios de 5dp)
+    // para evitar relayout por fotograma; las lecturas ocurren exclusivamente en drawBehind.
+    val totalWidth = 18.dp + 11.dp * (visibleDots - 1)
+    Spacer(
+        modifier = Modifier
+            .size(width = totalWidth, height = 6.dp)
+            .drawBehind {
+                val inactiveWidthPx = 6.dp.toPx()
+                val activeWidthPx = 18.dp.toPx()
+                val widthDeltaPx = activeWidthPx - inactiveWidthPx
+                val gapPx = 5.dp.toPx()
+                val corner = CornerRadius(size.height * 0.5f, size.height * 0.5f)
+
+                var x = 0f
+                for (i in 0 until visibleDots) {
+                    val progress = dotProgressStates[i].value.coerceIn(0f, 1f)
+                    val dotWidthPx = inactiveWidthPx + widthDeltaPx * progress
+                    val dotColor = lerp(inactiveColor, activeColor, progress)
+                    drawRoundRect(
+                        color = dotColor,
+                        topLeft = Offset(x, 0f),
+                        size = Size(dotWidthPx, size.height),
+                        cornerRadius = corner
+                    )
+                    x += dotWidthPx + gapPx
+                }
+            }
+    )
 }
 
 @Composable
@@ -898,9 +910,22 @@ private fun AnimatedCoverWallTile(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val animConfig = LocalAnimationConfig.current
     val shape = remember { RoundedCornerShape(22.dp) }
     val flipScale = remember { Animatable(1f) }
+    val targetDecodePx = remember(density) {
+        with(density) { 112.dp.roundToPx().coerceIn(128, 224) }
+    }
+    val imageRequest = remember(context, tile.artworkUri, targetDecodePx) {
+        tile.artworkUri?.takeIf { it.isNotBlank() }?.let { uri ->
+            ImageRequest.Builder(context)
+                .data(uri)
+                .size(targetDecodePx)
+                .crossfade(140)
+                .build()
+        }
+    }
 
     LaunchedEffect(flipGeneration, animConfig.enabled, animConfig.speedMultiplier) {
         if (flipGeneration > 0 && animConfig.enabled) {
@@ -923,8 +948,9 @@ private fun AnimatedCoverWallTile(
                 val s = flipScale.value
                 scaleX = s
                 scaleY = s
+                this.shape = shape
+                clip = true
             }
-            .clip(shape)
             .border(0.75.dp, Color.White.copy(alpha = 0.14f), shape)
             .clickable(onClick = onClick)
     ) {
@@ -932,13 +958,9 @@ private fun AnimatedCoverWallTile(
             styleIndex = tile.fallbackStyleIndex,
             modifier = Modifier.fillMaxSize()
         )
-        if (!tile.artworkUri.isNullOrBlank()) {
+        if (imageRequest != null) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(tile.artworkUri)
-                    .size(256)
-                    .crossfade(140)
-                    .build(),
+                model = imageRequest,
                 contentDescription = tile.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -950,7 +972,7 @@ private fun AnimatedCoverWallTile(
 /**
  * Ecualizador animado de 3 barras verticales con degradado Zune (#EC008C -> #F7941D)
  * para la pista actualmente activa en "Escuchado recientemente".
- * Lee las animaciones exclusivamente dentro del bloque `Canvas` para 0 recomposiciones por frame.
+ * Cachea el degradado y medidas en `drawWithCache` y lee la animación solo en fase de dibujo.
  */
 @Composable
 fun AnimatedZuneEqualizer(
@@ -959,192 +981,219 @@ fun AnimatedZuneEqualizer(
     barWidth: Dp = 3.dp
 ) {
     val animConfig = LocalAnimationConfig.current
-    val bar1State: androidx.compose.runtime.State<Float>
-    val bar2State: androidx.compose.runtime.State<Float>
-    val bar3State: androidx.compose.runtime.State<Float>
-    if (isPlaying && animConfig.enabled) {
-        val transition = rememberInfiniteTransition(label = "zune_eq_transition")
-        bar1State = transition.animateFloat(
-            initialValue = 0.28f,
-            targetValue = 0.95f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(animConfig.scaledDuration(420).coerceAtLeast(80), easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "eq_bar_1"
-        )
-        bar2State = transition.animateFloat(
-            initialValue = 0.90f,
-            targetValue = 0.25f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(animConfig.scaledDuration(340).coerceAtLeast(80), easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "eq_bar_2"
-        )
-        bar3State = transition.animateFloat(
-            initialValue = 0.45f,
-            targetValue = 0.88f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(animConfig.scaledDuration(500).coerceAtLeast(80), easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "eq_bar_3"
-        )
-    } else {
-        bar1State = remember { mutableStateOf(0.35f) }
-        bar2State = remember { mutableStateOf(0.58f) }
-        bar3State = remember { mutableStateOf(0.40f) }
-    }
-    val brush = remember {
-        Brush.verticalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
-    }
+    val isObscuredByPlayer = LocalIsObscuredByPlayer.current
+    val isLifecycleResumed = rememberIsLifecycleResumed()
+    val isMotionActive = isPlaying && animConfig.enabled && !isObscuredByPlayer && isLifecycleResumed
 
-    Canvas(modifier = modifier.size(width = 16.dp, height = 16.dp)) {
-        val bw = barWidth.toPx()
-        val gap = (size.width - bw * 3f) / 2f
-        val f0 = bar1State.value
-        val f1 = bar2State.value
-        val f2 = bar3State.value
-        for (index in 0..2) {
-            val fraction = when (index) {
-                0 -> f0
-                1 -> f1
-                else -> f2
+    val bar1 = remember { mutableFloatStateOf(0.35f) }
+    val bar2 = remember { mutableFloatStateOf(0.58f) }
+    val bar3 = remember { mutableFloatStateOf(0.40f) }
+    val phases = remember { floatArrayOf(0.0f, 1.4f, 0.7f) }
+
+    LaunchedEffect(isPlaying, animConfig.enabled, isMotionActive, animConfig.effectiveMultiplier) {
+        if (!isPlaying || !animConfig.enabled) {
+            bar1.floatValue = 0.35f
+            bar2.floatValue = 0.58f
+            bar3.floatValue = 0.40f
+            return@LaunchedEffect
+        }
+        if (!isMotionActive) {
+            // Congela las fases actuales sin ejecutar callbacks de frame mientras está oculto o en segundo plano
+            return@LaunchedEffect
+        }
+        val period1Ns = animConfig.scaledDuration(840).coerceAtLeast(160) * 1_000_000f
+        val period2Ns = animConfig.scaledDuration(680).coerceAtLeast(160) * 1_000_000f
+        val period3Ns = animConfig.scaledDuration(1000).coerceAtLeast(160) * 1_000_000f
+        val twoPi = (2.0 * PI).toFloat()
+        var lastFrameNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val dtNs = (frameNanos - lastFrameNanos).coerceIn(0L, 64_000_000L)
+                    phases[0] = (phases[0] + twoPi * (dtNs / period1Ns)) % twoPi
+                    phases[1] = (phases[1] + twoPi * (dtNs / period2Ns)) % twoPi
+                    phases[2] = (phases[2] + twoPi * (dtNs / period3Ns)) % twoPi
+                    bar1.floatValue = 0.28f + 0.67f * (0.5f - 0.5f * cos(phases[0]))
+                    bar2.floatValue = 0.25f + 0.65f * (0.5f - 0.5f * cos(phases[1]))
+                    bar3.floatValue = 0.45f + 0.43f * (0.5f - 0.5f * cos(phases[2]))
+                }
+                lastFrameNanos = frameNanos
             }
-            val h = (size.height * fraction).coerceAtLeast(bw)
-            val left = index * (bw + gap)
-            drawRoundRect(
-                brush = brush,
-                topLeft = Offset(left, size.height - h),
-                size = Size(bw, h),
-                cornerRadius = CornerRadius(bw / 2f, bw / 2f)
-            )
         }
     }
+
+    Spacer(
+        modifier = modifier
+            .size(width = 16.dp, height = 16.dp)
+            .drawWithCache {
+                val bw = barWidth.toPx()
+                val gap = (size.width - bw * 3f) / 2f
+                val corner = CornerRadius(bw / 2f, bw / 2f)
+                val brush = Brush.verticalGradient(
+                    colors = listOf(ZunePalette.Magenta, ZunePalette.Orange),
+                    startY = 0f,
+                    endY = size.height
+                )
+                onDrawBehind {
+                    val f0 = bar1.floatValue
+                    val f1 = bar2.floatValue
+                    val f2 = bar3.floatValue
+                    for (index in 0..2) {
+                        val fraction = when (index) {
+                            0 -> f0
+                            1 -> f1
+                            else -> f2
+                        }
+                        val h = (size.height * fraction).coerceAtLeast(bw)
+                        val left = index * (bw + gap)
+                        drawRoundRect(
+                            brush = brush,
+                            topLeft = Offset(left, size.height - h),
+                            size = Size(bw, h),
+                            cornerRadius = corner
+                        )
+                    }
+                }
+            }
+    )
 }
 
 /**
- * Portadas editoriales Zune generadas en Canvas como respaldo elegante cuando aún no hay carátula externa
- * o en modo offline sin metadatos incrustados.
+ * Portadas editoriales Zune renderizadas con `drawWithCache` para cachear degradados,
+ * trazados (`Path`) y estilos de trazo por tamaño sin asignaciones por redibujo.
  */
 @Composable
 fun EditorialArtworkCanvas(
     styleIndex: Int,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        when (Math.floorMod(styleIndex, 6)) {
-            0 -> drawNeonRibbonCover()
-            1 -> drawConcertSilhouetteCover()
-            2 -> drawPastelArchesCover()
-            3 -> drawSunlitHorizonCover()
-            4 -> drawVinylAuraCreamCover()
-            else -> drawMagentaEclipseCover()
+    val styleBucket = Math.floorMod(styleIndex, 6)
+    Spacer(
+        modifier = modifier.drawWithCache {
+            when (styleBucket) {
+                0 -> cacheNeonRibbonCover()
+                1 -> cacheConcertSilhouetteCover()
+                2 -> cachePastelArchesCover()
+                3 -> cacheSunlitHorizonCover()
+                4 -> cacheVinylAuraCreamCover()
+                else -> cacheMagentaEclipseCover()
+            }
         }
+    )
+}
+
+private fun CacheDrawScope.cacheVinylAuraCreamCover(): DrawResult {
+    val bgBrush = Brush.linearGradient(
+        colors = listOf(Color(0xFFF6F2EC), Color(0xFFE6DFD5)),
+        start = Offset.Zero,
+        end = Offset(size.width, size.height)
+    )
+    val center = Offset(size.width * 0.5f, size.height * 0.5f)
+    val outerRadius = (size.minDimension * 0.42f).coerceAtLeast(1f)
+    val innerRadius = size.minDimension * 0.16f
+    val auraBrush = Brush.radialGradient(
+        colors = listOf(
+            Color(0xFFDF7959),
+            Color(0xFFD65194),
+            Color(0x66F7941D),
+            Color.Transparent
+        ),
+        center = center,
+        radius = outerRadius
+    )
+    return onDrawBehind {
+        drawRect(brush = bgBrush)
+        drawCircle(brush = auraBrush, center = center, radius = outerRadius)
+        drawCircle(color = Color(0xFFD36A5C), radius = innerRadius, center = center)
     }
 }
 
-private fun DrawScope.drawVinylAuraCreamCover() {
-    drawRect(
-        brush = Brush.linearGradient(
-            listOf(Color(0xFFF6F2EC), Color(0xFFE6DFD5))
+private fun CacheDrawScope.cacheConcertSilhouetteCover(): DrawResult {
+    val bgBrush = Brush.verticalGradient(
+        colors = listOf(Color(0xFF3A2D33), Color(0xFF231820), Color(0xFF140C12)),
+        startY = 0f,
+        endY = size.height
+    )
+    val spotCenter = Offset(size.width * 0.52f, size.height * 0.36f)
+    val spotRadius = (size.maxDimension * 0.6f).coerceAtLeast(1f)
+    val spotBrush = Brush.radialGradient(
+        colors = listOf(Color(0x88FFBE85), Color(0x33EC008C), Color.Transparent),
+        center = spotCenter,
+        radius = spotRadius
+    )
+    val bodyTopLeft = Offset(size.width * 0.42f, size.height * 0.36f)
+    val bodySize = Size(size.width * 0.17f, size.height * 0.55f)
+    val bodyCorner = CornerRadius(18f, 18f)
+    val headCenter = Offset(size.width * 0.50f, size.height * 0.25f)
+    val headRadius = size.minDimension * 0.10f
+    return onDrawBehind {
+        drawRect(brush = bgBrush)
+        drawCircle(brush = spotBrush, center = spotCenter, radius = spotRadius)
+        drawRoundRect(
+            color = Color(0xDD0D080C),
+            topLeft = bodyTopLeft,
+            size = bodySize,
+            cornerRadius = bodyCorner
         )
-    )
-    val center = Offset(size.width * 0.5f, size.height * 0.5f)
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                Color(0xFFDF7959),
-                Color(0xFFD65194),
-                Color(0x66F7941D),
-                Color.Transparent
-            ),
-            center = center,
-            radius = size.minDimension * 0.42f
-        ),
-        center = center,
-        radius = size.minDimension * 0.42f
-    )
-    drawCircle(
-        color = Color(0xFFD36A5C),
-        radius = size.minDimension * 0.16f,
-        center = center
-    )
+        drawCircle(color = Color(0xDD0D080C), radius = headRadius, center = headCenter)
+    }
 }
 
-private fun DrawScope.drawConcertSilhouetteCover() {
-    drawRect(
-        brush = Brush.verticalGradient(
-            listOf(Color(0xFF3A2D33), Color(0xFF231820), Color(0xFF140C12))
+private fun CacheDrawScope.cachePastelArchesCover(): DrawResult {
+    val bgBrush = Brush.verticalGradient(
+        colors = listOf(Color(0xFFDCE6EC), Color(0xFFEBDAD4), Color(0xFFD7B7B0)),
+        startY = 0f,
+        endY = size.height
+    )
+    val outerTopLeft = Offset(size.width * 0.18f, size.height * 0.28f)
+    val outerSize = Size(size.width * 0.64f, size.height * 0.72f)
+    val outerCorner = CornerRadius(size.width * 0.32f, size.width * 0.32f)
+    val innerTopLeft = Offset(size.width * 0.32f, size.height * 0.44f)
+    val innerSize = Size(size.width * 0.36f, size.height * 0.56f)
+    val innerCorner = CornerRadius(size.width * 0.18f, size.width * 0.18f)
+    return onDrawBehind {
+        drawRect(brush = bgBrush)
+        drawRoundRect(
+            color = Color(0xFFCAA59E),
+            topLeft = outerTopLeft,
+            size = outerSize,
+            cornerRadius = outerCorner
         )
-    )
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(Color(0x88FFBE85), Color(0x33EC008C), Color.Transparent),
-            center = Offset(size.width * 0.52f, size.height * 0.36f),
-            radius = size.maxDimension * 0.6f
-        ),
-        center = Offset(size.width * 0.52f, size.height * 0.36f),
-        radius = size.maxDimension * 0.6f
-    )
-    drawRoundRect(
-        color = Color(0xDD0D080C),
-        topLeft = Offset(size.width * 0.42f, size.height * 0.36f),
-        size = Size(size.width * 0.17f, size.height * 0.55f),
-        cornerRadius = CornerRadius(18f, 18f)
-    )
-    drawCircle(
-        color = Color(0xDD0D080C),
-        radius = size.minDimension * 0.10f,
-        center = Offset(size.width * 0.50f, size.height * 0.25f)
-    )
+        drawRoundRect(
+            color = Color(0xFFE8C8BE),
+            topLeft = innerTopLeft,
+            size = innerSize,
+            cornerRadius = innerCorner
+        )
+    }
 }
 
-private fun DrawScope.drawPastelArchesCover() {
-    drawRect(
-        brush = Brush.verticalGradient(
-            listOf(Color(0xFFDCE6EC), Color(0xFFEBDAD4), Color(0xFFD7B7B0))
-        )
+private fun CacheDrawScope.cacheSunlitHorizonCover(): DrawResult {
+    val bgBrush = Brush.verticalGradient(
+        colors = listOf(Color(0xFFCCB8BE), Color(0xFFF6D5B4), Color(0xFFE49D7E), Color(0xFF9E7B7F)),
+        startY = 0f,
+        endY = size.height
     )
-    drawRoundRect(
-        color = Color(0xFFCAA59E),
-        topLeft = Offset(size.width * 0.18f, size.height * 0.28f),
-        size = Size(size.width * 0.64f, size.height * 0.72f),
-        cornerRadius = CornerRadius(size.width * 0.32f, size.width * 0.32f)
+    val sunCenter = Offset(size.width * 0.62f, size.height * 0.44f)
+    val sunRadius = (size.minDimension * 0.42f).coerceAtLeast(1f)
+    val sunBrush = Brush.radialGradient(
+        colors = listOf(Color(0xCCFFF4E0), Color(0x44F7941D), Color.Transparent),
+        center = sunCenter,
+        radius = sunRadius
     )
-    drawRoundRect(
-        color = Color(0xFFE8C8BE),
-        topLeft = Offset(size.width * 0.32f, size.height * 0.44f),
-        size = Size(size.width * 0.36f, size.height * 0.56f),
-        cornerRadius = CornerRadius(size.width * 0.18f, size.width * 0.18f)
-    )
+    return onDrawBehind {
+        drawRect(brush = bgBrush)
+        drawCircle(brush = sunBrush, center = sunCenter, radius = sunRadius)
+    }
 }
 
-private fun DrawScope.drawSunlitHorizonCover() {
-    drawRect(
-        brush = Brush.verticalGradient(
-            listOf(Color(0xFFCCB8BE), Color(0xFFF6D5B4), Color(0xFFE49D7E), Color(0xFF9E7B7F))
-        )
+private fun CacheDrawScope.cacheNeonRibbonCover(): DrawResult {
+    val bgBrush = Brush.linearGradient(
+        colors = listOf(Color(0xFF140914), Color(0xFF280D24), Color(0xFF100712)),
+        start = Offset.Zero,
+        end = Offset(size.width, size.height)
     )
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(Color(0xCCFFF4E0), Color(0x44F7941D), Color.Transparent),
-            center = Offset(size.width * 0.62f, size.height * 0.44f),
-            radius = size.minDimension * 0.42f
-        ),
-        center = Offset(size.width * 0.62f, size.height * 0.44f),
-        radius = size.minDimension * 0.42f
-    )
-}
-
-private fun DrawScope.drawNeonRibbonCover() {
-    drawRect(
-        brush = Brush.linearGradient(
-            listOf(Color(0xFF140914), Color(0xFF280D24), Color(0xFF100712))
-        )
-    )
-    val path = Path().apply {
+    val ribbonPath = Path().apply {
         moveTo(0f, size.height * 0.78f)
         cubicTo(
             size.width * 0.30f, size.height * 0.22f,
@@ -1152,23 +1201,34 @@ private fun DrawScope.drawNeonRibbonCover() {
             size.width, size.height * 0.18f
         )
     }
-    drawPath(
-        path = path,
-        brush = Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange)),
-        style = Stroke(width = size.minDimension * 0.14f, cap = StrokeCap.Round)
+    val ribbonBrush = Brush.horizontalGradient(
+        colors = listOf(ZunePalette.Magenta, ZunePalette.Orange),
+        startX = 0f,
+        endX = size.width
     )
+    val ribbonStroke = Stroke(width = size.minDimension * 0.14f, cap = StrokeCap.Round)
+    return onDrawBehind {
+        drawRect(brush = bgBrush)
+        drawPath(path = ribbonPath, brush = ribbonBrush, style = ribbonStroke)
+    }
 }
 
-private fun DrawScope.drawMagentaEclipseCover() {
-    drawRect(
-        brush = Brush.linearGradient(
-            listOf(Color(0xFF2E0B24), Color(0xFF7A0D4E), Color(0xFFC94B2B))
+private fun CacheDrawScope.cacheMagentaEclipseCover(): DrawResult {
+    val bgBrush = Brush.linearGradient(
+        colors = listOf(Color(0xFF2E0B24), Color(0xFF7A0D4E), Color(0xFFC94B2B)),
+        start = Offset.Zero,
+        end = Offset(size.width, size.height)
+    )
+    val center = Offset(size.width * 0.5f, size.height * 0.5f)
+    val ringRadius = size.minDimension * 0.30f
+    val ringStroke = Stroke(width = 6f)
+    return onDrawBehind {
+        drawRect(brush = bgBrush)
+        drawCircle(
+            color = Color(0x44FFFFFF),
+            radius = ringRadius,
+            center = center,
+            style = ringStroke
         )
-    )
-    drawCircle(
-        color = Color(0x44FFFFFF),
-        radius = size.minDimension * 0.30f,
-        center = Offset(size.width * 0.5f, size.height * 0.5f),
-        style = Stroke(width = 6f)
-    )
+    }
 }

@@ -23,9 +23,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -52,14 +59,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,16 +92,17 @@ import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.FloatingZuneMiniPlayer
 import com.example.ui.home.MoodPlaylistDetailUiState
 import com.example.ui.home.PlaybackUiState
+import com.example.ui.home.findSavedPlaylistInLibrary
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 
 /**
- * Pantalla de detalle de una playlist curada de YouTube Music abierta desde "Momentos".
- * Permite reproducir toda la playlist, reproducir en aleatorio, añadirla a la cola o tocar cualquier
- * canción individual, preservando los gestos configurables de Settings (`SwipeableTrackRow`) y
- * los temas Claro, Pizarra y AMOLED de Zune Music.
+ * Pantalla de detalle de una playlist curada de YouTube Music o guardada en biblioteca.
+ * Permite reproducir toda la playlist, reproducir en aleatorio, guardarla o quitarla de la
+ * biblioteca local o tocar cualquier canción individual, preservando los gestos configurables
+ * de Settings (`SwipeableTrackRow`) y los temas Claro, Pizarra y AMOLED de Zune Music.
  */
 @Composable
 fun MoodPlaylistDetailScreen(
@@ -102,7 +115,7 @@ fun MoodPlaylistDetailScreen(
     onRetry: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onEnqueueTrack: (Track) -> Unit,
-    onEnqueueAllTracks: (List<Track>, String) -> Unit,
+    onToggleSavePlaylist: () -> Unit,
     onPlayNextTrack: (Track) -> Unit,
     onAddTrackToPlaylist: (HybridPlaylist, Track) -> Unit,
     onCreateHybridPlaylist: (String, String, List<Track>) -> Unit,
@@ -119,6 +132,9 @@ fun MoodPlaylistDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
+    val isPlaylistSaved = remember(state.playlist, state.title, playlists) {
+        findSavedPlaylistInLibrary(state, playlists) != null
+    }
 
     LaunchedEffect(statusMessage) {
         val message = statusMessage ?: return@LaunchedEffect
@@ -225,6 +241,8 @@ fun MoodPlaylistDetailScreen(
                         trackCount = state.tracks.size,
                         totalDurationMs = state.totalDurationMs,
                         hasTracks = state.tracks.isNotEmpty(),
+                        canToggleSave = !state.isLoading && state.title.isNotBlank(),
+                        isSaved = isPlaylistSaved,
                         onPlayAll = {
                             state.tracks.firstOrNull()?.let { first ->
                                 onPlayTrack(first, state.tracks)
@@ -236,9 +254,7 @@ fun MoodPlaylistDetailScreen(
                                 onPlayTrack(first, shuffled)
                             }
                         },
-                        onEnqueueAll = {
-                            onEnqueueAllTracks(state.tracks, state.title)
-                        }
+                        onToggleSavePlaylist = onToggleSavePlaylist
                     )
                 }
 
@@ -384,14 +400,20 @@ private fun CuratedPlaylistHeroHeader(
     trackCount: Int,
     totalDurationMs: Long,
     hasTracks: Boolean,
+    canToggleSave: Boolean,
+    isSaved: Boolean,
     onPlayAll: () -> Unit,
     onShufflePlay: () -> Unit,
-    onEnqueueAll: () -> Unit
+    onToggleSavePlaylist: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val zuneColors = ZuneTheme.colors
     val coverFallbackBrush = remember {
         Brush.linearGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+    }
+    val zuneActiveGradient = remember {
+        Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
     }
 
     Column(
@@ -488,7 +510,7 @@ private fun CuratedPlaylistHeroHeader(
             )
         }
 
-        if (hasTracks) {
+        if (hasTracks || canToggleSave) {
             Spacer(modifier = Modifier.height(2.dp))
             Row(
                 modifier = Modifier
@@ -502,13 +524,10 @@ private fun CuratedPlaylistHeroHeader(
                     modifier = Modifier
                         .weight(1.2f)
                         .heightIn(min = 48.dp)
+                        .alpha(if (hasTracks) 1f else 0.45f)
                         .clip(CircleShape)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(ZunePalette.Magenta, ZunePalette.Orange)
-                            )
-                        )
-                        .clickable(onClick = onPlayAll)
+                        .background(zuneActiveGradient)
+                        .clickable(enabled = hasTracks, onClick = onPlayAll)
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                         .testTag("mood_playlist_play_all_button"),
                     contentAlignment = Alignment.Center
@@ -541,8 +560,9 @@ private fun CuratedPlaylistHeroHeader(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
+                        .alpha(if (hasTracks) 1f else 0.45f)
                         .clip(CircleShape)
-                        .clickable(onClick = onShufflePlay)
+                        .clickable(enabled = hasTracks, onClick = onShufflePlay)
                         .testTag("mood_playlist_shuffle_button")
                 ) {
                     Row(
@@ -568,24 +588,63 @@ private fun CuratedPlaylistHeroHeader(
                     }
                 }
 
-                // Botón añadir todo a la cola
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, zuneColors.hairlineDivider),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onEnqueueAll)
-                        .testTag("mood_playlist_enqueue_all_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                            contentDescription = stringResource(R.string.mood_playlist_add_queue),
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(20.dp)
-                        )
+                // Botón Guardar / Quitar playlist de la biblioteca (dos estados visuales claros)
+                val saveContentDesc = stringResource(
+                    if (isSaved) R.string.mood_playlist_remove_saved else R.string.mood_playlist_save
+                )
+                AnimatedContent(
+                    targetState = isSaved,
+                    transitionSpec = {
+                        (fadeIn() + scaleIn(initialScale = 0.85f)) togetherWith
+                            (fadeOut() + scaleOut(targetScale = 0.85f))
+                    },
+                    label = "playlist_save_toggle"
+                ) { saved ->
+                    if (saved) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(zuneActiveGradient)
+                                .semantics { selected = true }
+                                .clickable(enabled = canToggleSave) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleSavePlaylist()
+                                }
+                                .testTag("mood_playlist_save_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bookmark,
+                                contentDescription = saveContentDesc,
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, zuneColors.hairlineDivider),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .semantics { selected = false }
+                                .clickable(enabled = canToggleSave) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleSavePlaylist()
+                                }
+                                .testTag("mood_playlist_save_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BookmarkBorder,
+                                    contentDescription = saveContentDesc,
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }

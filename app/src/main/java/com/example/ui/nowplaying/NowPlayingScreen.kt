@@ -3,26 +3,31 @@ package com.example.ui.nowplaying
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -62,7 +67,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -76,6 +84,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -123,16 +132,24 @@ import com.example.ui.home.LyricsUiState
 import com.example.ui.home.PlaybackUiState
 import com.example.ui.home.ZuneRepeatMode
 import com.example.ui.theme.LocalAnimationConfig
+import com.example.ui.theme.LocalNowPlayingAnimatedVisibilityScope
+import com.example.ui.theme.LocalNowPlayingSharedScopeTag
+import com.example.ui.theme.LocalSharedTransitionScope
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
-import kotlinx.coroutines.Job
+import com.example.ui.theme.nowPlayingSharedArtworkKey
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+private enum class NowPlayingSheetAnchor {
+    Expanded,
+    Dismissed
+}
 
 /**
  * Pantalla de Reproducción a pantalla completa (`NowPlayingScreen`) con estética editorial Zune:
@@ -144,6 +161,7 @@ import kotlin.math.abs
  *    + píldora de salida de audio (`AudioManager`) + botón circular de Cola.
  * 4. Visualizador reactivo estilo Zune ([ZuneReactiveVisualizer]) en el borde inferior conectado a Media3.
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun NowPlayingScreen(
     playback: PlaybackUiState,
@@ -220,64 +238,67 @@ fun NowPlayingScreen(
     // Cierre natural con el gesto Atrás del sistema
     BackHandler(onBack = onDismiss)
 
-    // Gesto vertical hacia abajo para descartar con bloqueo de orientación + NestedScrollConnection:
-    // responde 1:1 sin lanzar corrutinas por píxel y coopera sin conflictos con HorizontalPager y letras.
+    // Gesto vertical hacia abajo migrado a AnchoredDraggableState + NestedScrollConnection:
+    // usa física nativa de resorte, 0 recomposiciones por frame y cooperación fluida con listas internas.
     val animConfig = LocalAnimationConfig.current
     val latestAnimConfig by rememberUpdatedState(animConfig)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestSwipeDownEnabled by rememberUpdatedState(preferences.swipeDownToDismissPlayer)
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    var settleJob by remember { mutableStateOf<Job?>(null) }
-    val dismissThresholdPx = with(density) { 108.dp.toPx() }
-    val dismissVelocityPx = with(density) { 820.dp.toPx() }
+    val initialContainerHeightPx = with(density) { 800.dp.toPx() }
+    var containerHeightPx by remember { mutableFloatStateOf(initialContainerHeightPx) }
+    val dismissThresholdPx = with(density) { 112.dp.toPx() }
+    val dismissVelocityPx = with(density) { 680.dp.toPx() }
 
-    val handleVerticalSettle: (Float) -> Unit = remember(dismissThresholdPx, dismissVelocityPx) {
-        { velocityY ->
-            if (dragOffsetY >= dismissThresholdPx || (dragOffsetY > 18f && velocityY >= dismissVelocityPx)) {
-                settleJob?.cancel()
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                latestOnDismiss()
-            } else if (dragOffsetY > 0f) {
-                val startValue = dragOffsetY
-                settleJob?.cancel()
-                settleJob = coroutineScope.launch {
-                    val cfg = latestAnimConfig
-                    if (!cfg.enabled) {
-                        dragOffsetY = 0f
-                    } else {
-                        animate(
-                            initialValue = startValue,
-                            targetValue = 0f,
-                            animationSpec = cfg.scaledSpring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        ) { value, _ ->
-                            dragOffsetY = value
-                        }
-                    }
+    val dismissDragState = remember {
+        AnchoredDraggableState(
+            initialValue = NowPlayingSheetAnchor.Expanded,
+            anchors = DraggableAnchors {
+                NowPlayingSheetAnchor.Expanded at 0f
+                NowPlayingSheetAnchor.Dismissed at initialContainerHeightPx
+            }
+        )
+    }
+
+    val dismissFlingBehavior = AnchoredDraggableDefaults.flingBehavior(
+        state = dismissDragState,
+        positionalThreshold = { totalDistance ->
+            minOf(totalDistance * 0.24f, dismissThresholdPx)
+        },
+        animationSpec = if (animConfig.enabled) {
+            animConfig.scaledSpring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        } else {
+            snap()
+        }
+    )
+
+    var hasNotifiedDismiss by remember { mutableStateOf(false) }
+    LaunchedEffect(dismissDragState) {
+        snapshotFlow { dismissDragState.settledValue }
+            .distinctUntilChanged()
+            .collect { settled ->
+                if (settled == NowPlayingSheetAnchor.Dismissed && !hasNotifiedDismiss) {
+                    hasNotifiedDismiss = true
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    latestOnDismiss()
                 }
             }
-        }
     }
 
-    val verticalDragState = rememberDraggableState { delta ->
-        if (!latestSwipeDownEnabled) return@rememberDraggableState
-        settleJob?.cancel()
-        dragOffsetY = (dragOffsetY + delta).coerceAtLeast(0f)
-    }
-
-    val dismissNestedScrollConnection = remember(handleVerticalSettle) {
+    val dismissNestedScrollConnection = remember(dismissDragState, dismissThresholdPx, dismissVelocityPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (!latestSwipeDownEnabled || source != NestedScrollSource.UserInput) return Offset.Zero
-                if (dragOffsetY > 0f && available.y < 0f) {
-                    settleJob?.cancel()
-                    val previous = dragOffsetY
-                    dragOffsetY = (previous + available.y).coerceAtLeast(0f)
-                    return Offset(0f, dragOffsetY - previous)
+                val deltaY = available.y
+                val currentOffset = dismissDragState.offset
+                return if (deltaY < 0f && !currentOffset.isNaN() && currentOffset > 0f) {
+                    val consumedY = dismissDragState.dispatchRawDelta(deltaY)
+                    Offset(0f, consumedY)
+                } else {
+                    Offset.Zero
                 }
-                return Offset.Zero
             }
 
             override fun onPostScroll(
@@ -286,17 +307,42 @@ fun NowPlayingScreen(
                 source: NestedScrollSource
             ): Offset {
                 if (!latestSwipeDownEnabled || source != NestedScrollSource.UserInput) return Offset.Zero
-                if (available.y > 0f) {
-                    settleJob?.cancel()
-                    dragOffsetY = (dragOffsetY + available.y).coerceAtLeast(0f)
-                    return Offset(0f, available.y)
+                val deltaY = available.y
+                return if (deltaY > 0f) {
+                    val consumedY = dismissDragState.dispatchRawDelta(deltaY)
+                    Offset(0f, consumedY)
+                } else {
+                    Offset.Zero
                 }
-                return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (latestSwipeDownEnabled && dragOffsetY > 0f) {
-                    handleVerticalSettle(available.y)
+                if (!latestSwipeDownEnabled) return Velocity.Zero
+                val currentOffset = dismissDragState.offset
+                if (available.y < 0f && !currentOffset.isNaN() && currentOffset > 0f) {
+                    settleDismissStateFromNestedFling(
+                        state = dismissDragState,
+                        velocityY = available.y,
+                        positionalThresholdPx = minOf(containerHeightPx * 0.24f, dismissThresholdPx),
+                        velocityThresholdPx = dismissVelocityPx,
+                        animationsEnabled = latestAnimConfig.enabled
+                    )
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (!latestSwipeDownEnabled) return Velocity.Zero
+                val currentOffset = dismissDragState.offset
+                if (!currentOffset.isNaN() && currentOffset > 0f) {
+                    settleDismissStateFromNestedFling(
+                        state = dismissDragState,
+                        velocityY = available.y,
+                        positionalThresholdPx = minOf(containerHeightPx * 0.24f, dismissThresholdPx),
+                        velocityThresholdPx = dismissVelocityPx,
+                        animationsEnabled = latestAnimConfig.enabled
+                    )
                     return available
                 }
                 return Velocity.Zero
@@ -305,9 +351,10 @@ fun NowPlayingScreen(
     }
 
     LaunchedEffect(preferences.swipeDownToDismissPlayer) {
-        if (!preferences.swipeDownToDismissPlayer && dragOffsetY != 0f) {
-            settleJob?.cancel()
-            dragOffsetY = 0f
+        if (!preferences.swipeDownToDismissPlayer &&
+            dismissDragState.settledValue != NowPlayingSheetAnchor.Expanded
+        ) {
+            dismissDragState.snapTo(NowPlayingSheetAnchor.Expanded)
         }
     }
 
@@ -440,24 +487,35 @@ fun NowPlayingScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .onSizeChanged { intSize ->
+                if (intSize.height > 0) {
+                    val heightPx = intSize.height.toFloat()
+                    containerHeightPx = heightPx
+                    dismissDragState.updateAnchors(
+                        DraggableAnchors {
+                            NowPlayingSheetAnchor.Expanded at 0f
+                            NowPlayingSheetAnchor.Dismissed at heightPx
+                        }
+                    )
+                }
+            }
             .graphicsLayer {
                 val activeOffset = if (preferences.swipeDownToDismissPlayer) {
-                    dragOffsetY.coerceAtLeast(0f)
+                    dismissDragState.requireOffset().coerceAtLeast(0f)
                 } else {
                     0f
                 }
                 translationY = activeOffset
-                val progress = (activeOffset / (dismissThresholdPx * 3f)).coerceIn(0f, 1f)
-                alpha = if (preferences.swipeDownToDismissPlayer) 1f - progress * 0.22f else 1f
+                val progress = (activeOffset / containerHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                alpha = if (preferences.swipeDownToDismissPlayer) 1f - progress * 0.24f else 1f
             }
             .background(backgroundColor)
             .nestedScroll(dismissNestedScrollConnection)
-            .draggable(
-                state = verticalDragState,
+            .anchoredDraggable(
+                state = dismissDragState,
                 orientation = Orientation.Vertical,
                 enabled = preferences.swipeDownToDismissPlayer,
-                onDragStarted = { settleJob?.cancel() },
-                onDragStopped = { velocity -> handleVerticalSettle(velocity) }
+                flingBehavior = dismissFlingBehavior
             )
             .testTag("now_playing_screen")
     ) {
@@ -489,63 +547,100 @@ fun NowPlayingScreen(
                 // 1. Carátula limpia edge-to-edge (sin disparadores táctiles de letras) + bloque inferior de letras solo al pulsar su botón
                 val isLyricsVisible = showLyricsView && preferences.syncedLyricsEnabled
                 val lyricsZoneHeight = (heroHeight * 0.44f).coerceIn(146.dp, 204.dp)
+                val sharedTransitionScope = LocalSharedTransitionScope.current
+                val nowPlayingVisibilityScope = LocalNowPlayingAnimatedVisibilityScope.current
+                val sharedScopeTag = LocalNowPlayingSharedScopeTag.current
+                val sharedArtworkKey = remember(track.id, sharedScopeTag) {
+                    nowPlayingSharedArtworkKey(track.id, sharedScopeTag)
+                }
+                val sharedBoundsTransform = remember(animConfig.enabled, animConfig.speedMultiplier) {
+                    BoundsTransform { _, _ ->
+                        if (animConfig.enabled) {
+                            animConfig.scaledTween(baseMs = 300, easing = FastOutSlowInEasing)
+                        } else {
+                            snap()
+                        }
+                    }
+                }
+                val heroArtworkSharedModifier = if (
+                    animConfig.enabled &&
+                    sharedTransitionScope != null &&
+                    nowPlayingVisibilityScope != null &&
+                    dismissDragState.settledValue == NowPlayingSheetAnchor.Expanded
+                ) {
+                    with(sharedTransitionScope) {
+                        Modifier.sharedElement(
+                            sharedContentState = rememberSharedContentState(key = sharedArtworkKey),
+                            animatedVisibilityScope = nowPlayingVisibilityScope,
+                            boundsTransform = sharedBoundsTransform
+                        )
+                    }
+                } else {
+                    Modifier
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(heroHeight)
                         .testTag("now_playing_artwork")
                 ) {
-                    HorizontalPager(
-                        state = artworkPagerState,
-                        beyondViewportPageCount = 1,
-                        userScrollEnabled = effectiveQueue.size > 1,
-                        key = { page -> page },
-                        flingBehavior = PagerDefaults.flingBehavior(
-                            state = artworkPagerState,
-                            pagerSnapDistance = PagerSnapDistance.atMost(1),
-                            snapPositionalThreshold = 0.28f,
-                            snapAnimationSpec = animConfig.scaledSpring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                        ),
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .testTag("now_playing_artwork_pager")
-                    ) { page ->
-                        val pageQueueIndex = mapPageToQueueIndex(page, effectiveQueue.size)
-                        val pageTrack = effectiveQueue.getOrNull(pageQueueIndex) ?: track
-
-                        Box(
+                            .then(heroArtworkSharedModifier)
+                    ) {
+                        HorizontalPager(
+                            state = artworkPagerState,
+                            beyondViewportPageCount = 1,
+                            userScrollEnabled = effectiveQueue.size > 1,
+                            key = { page -> page },
+                            flingBehavior = PagerDefaults.flingBehavior(
+                                state = artworkPagerState,
+                                pagerSnapDistance = PagerSnapDistance.atMost(1),
+                                snapPositionalThreshold = 0.28f,
+                                snapAnimationSpec = animConfig.scaledSpring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ),
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer {
-                                    val pageOffset = (
-                                        (artworkPagerState.currentPage - page) +
-                                            artworkPagerState.currentPageOffsetFraction
-                                        ).coerceIn(-1f, 1f)
-                                    val absOffset = abs(pageOffset)
-                                    val scale = 1f - absOffset * 0.04f
-                                    scaleX = scale
-                                    scaleY = scale
-                                    alpha = 1f - absOffset * 0.14f
-                                }
-                        ) {
-                            EditorialArtworkCanvas(
-                                styleIndex = pageQueueIndex,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                                .testTag("now_playing_artwork_pager")
+                        ) { page ->
+                            val pageQueueIndex = mapPageToQueueIndex(page, effectiveQueue.size)
+                            val pageTrack = effectiveQueue.getOrNull(pageQueueIndex) ?: track
 
-                            if (!pageTrack.artworkUri.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(pageTrack.artworkUri)
-                                        .crossfade(animConfig.scaledDuration(160))
-                                        .build(),
-                                    contentDescription = pageTrack.title,
-                                    contentScale = ContentScale.Crop,
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val pageOffset = (
+                                            (artworkPagerState.currentPage - page) +
+                                                artworkPagerState.currentPageOffsetFraction
+                                            ).coerceIn(-1f, 1f)
+                                        val absOffset = abs(pageOffset)
+                                        val scale = 1f - absOffset * 0.04f
+                                        scaleX = scale
+                                        scaleY = scale
+                                        alpha = 1f - absOffset * 0.14f
+                                    }
+                            ) {
+                                EditorialArtworkCanvas(
+                                    styleIndex = pageQueueIndex,
                                     modifier = Modifier.fillMaxSize()
                                 )
+
+                                if (!pageTrack.artworkUri.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(pageTrack.artworkUri)
+                                            .crossfade(animConfig.scaledDuration(160))
+                                            .build(),
+                                        contentDescription = pageTrack.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
                         }
                     }
@@ -890,25 +985,18 @@ private fun ZuneInteractiveProgressBar(
     durationMs: Long,
     onSeekTo: (Long) -> Unit
 ) {
-    // Aislamiento total: únicamente esta barra observa los ticks de 250 ms del reproductor.
-    val positionMs by LocalPlaybackPositionFlow.current.collectAsStateWithLifecycle()
+    // Aislamiento total: mantenemos las referencias State sin desestructurar en composición
+    // para que el track solo invalide fase Draw (0 recomposiciones por tick ni durante drag).
+    val positionState = LocalPlaybackPositionFlow.current.collectAsStateWithLifecycle()
     val safeDuration = durationMs.coerceAtLeast(1L)
-    val liveFraction = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
 
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(liveFraction) }
+    val isDraggingState = remember { mutableStateOf(false) }
+    val dragFractionState = remember { mutableFloatStateOf(0f) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
 
-    val displayedFraction = if (isDragging) dragFraction else liveFraction
-    val displayedPositionMs = if (isDragging) {
-        (dragFraction * safeDuration).toLong()
-    } else {
-        positionMs
-    }
-
     val animConfig = LocalAnimationConfig.current
-    val thumbRadius by animateDpAsState(
-        targetValue = if (isDragging) 10.dp else 8.dp,
+    val thumbRadiusState = animateDpAsState(
+        targetValue = if (isDraggingState.value) 10.dp else 8.dp,
         animationSpec = animConfig.scaledSpring(stiffness = Spring.StiffnessMedium),
         label = "zune_progress_thumb_radius"
     )
@@ -939,71 +1027,85 @@ private fun ZuneInteractiveProgressBar(
                 .pointerInput(safeDuration) {
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
-                            isDragging = true
-                            dragFraction = (offset.x / trackWidthPx).coerceIn(0f, 1f)
+                            dragFractionState.floatValue = (offset.x / trackWidthPx).coerceIn(0f, 1f)
+                            isDraggingState.value = true
                         },
                         onHorizontalDrag = { change, _ ->
                             change.consume()
-                            dragFraction = (change.position.x / trackWidthPx).coerceIn(0f, 1f)
+                            dragFractionState.floatValue = (change.position.x / trackWidthPx).coerceIn(0f, 1f)
                         },
                         onDragEnd = {
-                            val targetMs = (dragFraction * safeDuration).toLong()
-                            isDragging = false
+                            val targetMs = (dragFractionState.floatValue * safeDuration).toLong()
+                            isDraggingState.value = false
                             onSeekTo(targetMs)
                         },
                         onDragCancel = {
-                            isDragging = false
+                            isDraggingState.value = false
                         }
                     )
                 },
             contentAlignment = Alignment.Center
         ) {
-            Canvas(
+            Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(24.dp)
-            ) {
-                val trackHeight = 4.5.dp.toPx()
-                val centerY = size.height / 2f
-                val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
-                val thumbPx = thumbRadius.toPx()
-                val thumbX = (size.width * displayedFraction).coerceIn(thumbPx, size.width - thumbPx)
-
-                // Pista inactiva
-                drawRoundRect(
-                    color = inactiveTrackColor,
-                    topLeft = Offset(0f, centerY - trackHeight / 2f),
-                    size = Size(size.width, trackHeight),
-                    cornerRadius = corner
-                )
-
-                // Pista activa con gradiente Zune (#EC008C -> #F7941D)
-                if (thumbX > 0f) {
-                    drawRoundRect(
-                        brush = Brush.horizontalGradient(
+                    .drawWithCache {
+                        val trackHeight = 4.5.dp.toPx()
+                        val centerY = size.height / 2f
+                        val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+                        val trackTop = centerY - trackHeight / 2f
+                        val thumbStroke = Stroke(width = 2.8.dp.toPx())
+                        // Brush cacheado por ancho del contenedor (0 asignaciones por tick o drag)
+                        val activeTrackBrush = Brush.horizontalGradient(
                             colors = listOf(ZunePalette.Magenta, ZunePalette.Orange),
                             startX = 0f,
-                            endX = thumbX.coerceAtLeast(1f)
-                        ),
-                        topLeft = Offset(0f, centerY - trackHeight / 2f),
-                        size = Size(thumbX, trackHeight),
-                        cornerRadius = corner
-                    )
-                }
+                            endX = size.width.coerceAtLeast(1f)
+                        )
 
-                // Selector circular blanco con borde magenta
-                drawCircle(
-                    color = thumbCenterColor,
-                    radius = thumbPx,
-                    center = Offset(thumbX, centerY)
-                )
-                drawCircle(
-                    color = ZunePalette.DeepMagenta,
-                    radius = thumbPx,
-                    center = Offset(thumbX, centerY),
-                    style = Stroke(width = 2.8.dp.toPx())
-                )
-            }
+                        onDrawBehind {
+                            val displayedFraction = if (isDraggingState.value) {
+                                dragFractionState.floatValue
+                            } else {
+                                (positionState.value.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                            }
+                            val thumbPx = thumbRadiusState.value.toPx()
+                            val maxX = (size.width - thumbPx).coerceAtLeast(thumbPx)
+                            val thumbX = (size.width * displayedFraction).coerceIn(thumbPx, maxX)
+
+                            // Pista inactiva
+                            drawRoundRect(
+                                color = inactiveTrackColor,
+                                topLeft = Offset(0f, trackTop),
+                                size = Size(size.width, trackHeight),
+                                cornerRadius = corner
+                            )
+
+                            // Pista activa con gradiente Zune (#EC008C -> #F7941D) cacheado
+                            if (thumbX > 0f) {
+                                drawRoundRect(
+                                    brush = activeTrackBrush,
+                                    topLeft = Offset(0f, trackTop),
+                                    size = Size(thumbX, trackHeight),
+                                    cornerRadius = corner
+                                )
+                            }
+
+                            // Selector circular blanco con borde magenta
+                            drawCircle(
+                                color = thumbCenterColor,
+                                radius = thumbPx,
+                                center = Offset(thumbX, centerY)
+                            )
+                            drawCircle(
+                                color = ZunePalette.DeepMagenta,
+                                radius = thumbPx,
+                                center = Offset(thumbX, centerY),
+                                style = thumbStroke
+                            )
+                        }
+                    }
+            )
         }
 
         Row(
@@ -1011,12 +1113,11 @@ private fun ZuneInteractiveProgressBar(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = Track.formatDurationMs(displayedPositionMs),
-                fontFamily = ZuneMonoFontFamily,
-                fontSize = 12.5.sp,
-                color = ZuneTheme.colors.mutedMeta,
-                modifier = Modifier.testTag("now_playing_elapsed_time")
+            ZuneElapsedTimeText(
+                positionState = positionState,
+                isDraggingState = isDraggingState,
+                dragFractionState = dragFractionState,
+                safeDuration = safeDuration
             )
             Text(
                 text = Track.formatDurationMs(durationMs),
@@ -1027,6 +1128,32 @@ private fun ZuneInteractiveProgressBar(
             )
         }
     }
+}
+
+@Composable
+private fun ZuneElapsedTimeText(
+    positionState: State<Long>,
+    isDraggingState: State<Boolean>,
+    dragFractionState: FloatState,
+    safeDuration: Long
+) {
+    val formattedElapsed by remember(safeDuration) {
+        derivedStateOf {
+            val ms = if (isDraggingState.value) {
+                (dragFractionState.floatValue * safeDuration).toLong()
+            } else {
+                positionState.value
+            }
+            Track.formatDurationMs(ms)
+        }
+    }
+    Text(
+        text = formattedElapsed,
+        fontFamily = ZuneMonoFontFamily,
+        fontSize = 12.5.sp,
+        color = ZuneTheme.colors.mutedMeta,
+        modifier = Modifier.testTag("now_playing_elapsed_time")
+    )
 }
 
 /**
@@ -1270,6 +1397,29 @@ private fun nearestVirtualPageFor(
         candidate
     } else {
         centerVirtualPageFor(targetQueueIndex, queueSize)
+    }
+}
+
+private suspend fun settleDismissStateFromNestedFling(
+    state: AnchoredDraggableState<NowPlayingSheetAnchor>,
+    velocityY: Float,
+    positionalThresholdPx: Float,
+    velocityThresholdPx: Float,
+    animationsEnabled: Boolean
+) {
+    val currentOffset = state.offset
+    if (currentOffset.isNaN()) return
+    val shouldDismiss = currentOffset >= positionalThresholdPx ||
+        (currentOffset > 18f && velocityY >= velocityThresholdPx)
+    val target = if (shouldDismiss) {
+        NowPlayingSheetAnchor.Dismissed
+    } else {
+        NowPlayingSheetAnchor.Expanded
+    }
+    if (!animationsEnabled) {
+        state.snapTo(target)
+    } else {
+        state.animateTo(target)
     }
 }
 

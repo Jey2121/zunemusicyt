@@ -25,7 +25,8 @@ object DatabaseModule {
             context,
             ZuneDatabase::class.java,
             "zune_music_hybrid.db"
-        ).fallbackToDestructiveMigration(dropAllTables = true)
+        ).addMigrations(ZuneDatabase.MIGRATION_3_4)
+            .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }
 

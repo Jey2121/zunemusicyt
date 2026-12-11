@@ -99,6 +99,8 @@
     <string name="mood_playlist_play_all">Reproducir</string>
     <string name="mood_playlist_shuffle">Aleatorio</string>
     <string name="mood_playlist_add_queue">A la cola</string>
+    <string name="mood_playlist_save">Guardar playlist en biblioteca</string>
+    <string name="mood_playlist_remove_saved">Quitar playlist de la biblioteca</string>
     <string name="mood_playlist_tracks_summary">%1$d canciones · %2$s</string>
     <string name="mood_playlist_tracks_only">%1$d canciones</string>
     <string name="mood_playlist_empty">Esta playlist no tiene pistas disponibles.</string>
@@ -282,9 +284,15 @@
     <string name="search_badge_saved_playlist">TU LISTA</string>
     <string name="search_playlist_track_count">%1$d canciones</string>
     <string name="search_artist_default_subtitle">Artista</string>
+    <string name="artist_detail_eyebrow">ARTISTA</string>
     <string name="artist_detail_play">Reproducir</string>
     <string name="artist_detail_shuffle">Reproducción aleatoria</string>
-    <string name="artist_detail_top_songs">Canciones principales</string>
+    <string name="artist_detail_shuffle_short">Aleatorio</string>
+    <string name="artist_detail_top_songs">Canciones populares</string>
+    <string name="artist_detail_albums">Álbumes</string>
+    <string name="artist_detail_related_artists">Artistas relacionados</string>
     <string name="artist_detail_playlists">Playlists y selecciones</string>
+    <string name="artist_detail_show_all_songs">Ver todas (%1$d)</string>
+    <string name="artist_detail_show_less_songs">Mostrar menos</string>
     <string name="artist_detail_retry">Reintentar</string>
 </resources>

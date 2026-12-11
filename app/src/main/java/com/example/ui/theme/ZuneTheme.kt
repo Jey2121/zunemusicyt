@@ -1,6 +1,9 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -21,8 +24,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -185,7 +193,51 @@ data class ZuneAnimationConfig(
     }
 }
 
-val LocalAnimationConfig = staticCompositionLocalOf { ZuneAnimationConfig() }
+val LocalAnimationConfig = compositionLocalOf { ZuneAnimationConfig() }
+
+/**
+ * Indica si la pantalla subyacente está cubierta por el overlay opaco de `NowPlayingScreen`.
+ * Permite pausar inmediatamente animaciones ocultas (Hero, marquesinas, ecualizadores)
+ * sin desmontar el árbol de navegación ni afectar los componentes dentro del propio reproductor.
+ */
+val LocalIsObscuredByPlayer = compositionLocalOf { false }
+
+/**
+ * Expone el [SharedTransitionScope] raíz de `SharedTransitionLayout` a toda la jerarquía de navegación
+ * y al overlay de `NowPlayingScreen` para animar la carátula compartida de forma segura.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
+
+/**
+ * Expone el [AnimatedVisibilityScope] del overlay `ZuneNowPlayingHostOverlay` para coordinar
+ * la transición de elemento compartido de la carátula principal en `NowPlayingScreen`.
+ */
+val LocalNowPlayingAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
+
+/**
+ * Prefijo de ruta actual usado para aislar las claves de transición compartida por destino en `NavHost`
+ * y evitar colisiones durante las transiciones entre pantallas donde coexisten dos mini-reproductores.
+ */
+val LocalNowPlayingSharedScopeTag = compositionLocalOf { "main" }
+
+/**
+ * Genera una clave única y estable para la transición compartida de carátula entre
+ * `FloatingZuneMiniPlayer` y `NowPlayingScreen`.
+ */
+fun nowPlayingSharedArtworkKey(trackId: String, scopeTag: String = "main"): String =
+    if (scopeTag.isBlank()) "now_playing_artwork_$trackId" else "now_playing_artwork_${scopeTag}_$trackId"
+
+/**
+ * Devuelve `true` únicamente mientras el propietario de ciclo de vida actual está en [Lifecycle.State.RESUMED].
+ * Usado para congelar animaciones continuas cuando la app pasa a segundo plano o pierde foco en multiventana.
+ */
+@Composable
+fun rememberIsLifecycleResumed(): Boolean {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    return lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+}
 
 /**
  * Función auxiliar composable para escalar duraciones en milisegundos según [LocalAnimationConfig].

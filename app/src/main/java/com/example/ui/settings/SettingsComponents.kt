@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,14 +48,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -65,6 +66,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -140,7 +142,7 @@ internal fun ZuneSettingsSwitch(
     modifier: Modifier = Modifier
 ) {
     val animConfig = LocalAnimationConfig.current
-    val trackColor by animateColorAsState(
+    val trackColorState = animateColorAsState(
         targetValue = if (checked) {
             MaterialTheme.colorScheme.primary
         } else {
@@ -149,7 +151,7 @@ internal fun ZuneSettingsSwitch(
         animationSpec = animConfig.scaledTween(baseMs = 160),
         label = "zune_switch_track"
     )
-    val thumbColor by animateColorAsState(
+    val thumbColorState = animateColorAsState(
         targetValue = if (checked) {
             Color.White
         } else {
@@ -158,7 +160,7 @@ internal fun ZuneSettingsSwitch(
         animationSpec = animConfig.scaledTween(baseMs = 160),
         label = "zune_switch_thumb"
     )
-    val thumbOffset by animateDpAsState(
+    val thumbOffsetState = animateDpAsState(
         targetValue = if (checked) 18.dp else 0.dp,
         animationSpec = animConfig.scaledSpring(stiffness = Spring.StiffnessMedium),
         label = "zune_switch_offset"
@@ -178,16 +180,20 @@ internal fun ZuneSettingsSwitch(
             modifier = Modifier
                 .size(width = 44.dp, height = 26.dp)
                 .clip(CircleShape)
-                .background(trackColor)
+                .drawBehind {
+                    drawRect(color = trackColorState.value)
+                }
                 .padding(3.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffset)
+                    .offset { IntOffset(thumbOffsetState.value.roundToPx(), 0) }
                     .size(20.dp)
                     .clip(CircleShape)
-                    .background(thumbColor)
+                    .drawBehind {
+                        drawRect(color = thumbColorState.value)
+                    }
             )
         }
     }
@@ -365,43 +371,48 @@ internal fun CrossfadeGradientSlider(
             .testTag("settings_crossfade_slider"),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(
+        Spacer(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(20.dp)
-        ) {
-            val trackH = 6.dp.toPx()
-            val cy = size.height / 2f
-            val thumbR = 7.dp.toPx()
-            val thumbX = (size.width * fraction).coerceIn(thumbR, size.width - thumbR)
-            val corner = CornerRadius(trackH / 2f, trackH / 2f)
-
-            drawRoundRect(
-                color = inactiveColor,
-                topLeft = Offset(0f, cy - trackH / 2f),
-                size = Size(size.width, trackH),
-                cornerRadius = corner
-            )
-            if (thumbX > 0f) {
-                drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        listOf(ZunePalette.Magenta, ZunePalette.Coral, ZunePalette.Orange),
+                .drawWithCache {
+                    val trackH = 6.dp.toPx()
+                    val cy = size.height / 2f
+                    val thumbR = 7.dp.toPx()
+                    val corner = CornerRadius(trackH / 2f, trackH / 2f)
+                    val thumbStroke = Stroke(width = 2.4.dp.toPx())
+                    val activeBrush = Brush.horizontalGradient(
+                        colors = listOf(ZunePalette.Magenta, ZunePalette.Coral, ZunePalette.Orange),
                         startX = 0f,
                         endX = size.width.coerceAtLeast(1f)
-                    ),
-                    topLeft = Offset(0f, cy - trackH / 2f),
-                    size = Size(thumbX, trackH),
-                    cornerRadius = corner
-                )
-            }
-            drawCircle(color = thumbBg, radius = thumbR, center = Offset(thumbX, cy))
-            drawCircle(
-                color = accentPrimary,
-                radius = thumbR,
-                center = Offset(thumbX, cy),
-                style = Stroke(width = 2.4.dp.toPx())
-            )
-        }
+                    )
+
+                    onDrawBehind {
+                        val thumbX = (size.width * fraction).coerceIn(thumbR, size.width - thumbR)
+                        drawRoundRect(
+                            color = inactiveColor,
+                            topLeft = Offset(0f, cy - trackH / 2f),
+                            size = Size(size.width, trackH),
+                            cornerRadius = corner
+                        )
+                        if (thumbX > 0f) {
+                            drawRoundRect(
+                                brush = activeBrush,
+                                topLeft = Offset(0f, cy - trackH / 2f),
+                                size = Size(thumbX, trackH),
+                                cornerRadius = corner
+                            )
+                        }
+                        drawCircle(color = thumbBg, radius = thumbR, center = Offset(thumbX, cy))
+                        drawCircle(
+                            color = accentPrimary,
+                            radius = thumbR,
+                            center = Offset(thumbX, cy),
+                            style = thumbStroke
+                        )
+                    }
+                }
+        )
     }
 }
 
@@ -411,7 +422,7 @@ internal fun CrossfadeGradientSlider(
 @Composable
 internal fun PlayerTopBarWireframe(enabled: Boolean) {
     val animConfig = LocalAnimationConfig.current
-    val barAlpha by animateFloatAsState(
+    val barAlphaState = animateFloatAsState(
         targetValue = if (enabled) 1f else 0.22f,
         animationSpec = animConfig.scaledTween(200),
         label = "topbar_wireframe_alpha"
@@ -430,7 +441,7 @@ internal fun PlayerTopBarWireframe(enabled: Boolean) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp)
-                    .alpha(barAlpha),
+                    .graphicsLayer { alpha = barAlphaState.value },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -485,7 +496,7 @@ internal fun PlayerTopBarWireframe(enabled: Boolean) {
 @Composable
 internal fun PlayerBottomBarWireframe(enabled: Boolean) {
     val animConfig = LocalAnimationConfig.current
-    val barColor by animateColorAsState(
+    val barColorState = animateColorAsState(
         targetValue = if (enabled) {
             ZuneTheme.colors.softPink
         } else {
@@ -511,7 +522,9 @@ internal fun PlayerBottomBarWireframe(enabled: Boolean) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(20.dp)
-                    .background(barColor)
+                    .drawBehind {
+                        drawRect(color = barColorState.value)
+                    }
                     .padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically

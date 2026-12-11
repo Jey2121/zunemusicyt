@@ -357,6 +357,7 @@ object InnerTubeLibraryParser {
         var parsedTitle = fallbackTitle
         var parsedSubtitle = fallbackSubtitle
         var parsedArtwork = fallbackArtworkUri
+        var parsedHeaderArtist = ""
 
         walkJson(root) { obj ->
             val header = obj["musicResponsiveHeaderRenderer"]?.asObjectOrNull()
@@ -366,6 +367,11 @@ object InnerTubeLibraryParser {
             val titleCandidate = extractRunsText(header["title"]).trim()
             if (titleCandidate.isNotBlank()) {
                 parsedTitle = titleCandidate
+            }
+
+            val straplineArtist = extractRunsText(header["straplineTextOne"]).trim()
+            if (straplineArtist.isNotBlank()) {
+                parsedHeaderArtist = straplineArtist
             }
 
             val descriptionCandidate = extractRunsText(
@@ -386,17 +392,34 @@ object InnerTubeLibraryParser {
 
             val artworkCandidate = extractBestThumbnailUrl(header["thumbnail"])
             if (!artworkCandidate.isNullOrBlank()) {
-                parsedArtwork = artworkCandidate
+                parsedArtwork = InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(artworkCandidate)
+                    ?: artworkCandidate
             }
         }
 
-        val tracks = parseTracksFromBrowseResponse(
+        val rawTracks = parseTracksFromBrowseResponse(
             rawJson = rawJson,
             fallbackAlbum = parsedTitle.ifBlank { fallbackTitle }
         )
 
         val finalArtwork = parsedArtwork
-            ?: tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+            ?: rawTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+
+        val tracks = rawTracks.map { track ->
+            val resolvedTrackArt = track.artworkUri?.takeIf { it.isNotBlank() } ?: finalArtwork
+            val resolvedTrackArtist = if (
+                (track.artist.isBlank() || track.artist.equals("YouTube Music", ignoreCase = true)) &&
+                parsedHeaderArtist.isNotBlank()
+            ) {
+                parsedHeaderArtist
+            } else {
+                track.artist
+            }
+            track.copy(
+                artist = resolvedTrackArtist,
+                artworkUri = resolvedTrackArt
+            )
+        }
 
         return RemotePlaylistDetail(
             browseId = browseId,

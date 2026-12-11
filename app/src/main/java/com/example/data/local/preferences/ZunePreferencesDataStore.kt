@@ -98,6 +98,7 @@ data class ZuneUserPreferences(
     // Personalización y apariencia
     val themeMode: ZuneThemeMode = ZuneThemeMode.LIGHT,
     val accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
+    val initialHomeTab: String = "MUSIC",
     val coverGradientEnabled: Boolean = true,
     val reactiveVisualizerEnabled: Boolean = true,
     // Reproducción
@@ -216,6 +217,7 @@ class ZunePreferencesDataStore @Inject constructor(
                 favoriteGenres = prefs[Keys.FAVORITE_GENRES] ?: emptySet(),
                 themeMode = themeMode,
                 accentColor = accentColor,
+                initialHomeTab = prefs[Keys.INITIAL_HOME_TAB].orEmpty().ifBlank { "MUSIC" },
                 coverGradientEnabled = prefs[Keys.COVER_GRADIENT_ENABLED] ?: true,
                 reactiveVisualizerEnabled = prefs[Keys.REACTIVE_VISUALIZER_ENABLED] ?: true,
                 preferOpusAudio = prefs[Keys.PREFER_OPUS_AUDIO] ?: true,
@@ -377,6 +379,12 @@ class ZunePreferencesDataStore @Inject constructor(
         dataStore.edit { it[Keys.ACCENT_COLOR] = accent.name }
     }
 
+    suspend fun setInitialHomeTab(tabName: String) {
+        val clean = tabName.trim().uppercase()
+        if (clean.isEmpty()) return
+        dataStore.edit { it[Keys.INITIAL_HOME_TAB] = clean }
+    }
+
     suspend fun setCoverGradientEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.COVER_GRADIENT_ENABLED] = enabled }
     }
@@ -503,6 +511,7 @@ class ZunePreferencesDataStore @Inject constructor(
         val FAVORITE_GENRES = stringSetPreferencesKey("favorite_genres")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
+        val INITIAL_HOME_TAB = stringPreferencesKey("initial_home_tab")
         val COVER_GRADIENT_ENABLED = booleanPreferencesKey("cover_gradient_enabled")
         val REACTIVE_VISUALIZER_ENABLED = booleanPreferencesKey("reactive_visualizer_enabled")
         val PREFER_OPUS_AUDIO = booleanPreferencesKey("prefer_opus_audio")

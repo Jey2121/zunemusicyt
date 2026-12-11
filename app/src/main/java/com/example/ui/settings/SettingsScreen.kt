@@ -221,7 +221,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 // 1. Cuenta YTMusic
-                item(key = "section_account") {
+                item(key = "section_account", contentType = "settings_account_section") {
                     SettingsSectionGroup(title = stringResource(R.string.settings_section_account)) {
                         AccountYtMusicCard(
                             preferences = preferences,
@@ -234,7 +234,7 @@ fun SettingsScreen(
                 }
 
                 // 2. Personalización y Apariencia
-                item(key = "section_appearance") {
+                item(key = "section_appearance", contentType = "settings_appearance_section") {
                     SettingsSectionGroup(title = stringResource(R.string.settings_section_appearance)) {
                         SettingsCardContainer {
                             Row(
@@ -351,7 +351,7 @@ fun SettingsScreen(
                 }
 
                 // 3. Reproducción
-                item(key = "section_playback") {
+                item(key = "section_playback", contentType = "settings_playback_section") {
                     SettingsSectionGroup(title = stringResource(R.string.settings_section_playback)) {
                         SettingsCardContainer {
                             Column(
@@ -509,7 +509,7 @@ fun SettingsScreen(
                 }
 
                 // 4. Diseño del reproductor (Mini-wireframes Barra superior & Barra inferior)
-                item(key = "section_player_layout") {
+                item(key = "section_player_layout", contentType = "settings_player_layout_section") {
                     SettingsSectionGroup(title = stringResource(R.string.settings_section_layout)) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SettingsCardContainer {
@@ -594,7 +594,7 @@ fun SettingsScreen(
                 }
 
                 // 6. Gestos
-                item(key = "section_gestures") {
+                item(key = "section_gestures", contentType = "settings_gestures_section") {
                     SettingsSectionGroup(title = stringResource(R.string.settings_section_gestures)) {
                         SettingsCardContainer {
                             Column(
@@ -682,7 +682,7 @@ fun SettingsScreen(
                     }
                 }
 
-                item(key = "bottom_nav_spacer") {
+                item(key = "bottom_nav_spacer", contentType = "settings_spacer") {
                     Spacer(modifier = Modifier.navigationBarsPadding())
                 }
             }

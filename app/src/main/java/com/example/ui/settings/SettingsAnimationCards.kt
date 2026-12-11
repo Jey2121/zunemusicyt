@@ -3,7 +3,6 @@ package com.example.ui.settings
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,15 +22,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -40,10 +44,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.theme.LocalIsObscuredByPlayer
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
+import com.example.ui.theme.rememberIsLifecycleResumed
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
@@ -274,25 +280,37 @@ private fun AnimationSpeedLivePreviewBox(
     val trackBaseColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
     val previewDescription = stringResource(R.string.settings_animations_preview_desc)
 
-    val progress = remember { Animatable(0.5f) }
+    val isLifecycleResumed = rememberIsLifecycleResumed()
+    val isObscuredByPlayer = LocalIsObscuredByPlayer.current
+    val isPreviewRunning = animationsEnabled && isLifecycleResumed && !isObscuredByPlayer
 
-    LaunchedEffect(animationsEnabled, speedMultiplier) {
+    val progress = remember { Animatable(0.5f) }
+    var movingRight by remember { mutableStateOf(true) }
+
+    LaunchedEffect(animationsEnabled, isPreviewRunning, speedMultiplier) {
         if (!animationsEnabled) {
             progress.snapTo(0.5f)
+            movingRight = true
+            return@LaunchedEffect
+        }
+        if (!isPreviewRunning) {
+            // Congela la vista previa en su posición actual sin consumir frames mientras no esté en primer plano
             return@LaunchedEffect
         }
         val sweepDurationMs = (980f / speedMultiplier.coerceIn(0.5f, 2.0f))
             .roundToInt()
             .coerceAtLeast(180)
         while (true) {
+            val target = if (movingRight) 1f else 0f
+            val remainingFraction = abs(target - progress.value).coerceIn(0.05f, 1f)
+            val remainingDurationMs = (sweepDurationMs * remainingFraction)
+                .roundToInt()
+                .coerceAtLeast(60)
             progress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = sweepDurationMs, easing = FastOutSlowInEasing)
+                targetValue = target,
+                animationSpec = tween(durationMillis = remainingDurationMs, easing = FastOutSlowInEasing)
             )
-            progress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = sweepDurationMs, easing = FastOutSlowInEasing)
-            )
+            movingRight = !movingRight
         }
     }
 
@@ -312,76 +330,87 @@ private fun AnimationSpeedLivePreviewBox(
             .testTag("settings_animations_live_preview"),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(
+        val inactiveDotColor = zuneColors.mutedMeta.copy(alpha = 0.45f)
+        Spacer(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
-        ) {
-            val cy = size.height * 0.48f
-            val dotRadius = 15.dp.toPx()
-            val startX = dotRadius
-            val endX = (size.width - dotRadius).coerceAtLeast(startX)
-            val currentX = startX + (endX - startX) * progress.value
+                .drawWithCache {
+                    val cy = size.height * 0.48f
+                    val dotRadius = 15.dp.toPx()
+                    val haloRadius = dotRadius * 1.75f
+                    val startX = dotRadius
+                    val endX = (size.width - dotRadius).coerceAtLeast(startX)
+                    val baseStroke = 2.6.dp.toPx()
+                    val trailStroke = 3.dp.toPx()
 
-            // Pista horizontal base
-            drawLine(
-                color = trackBaseColor,
-                start = Offset(startX, cy),
-                end = Offset(endX, cy),
-                strokeWidth = 2.6.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-
-            // Estela editorial Zune (#EC008C -> #F7941D) hasta el círculo
-            if (animationsEnabled && currentX > startX) {
-                drawLine(
-                    brush = Brush.horizontalGradient(
+                    // Todos los Brush se cachean una sola vez por tamaño/tema (0 asignaciones por fotograma)
+                    val trailBrush = Brush.horizontalGradient(
                         colors = listOf(ZunePalette.Magenta, ZunePalette.Coral, ZunePalette.Orange),
                         startX = startX,
                         endX = endX.coerceAtLeast(startX + 1f)
-                    ),
-                    start = Offset(startX, cy),
-                    end = Offset(currentX, cy),
-                    strokeWidth = 3.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-            }
-
-            // Halo suave bajo el círculo cuando está activo
-            if (animationsEnabled) {
-                drawCircle(
-                    brush = Brush.radialGradient(
+                    )
+                    val haloBrush = Brush.radialGradient(
                         colors = listOf(
                             ZunePalette.Magenta.copy(alpha = 0.28f),
                             Color.Transparent
                         ),
-                        center = Offset(currentX, cy),
-                        radius = dotRadius * 1.75f
-                    ),
-                    radius = dotRadius * 1.75f,
-                    center = Offset(currentX, cy)
-                )
-            }
-
-            // Círculo deslizante principal con gradiente Zune o neutro si está desactivado
-            if (animationsEnabled) {
-                drawCircle(
-                    brush = Brush.linearGradient(
+                        center = Offset.Zero,
+                        radius = haloRadius
+                    )
+                    val dotBrush = Brush.linearGradient(
                         colors = listOf(ZunePalette.Magenta, ZunePalette.Orange),
-                        start = Offset(currentX - dotRadius, cy - dotRadius),
-                        end = Offset(currentX + dotRadius, cy + dotRadius)
-                    ),
-                    radius = dotRadius,
-                    center = Offset(currentX, cy)
-                )
-            } else {
-                drawCircle(
-                    color = zuneColors.mutedMeta.copy(alpha = 0.45f),
-                    radius = dotRadius,
-                    center = Offset(currentX, cy)
-                )
-            }
-        }
+                        start = Offset(-dotRadius, -dotRadius),
+                        end = Offset(dotRadius, dotRadius)
+                    )
+
+                    onDrawBehind {
+                        val currentX = startX + (endX - startX) * progress.value
+
+                        // Pista horizontal base
+                        drawLine(
+                            color = trackBaseColor,
+                            start = Offset(startX, cy),
+                            end = Offset(endX, cy),
+                            strokeWidth = baseStroke,
+                            cap = StrokeCap.Round
+                        )
+
+                        // Estela editorial Zune (#EC008C -> #F7941D) hasta el círculo
+                        if (animationsEnabled && currentX > startX) {
+                            drawLine(
+                                brush = trailBrush,
+                                start = Offset(startX, cy),
+                                end = Offset(currentX, cy),
+                                strokeWidth = trailStroke,
+                                cap = StrokeCap.Round
+                            )
+                        }
+
+                        // Halo y círculo principal desplazados por transformación sin recrear Brush
+                        translate(left = currentX, top = cy) {
+                            if (animationsEnabled) {
+                                drawCircle(
+                                    brush = haloBrush,
+                                    radius = haloRadius,
+                                    center = Offset.Zero
+                                )
+                                drawCircle(
+                                    brush = dotBrush,
+                                    radius = dotRadius,
+                                    center = Offset.Zero
+                                )
+                            } else {
+                                drawCircle(
+                                    color = inactiveDotColor,
+                                    radius = dotRadius,
+                                    center = Offset.Zero
+                                )
+                            }
+                        }
+                    }
+                }
+        )
     }
 }
 

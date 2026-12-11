@@ -21,14 +21,29 @@ data class RemoteSearchArtist(
 )
 
 /**
- * Detalle completo de un artista (cabecera, canciones populares y playlists relacionadas).
+ * Álbum o sencillo destacado perteneciente a la discografía oficial de un artista.
+ */
+data class RemoteArtistAlbum(
+    val browseId: String,
+    val title: String,
+    val year: String = "",
+    val subtitle: String = "",
+    val artworkUri: String? = null
+)
+
+/**
+ * Detalle completo de un artista (cabecera/banner, canciones populares, álbumes,
+ * artistas relacionados y playlists).
  */
 data class RemoteArtistDetail(
     val browseId: String,
     val name: String,
     val subtitle: String,
     val avatarUrl: String?,
+    val heroBannerUrl: String? = null,
     val topTracks: List<Track>,
+    val albums: List<RemoteArtistAlbum> = emptyList(),
+    val relatedArtists: List<RemoteSearchArtist> = emptyList(),
     val playlists: List<RemoteYouTubePlaylist> = emptyList()
 )
 
@@ -129,7 +144,10 @@ internal object InnerTubeCategorySearchParser {
                 name = fallbackName,
                 subtitle = fallbackSubtitle,
                 avatarUrl = fallbackAvatarUrl,
+                heroBannerUrl = fallbackAvatarUrl,
                 topTracks = emptyList(),
+                albums = emptyList(),
+                relatedArtists = emptyList(),
                 playlists = emptyList()
             )
         }
@@ -138,7 +156,12 @@ internal object InnerTubeCategorySearchParser {
         var resolvedName = fallbackName
         var resolvedSubtitle = fallbackSubtitle
         var resolvedAvatar = fallbackAvatarUrl
+        var resolvedBanner: String? = null
+        val albums = LinkedHashMap<String, RemoteArtistAlbum>()
+        val relatedArtists = LinkedHashMap<String, RemoteSearchArtist>()
+        val seenRelatedNames = HashSet<String>()
         val playlists = LinkedHashMap<String, RemoteYouTubePlaylist>()
+        val normalizedSelfId = browseId.trim()
 
         if (root != null) {
             walkJson(root) { obj ->
@@ -164,16 +187,40 @@ internal object InnerTubeCategorySearchParser {
                     if (headerSubtitle.isNotBlank()) {
                         resolvedSubtitle = headerSubtitle
                     }
-                    val headerThumb = extractBestThumbnailUrl(header["foregroundThumbnail"])
-                        ?: extractBestThumbnailUrl(header["thumbnail"])
-                    val upgraded = InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(headerThumb)
-                    if (!upgraded.isNullOrBlank()) {
-                        resolvedAvatar = upgraded
+                    val bannerRaw = extractBestThumbnailUrl(header["thumbnail"])
+                    val foregroundRaw = extractBestThumbnailUrl(header["foregroundThumbnail"])
+                    val upgradedBanner = InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(
+                        bannerRaw ?: foregroundRaw
+                    )
+                    val upgradedAvatar = InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(
+                        foregroundRaw ?: bannerRaw
+                    )
+                    if (!upgradedBanner.isNullOrBlank()) {
+                        resolvedBanner = upgradedBanner
+                    }
+                    if (!upgradedAvatar.isNullOrBlank()) {
+                        resolvedAvatar = upgradedAvatar
                     }
                 }
 
                 obj["musicTwoRowItemRenderer"]?.asObjectOrNull()?.let { twoRow ->
-                    if (playlists.size < 10) {
+                    if (albums.size < 18) {
+                        parseAlbumFromTwoRow(twoRow)?.let { album ->
+                            val key = album.browseId.trim().lowercase(Locale.ROOT)
+                            if (key.isNotBlank()) albums.putIfAbsent(key, album)
+                        }
+                    }
+                    if (relatedArtists.size < 16) {
+                        parseRelatedArtistFromTwoRow(twoRow)?.let { related ->
+                            val normRelName = related.name.trim().lowercase(Locale.ROOT)
+                            val isSelf = related.browseId.equals(normalizedSelfId, ignoreCase = true) ||
+                                normRelName == resolvedName.trim().lowercase(Locale.ROOT)
+                            if (!isSelf && normRelName.isNotBlank() && seenRelatedNames.add(normRelName)) {
+                                relatedArtists.putIfAbsent(related.browseId, related)
+                            }
+                        }
+                    }
+                    if (playlists.size < 12) {
                         parsePlaylistFromTwoRow(twoRow)?.let { playlist ->
                             val key = normalizePlaylistKey(playlist.browseId)
                             if (key.isNotBlank()) playlists.putIfAbsent(key, playlist)
@@ -203,9 +250,68 @@ internal object InnerTubeCategorySearchParser {
             browseId = browseId,
             name = resolvedName,
             subtitle = resolvedSubtitle,
-            avatarUrl = resolvedAvatar,
+            avatarUrl = resolvedAvatar ?: resolvedBanner,
+            heroBannerUrl = resolvedBanner ?: resolvedAvatar,
             topTracks = parsedTracks,
+            albums = albums.values.toList(),
+            relatedArtists = relatedArtists.values.toList(),
             playlists = playlists.values.toList()
+        )
+    }
+
+    private fun parseAlbumFromTwoRow(renderer: JsonObject): RemoteArtistAlbum? {
+        val nav = extractBrowseEndpoint(renderer["navigationEndpoint"])
+            ?: extractBrowseEndpoint(renderer["title"])
+            ?: return null
+        if (!isAlbumBrowseEndpoint(nav.browseId, nav.pageType)) return null
+
+        val title = extractRunsText(renderer["title"]).trim()
+        if (title.isBlank()) return null
+
+        val rawSubtitle = extractRunsText(renderer["subtitle"]).trim()
+        val year = Regex("\\b(19|20)\\d{2}\\b").find(rawSubtitle)?.value.orEmpty()
+        val cleanedSubtitleTokens = rawSubtitle
+            .split("•", "·")
+            .map { it.trim() }
+            .filter { token -> token.isNotBlank() && token != year }
+        val normalizedType = cleanedSubtitleTokens.firstOrNull()?.let { token ->
+            when {
+                token.equals("Album", ignoreCase = true) -> "Álbum"
+                token.equals("Single", ignoreCase = true) -> "Sencillo"
+                else -> token
+            }
+        }.orEmpty()
+        val artwork = InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(
+            extractBestThumbnailUrl(renderer["thumbnailRenderer"])
+        )
+
+        return RemoteArtistAlbum(
+            browseId = nav.browseId.trim(),
+            title = title,
+            year = year,
+            subtitle = normalizedType.ifBlank { if (year.isNotBlank()) "Álbum" else "" },
+            artworkUri = artwork
+        )
+    }
+
+    private fun parseRelatedArtistFromTwoRow(renderer: JsonObject): RemoteSearchArtist? {
+        val nav = extractBrowseEndpoint(renderer["navigationEndpoint"])
+            ?: extractBrowseEndpoint(renderer["title"])
+            ?: return null
+        if (!isArtistBrowseEndpoint(nav.browseId, nav.pageType)) return null
+
+        val name = cleanArtistName(extractRunsText(renderer["title"]))
+        if (name.isBlank()) return null
+
+        val subtitle = cleanArtistSubtitle(extractRunsText(renderer["subtitle"]))
+        val avatar = InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(
+            extractBestThumbnailUrl(renderer["thumbnailRenderer"])
+        )
+        return RemoteSearchArtist(
+            browseId = nav.browseId.trim(),
+            name = name,
+            subtitle = subtitle,
+            avatarUrl = avatar
         )
     }
 
@@ -337,6 +443,12 @@ internal object InnerTubeCategorySearchParser {
             id.startsWith("RDCLAK") ||
             id.startsWith("RDAMPL") ||
             id.startsWith("OLAK")
+    }
+
+    private fun isAlbumBrowseEndpoint(browseId: String, pageType: String): Boolean {
+        val id = browseId.trim()
+        if (id.isBlank()) return false
+        return pageType == "MUSIC_PAGE_TYPE_ALBUM" || id.startsWith("MPREb")
     }
 
     private fun isArtistBrowseEndpoint(browseId: String, pageType: String): Boolean {

@@ -29,6 +29,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -100,7 +103,9 @@ data class HybridPlaylist(
     val accountKey: String,
     val isSyncedWithAccount: Boolean,
     val tracks: List<Track>,
-    val updatedAtEpochMs: Long
+    val updatedAtEpochMs: Long,
+    val coverArtworkUri: String? = null,
+    val sourceBrowseId: String? = null
 ) {
     val trackCount: Int get() = tracks.size
     val localTrackCount: Int get() = tracks.count { it.isLocal }
@@ -108,7 +113,11 @@ data class HybridPlaylist(
     val isHybrid: Boolean get() = localTrackCount > 0 && remoteTrackCount > 0
     val totalDurationMs: Long get() = tracks.sumOf { it.durationMs }
     val formattedTotalDuration: String get() = Track.formatDurationMs(totalDurationMs)
-    val coverUris: List<String> get() = tracks.mapNotNull { it.artworkUri }.distinct().take(4)
+    val coverUris: List<String>
+        get() = (listOfNotNull(coverArtworkUri?.takeIf { it.isNotBlank() }) +
+            tracks.mapNotNull { it.artworkUri?.takeIf { uri -> uri.isNotBlank() } })
+            .distinct()
+            .take(4)
 }
 
 /**
@@ -177,6 +186,23 @@ data class SyncedYouTubeLibraryResult(
 )
 
 /**
+ * Instantánea local en disco del contenido principal de Home ("Escuchado recientemente",
+ * "Más escuchadas", recomendaciones y carátulas del Hero wall) para pintar el primer fotograma
+ * con contenido real sin bloquear el arranque esperando la red.
+ */
+@Immutable
+@Serializable
+data class HomeFeedCacheSnapshot(
+    val accountKey: String = "local",
+    val isOfflineMode: Boolean = false,
+    val recentlyPlayed: List<Track> = emptyList(),
+    val mostPlayedTracks: List<Track> = emptyList(),
+    val onlineRecommendations: List<Track> = emptyList(),
+    val coverWallArtworkUris: List<String> = emptyList(),
+    val savedAtEpochMs: Long = 0L
+)
+
+/**
  * Repositorio central híbrido de Zune Music:
  * - Unifica MediaStore offline, descargas offline de YouTube Music (Room) y streaming directo YouTube Music.
  * - Persiste y observa el historial real de reproducción en Room (`historyDao.observeRecentlyPlayed()`).
@@ -207,6 +233,73 @@ class HybridMusicRepository @Inject constructor(
     )
 
     private val offlineMetaCache = ConcurrentHashMap<String, CachedOfflineTrackMeta>()
+
+    private val snapshotJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    /**
+     * Lee desde almacenamiento interno la última instantánea en caché del feed de Home.
+     * Operación estrictamente local (sin red) diseñada para hidratar el cold start antes del primer fotograma.
+     */
+    suspend fun loadHomeFeedSnapshot(): HomeFeedCacheSnapshot? = withContext(Dispatchers.IO) {
+        val file = File(context.filesDir, HOME_FEED_SNAPSHOT_FILE)
+        if (!file.exists() || file.length() <= 0L) return@withContext null
+        runCatching {
+            snapshotJson.decodeFromString<HomeFeedCacheSnapshot>(file.readText(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    /**
+     * Guarda de forma atómica en disco la instantánea más reciente del feed de Home
+     * (recientes, más escuchadas, recomendaciones y carátulas del Hero wall).
+     */
+    suspend fun saveHomeFeedSnapshot(snapshot: HomeFeedCacheSnapshot) = withContext(Dispatchers.IO) {
+        runCatching {
+            val target = File(context.filesDir, HOME_FEED_SNAPSHOT_FILE)
+            val tmp = File(context.filesDir, "$HOME_FEED_SNAPSHOT_FILE.tmp")
+            val trimmed = snapshot.copy(
+                recentlyPlayed = snapshot.recentlyPlayed.distinctBy { it.id }.take(20),
+                mostPlayedTracks = snapshot.mostPlayedTracks.distinctBy { it.id }.take(24),
+                onlineRecommendations = snapshot.onlineRecommendations.distinctBy { it.id }.take(24),
+                coverWallArtworkUris = snapshot.coverWallArtworkUris.filter { it.isNotBlank() }.distinct().take(24),
+                savedAtEpochMs = System.currentTimeMillis()
+            )
+            tmp.writeText(snapshotJson.encodeToString(trimmed), Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    /**
+     * Lecturas rápidas de una sola emisión desde Room para hidratar el estado inicial sin red.
+     */
+    suspend fun getRecentlyPlayedOnce(limit: Int = 60): List<Track> = withContext(Dispatchers.IO) {
+        runCatching {
+            historyDao.observeRecentlyPlayed(limit).first().map { it.toDomain() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getFavoriteTracksOnce(): List<Track> = withContext(Dispatchers.IO) {
+        runCatching {
+            historyDao.observeFavoriteTracks().first().map { it.toDomain() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getDownloadedYouTubeTracksOnce(): List<OfflineLibraryEntry> = withContext(Dispatchers.IO) {
+        runCatching {
+            observeDownloadedYouTubeTracks().first()
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getPlaylistsOnce(accountKey: String): List<HybridPlaylist> = withContext(Dispatchers.IO) {
+        runCatching {
+            observePlaylists(accountKey).first()
+        }.getOrDefault(emptyList())
+    }
 
     /**
      * Observa las playlists híbridas del usuario almacenadas en Room para la cuenta activa.
@@ -277,6 +370,101 @@ class HybridMusicRepository @Inject constructor(
     suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
         playlistDao.deletePlaylistById(playlistId)
     }
+
+    /**
+     * Guarda una playlist (curada, de búsqueda o compartida) en Room usando `accountKey = "shared"`,
+     * garantizando persistencia local independiente de la cuenta activa o del modo sin conexión.
+     * Almacena metadatos esenciales (ID de origen, título, portada, autor/fuente y pistas).
+     */
+    suspend fun savePlaylistToLibrary(
+        sourceBrowseId: String,
+        title: String,
+        description: String,
+        coverArtworkUri: String?,
+        tracks: List<Track>
+    ): Long = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val cleanBrowseId = sourceBrowseId.trim().takeIf { it.isNotEmpty() }
+        val cleanTitle = title.trim().ifBlank { "Playlist guardada" }
+        val cleanDescription = description.trim()
+        val resolvedCover = coverArtworkUri?.takeIf { it.isNotBlank() }
+            ?: tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+
+        val existing = cleanBrowseId?.let { playlistDao.getBySourceBrowseId(it) }
+        val playlistId = if (existing != null) {
+            playlistDao.updatePlaylistDetails(
+                playlistId = existing.playlist.id,
+                name = cleanTitle,
+                description = cleanDescription,
+                coverUri = resolvedCover,
+                isSyncedWithAccount = existing.playlist.isSyncedWithAccount,
+                updatedAt = now
+            )
+            if (tracks.isNotEmpty()) {
+                playlistDao.deleteTracksForPlaylist(existing.playlist.id)
+                val entries = tracks.distinctBy { it.id }.mapIndexed { index, track ->
+                    track.toPlaylistEntity(
+                        playlistId = existing.playlist.id,
+                        positionIndex = index,
+                        addedAt = now
+                    )
+                }
+                playlistDao.insertPlaylistTracks(entries)
+            }
+            existing.playlist.id
+        } else {
+            val newId = playlistDao.insertPlaylist(
+                PlaylistEntity(
+                    name = cleanTitle,
+                    description = cleanDescription,
+                    accountKey = com.example.data.local.database.ZuneDatabase.SHARED_ACCOUNT_KEY,
+                    coverArtworkUri = resolvedCover,
+                    sourceBrowseId = cleanBrowseId,
+                    isSyncedWithAccount = false,
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now
+                )
+            )
+            if (tracks.isNotEmpty()) {
+                val entries = tracks.distinctBy { it.id }.mapIndexed { index, track ->
+                    track.toPlaylistEntity(
+                        playlistId = newId,
+                        positionIndex = index,
+                        addedAt = now
+                    )
+                }
+                playlistDao.insertPlaylistTracks(entries)
+            }
+            newId
+        }
+        playlistId
+    }
+
+    /**
+     * Elimina de la biblioteca local una playlist previamente guardada por su ID local o su `sourceBrowseId`.
+     */
+    suspend fun removeSavedPlaylistFromLibrary(
+        playlistId: Long? = null,
+        sourceBrowseId: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        var removed = false
+        if (playlistId != null && playlistId > 0L) {
+            playlistDao.deletePlaylistById(playlistId)
+            removed = true
+        }
+        val cleanBrowseId = sourceBrowseId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanBrowseId != null) {
+            val rowsDeleted = playlistDao.deleteBySourceBrowseId(cleanBrowseId)
+            if (rowsDeleted > 0) removed = true
+        }
+        removed
+    }
+
+    suspend fun getSavedPlaylistBySourceBrowseId(sourceBrowseId: String): HybridPlaylist? =
+        withContext(Dispatchers.IO) {
+            val cleanBrowseId = sourceBrowseId.trim().takeIf { it.isNotEmpty() } ?: return@withContext null
+            playlistDao.getBySourceBrowseId(cleanBrowseId)?.toDomain()
+        }
 
     /**
      * Restaura las cookies de sesión cifradas (`SAPISID`, `SID`, `HSID`, `SSID`) y `visitorData`
@@ -1313,7 +1501,9 @@ class HybridMusicRepository @Inject constructor(
             accountKey = playlist.accountKey,
             isSyncedWithAccount = playlist.isSyncedWithAccount,
             tracks = sortedTracks,
-            updatedAtEpochMs = playlist.updatedAtEpochMs
+            updatedAtEpochMs = playlist.updatedAtEpochMs,
+            coverArtworkUri = playlist.coverArtworkUri,
+            sourceBrowseId = playlist.sourceBrowseId
         )
     }
 
@@ -1395,6 +1585,7 @@ class HybridMusicRepository @Inject constructor(
 
     companion object {
         private const val OFFLINE_AUDIO_DIR = "zune_offline_audio"
+        private const val HOME_FEED_SNAPSHOT_FILE = "zune_home_feed_snapshot_v1.json"
         private const val EMBEDDED_ART_CACHE_DIR = "zune_embedded_art"
         private const val DEFAULT_UNKNOWN_ARTIST = "Artista desconocido"
         private const val MAX_METADATA_PROBE_PER_PASS = 80
