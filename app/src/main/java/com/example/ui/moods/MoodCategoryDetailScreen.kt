@@ -14,13 +14,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,6 +62,7 @@ import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.MoodPlaylistItem
 import com.example.data.repository.MoodPlaylistSection
+import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.FloatingZuneMiniPlayer
 import com.example.ui.home.MoodDetailUiState
 import com.example.ui.home.PlaybackUiState
@@ -86,6 +87,7 @@ fun MoodCategoryDetailScreen(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    @Suppress("UNUSED_PARAMETER")
     onSkipPrevious: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -116,26 +118,14 @@ fun MoodCategoryDetailScreen(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             playback.currentTrack?.let { currentTrack ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(modifier = Modifier.widthIn(max = 600.dp)) {
-                        FloatingZuneMiniPlayer(
-                            track = currentTrack,
-                            playback = playback,
-                            swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
-                            horizontalSwipeEnabled = preferences.miniPlayerSwipeGesturesEnabled,
-                            onOpenNowPlaying = onOpenNowPlaying,
-                            onTogglePlayPause = onTogglePlayPause,
-                            onSkipNext = onSkipNext,
-                            onSkipPrevious = onSkipPrevious
-                        )
-                    }
-                }
+                FloatingZuneMiniPlayer(
+                    track = currentTrack,
+                    playback = playback,
+                    swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
+                    onOpenNowPlaying = onOpenNowPlaying,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext
+                )
             }
         }
     ) { innerPadding ->
@@ -160,7 +150,7 @@ fun MoodCategoryDetailScreen(
                     top = 8.dp,
                     bottom = innerPadding.calculateBottomPadding() + 28.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item(key = "mood_detail_header", contentType = "mood_header") {
                     MoodDetailEditorialHeader(
@@ -200,16 +190,11 @@ fun MoodCategoryDetailScreen(
 
                     else -> {
                         state.sections.forEachIndexed { sectionIndex, section ->
-                            item(
-                                key = "mood_section_${sectionIndex}_${section.title}",
-                                contentType = "mood_playlist_section"
-                            ) {
-                                MoodCuratedPlaylistSectionBlock(
-                                    section = section,
-                                    sectionIndex = sectionIndex,
-                                    onPlaylistClick = onPlaylistClick
-                                )
-                            }
+                            moodCuratedPlaylistSectionItems(
+                                section = section,
+                                sectionIndex = sectionIndex,
+                                onPlaylistClick = onPlaylistClick
+                            )
                         }
                     }
                 }
@@ -297,18 +282,19 @@ private fun MoodDetailEditorialHeader(
     }
 }
 
-@Composable
-private fun MoodCuratedPlaylistSectionBlock(
+private fun LazyListScope.moodCuratedPlaylistSectionItems(
     section: MoodPlaylistSection,
     sectionIndex: Int,
     onPlaylistClick: (MoodPlaylistItem) -> Unit
 ) {
-    val rows = remember(section.playlists) { section.playlists.chunked(2) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    val sectionKeyPrefix = "mood_sec_${sectionIndex}_${section.title}"
+    val keyedRows = section.playlists.chunked(2).withOccurrenceKeys("${sectionKeyPrefix}_row") { rowItems ->
+        rowItems.joinToString("|") { it.browseId.ifBlank { it.title } }
+    }
+
+    item(
+        key = "${sectionKeyPrefix}_header",
+        contentType = "mood_playlist_section_header"
     ) {
         Text(
             text = section.title,
@@ -317,25 +303,38 @@ private fun MoodCuratedPlaylistSectionBlock(
             fontSize = 19.sp,
             letterSpacing = (-0.3).sp,
             color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(horizontal = 4.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 8.dp
+                )
         )
+    }
 
-        rows.forEachIndexed { rowIndex, rowItems ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                rowItems.forEachIndexed { colIndex, playlist ->
-                    MoodCuratedPlaylistCard(
-                        playlist = playlist,
-                        fallbackIndex = sectionIndex * 7 + rowIndex * 2 + colIndex,
-                        onClick = { onPlaylistClick(playlist) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (rowItems.size == 1) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
+    itemsIndexed(
+        items = keyedRows,
+        key = { _, entry -> entry.key },
+        contentType = { _, _ -> "mood_playlist_grid_row" }
+    ) { rowIndex, entry ->
+        val rowItems = entry.item
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            rowItems.forEachIndexed { colIndex, playlist ->
+                MoodCuratedPlaylistCard(
+                    playlist = playlist,
+                    fallbackIndex = sectionIndex * 7 + rowIndex * 2 + colIndex,
+                    onClick = { onPlaylistClick(playlist) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (rowItems.size == 1) {
+                Spacer(modifier = Modifier.weight(1f))
             }
         }
     }

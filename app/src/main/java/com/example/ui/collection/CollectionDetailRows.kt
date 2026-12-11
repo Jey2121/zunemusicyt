@@ -38,7 +38,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -46,11 +45,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.data.repository.HybridPlaylist
 import com.example.domain.model.Track
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.AnimatedZuneEqualizer
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.theme.ZuneBodyFontFamily
@@ -76,9 +74,9 @@ internal fun CollectionTrackRow(
     onToggleFavorite: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
+    val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 54.dp)
 
     val rowBackground = if (isActive) zuneColors.softPink else Color.Transparent
     val titleColor = if (isActive) {
@@ -107,12 +105,9 @@ internal fun CollectionTrackRow(
                 styleIndex = fallbackStyleIndex,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!track.artworkUri.isNullOrBlank()) {
+            if (artworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track.artworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = artworkRequest,
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -249,9 +244,9 @@ internal fun CollectionPlaylistRow(
     onPlay: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
+    val coverRequest = rememberZuneImageRequest(data = playlist.coverUris.firstOrNull(), width = 56.dp)
 
     val badgeText = when {
         playlist.isHybrid -> stringResource(R.string.playlists_badge_hybrid)
@@ -277,12 +272,9 @@ internal fun CollectionPlaylistRow(
                 styleIndex = fallbackStyleIndex,
                 modifier = Modifier.fillMaxSize()
             )
-            playlist.coverUris.firstOrNull()?.let { uri ->
+            if (coverRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(uri)
-                        .crossfade(true)
-                        .build(),
+                    model = coverRequest,
                     contentDescription = playlist.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -387,9 +379,9 @@ internal fun CollectionAlbumRow(
     onPlay: () -> Unit,
     onEnqueue: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
+    val artworkRequest = rememberZuneImageRequest(data = album.artworkUri, width = 56.dp)
 
     Row(
         modifier = Modifier
@@ -409,12 +401,9 @@ internal fun CollectionAlbumRow(
                 styleIndex = fallbackStyleIndex,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!album.artworkUri.isNullOrBlank()) {
+            if (artworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(album.artworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = artworkRequest,
                     contentDescription = album.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -485,8 +474,8 @@ internal fun CollectionArtistRow(
     artist: CollectionArtistSummary,
     onOpen: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
+    val avatarRequest = rememberZuneImageRequest(data = artist.avatarUrl, width = 54.dp)
     val initials = remember(artist.name) {
         artist.name
             .split(" ")
@@ -528,12 +517,9 @@ internal fun CollectionArtistRow(
                 fontSize = 18.sp,
                 color = Color.White
             )
-            if (!artist.avatarUrl.isNullOrBlank()) {
+            if (avatarRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(artist.avatarUrl)
-                        .crossfade(true)
-                        .build(),
+                    model = avatarRequest,
                     contentDescription = artist.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -583,8 +569,8 @@ internal fun CollectionGenreRow(
     genre: CollectionGenreSummary,
     onOpen: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
+    val artworkRequest = rememberZuneImageRequest(data = genre.artworkUri, width = 54.dp)
     val genreGradient = remember(genre.accentHex) {
         Brush.linearGradient(
             listOf(
@@ -616,12 +602,9 @@ internal fun CollectionGenreRow(
                 tint = Color.White,
                 modifier = Modifier.size(26.dp)
             )
-            if (!genre.artworkUri.isNullOrBlank()) {
+            if (artworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(genre.artworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = artworkRequest,
                     contentDescription = genre.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

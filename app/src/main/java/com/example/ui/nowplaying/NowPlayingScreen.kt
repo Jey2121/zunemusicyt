@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -25,6 +26,8 @@ import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.gestures.animateTo
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapTo
@@ -97,10 +100,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -113,11 +116,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.audio.AudioOutputDeviceInfo
 import com.example.audio.AudioOutputState
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.audio.AudioOutputType
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
@@ -135,6 +137,7 @@ import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.LocalNowPlayingAnimatedVisibilityScope
 import com.example.ui.theme.LocalNowPlayingSharedScopeTag
 import com.example.ui.theme.LocalSharedTransitionScope
+import com.example.ui.theme.ZuneAnimationConfig
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZuneMonoFontFamily
@@ -193,7 +196,6 @@ fun NowPlayingScreen(
     val track = playback.currentTrack ?: return
     val backgroundColor = MaterialTheme.colorScheme.background
     val zuneColors = ZuneTheme.colors
-    val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
@@ -274,15 +276,37 @@ fun NowPlayingScreen(
         }
     )
 
+    val minValidDismissHeightPx = with(density) { 240.dp.toPx() }
+    val nowPlayingVisibilityScope = LocalNowPlayingAnimatedVisibilityScope.current
+    val latestVisibilityTargetState by rememberUpdatedState(
+        nowPlayingVisibilityScope?.transition?.targetState
+    )
+
     var hasNotifiedDismiss by remember { mutableStateOf(false) }
+    var hasUserDraggedDown by remember { mutableStateOf(false) }
     LaunchedEffect(dismissDragState) {
         snapshotFlow { dismissDragState.settledValue }
             .distinctUntilChanged()
             .collect { settled ->
-                if (settled == NowPlayingSheetAnchor.Dismissed && !hasNotifiedDismiss) {
-                    hasNotifiedDismiss = true
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    latestOnDismiss()
+                when (settled) {
+                    NowPlayingSheetAnchor.Dismissed -> {
+                        val dismissedAnchorOffset = dismissDragState.anchors
+                            .positionOf(NowPlayingSheetAnchor.Dismissed)
+                        val hasValidDismissAnchor = !dismissedAnchorOffset.isNaN() && dismissedAnchorOffset > 0f
+                        val isStillVisibleTarget = latestVisibilityTargetState != EnterExitState.PostExit
+                        if (!hasUserDraggedDown) {
+                            // Jamás permitir un cierre fantasma sin arrastre real del usuario hacia abajo
+                            dismissDragState.snapTo(NowPlayingSheetAnchor.Expanded)
+                        } else if (!hasNotifiedDismiss && hasValidDismissAnchor && isStillVisibleTarget) {
+                            hasNotifiedDismiss = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            latestOnDismiss()
+                        }
+                    }
+                    NowPlayingSheetAnchor.Expanded -> {
+                        hasNotifiedDismiss = false
+                        hasUserDraggedDown = false
+                    }
                 }
             }
     }
@@ -310,6 +334,9 @@ fun NowPlayingScreen(
                 val deltaY = available.y
                 return if (deltaY > 0f) {
                     val consumedY = dismissDragState.dispatchRawDelta(deltaY)
+                    if (consumedY > 0f) {
+                        hasUserDraggedDown = true
+                    }
                     Offset(0f, consumedY)
                 } else {
                     Offset.Zero
@@ -325,7 +352,7 @@ fun NowPlayingScreen(
                         velocityY = available.y,
                         positionalThresholdPx = minOf(containerHeightPx * 0.24f, dismissThresholdPx),
                         velocityThresholdPx = dismissVelocityPx,
-                        animationsEnabled = latestAnimConfig.enabled
+                        animConfig = latestAnimConfig
                     )
                     return available
                 }
@@ -341,12 +368,28 @@ fun NowPlayingScreen(
                         velocityY = available.y,
                         positionalThresholdPx = minOf(containerHeightPx * 0.24f, dismissThresholdPx),
                         velocityThresholdPx = dismissVelocityPx,
-                        animationsEnabled = latestAnimConfig.enabled
+                        animConfig = latestAnimConfig
                     )
                     return available
                 }
                 return Velocity.Zero
             }
+        }
+    }
+
+    LaunchedEffect(nowPlayingVisibilityScope?.transition?.targetState) {
+        if (nowPlayingVisibilityScope?.transition?.targetState == EnterExitState.Visible) {
+            hasUserDraggedDown = false
+            val currentOffset = dismissDragState.offset
+            if (
+                dismissDragState.settledValue != NowPlayingSheetAnchor.Expanded ||
+                dismissDragState.currentValue != NowPlayingSheetAnchor.Expanded ||
+                dismissDragState.targetValue != NowPlayingSheetAnchor.Expanded ||
+                (!currentOffset.isNaN() && currentOffset > 0f)
+            ) {
+                dismissDragState.snapTo(NowPlayingSheetAnchor.Expanded)
+            }
+            hasNotifiedDismiss = false
         }
     }
 
@@ -489,19 +532,30 @@ fun NowPlayingScreen(
             .fillMaxSize()
             .onSizeChanged { intSize ->
                 if (intSize.height > 0) {
-                    val heightPx = intSize.height.toFloat()
+                    val heightPx = intSize.height.toFloat().coerceAtLeast(minValidDismissHeightPx)
                     containerHeightPx = heightPx
+                    val preservedTarget = when {
+                        !hasUserDraggedDown -> NowPlayingSheetAnchor.Expanded
+                        latestVisibilityTargetState == EnterExitState.Visible && hasNotifiedDismiss ->
+                            NowPlayingSheetAnchor.Expanded
+                        latestVisibilityTargetState == EnterExitState.Visible ->
+                            dismissDragState.targetValue
+                        else ->
+                            dismissDragState.settledValue
+                    }
                     dismissDragState.updateAnchors(
-                        DraggableAnchors {
+                        newAnchors = DraggableAnchors {
                             NowPlayingSheetAnchor.Expanded at 0f
                             NowPlayingSheetAnchor.Dismissed at heightPx
-                        }
+                        },
+                        newTarget = preservedTarget
                     )
                 }
             }
             .graphicsLayer {
-                val activeOffset = if (preferences.swipeDownToDismissPlayer) {
-                    dismissDragState.requireOffset().coerceAtLeast(0f)
+                val rawOffset = dismissDragState.offset
+                val activeOffset = if (preferences.swipeDownToDismissPlayer && !rawOffset.isNaN()) {
+                    rawOffset.coerceAtLeast(0f)
                 } else {
                     0f
                 }
@@ -510,6 +564,28 @@ fun NowPlayingScreen(
                 alpha = if (preferences.swipeDownToDismissPlayer) 1f - progress * 0.24f else 1f
             }
             .background(backgroundColor)
+            .pointerInput(Unit) {
+                val dragActivationPx = 8.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Initial
+                    )
+                    if (!latestSwipeDownEnabled) return@awaitEachGesture
+                    val downPos = down.position
+                    val activePointerId = down.id
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == activePointerId } ?: break
+                        val dy = change.position.y - downPos.y
+                        val dx = change.position.x - downPos.x
+                        if (dy >= dragActivationPx && dy > abs(dx)) {
+                            hasUserDraggedDown = true
+                        }
+                        if (!change.pressed) break
+                    }
+                }
+            }
             .nestedScroll(dismissNestedScrollConnection)
             .anchoredDraggable(
                 state = dismissDragState,
@@ -523,6 +599,7 @@ fun NowPlayingScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
+            val heroWidth = maxWidth.coerceAtMost(600.dp)
             val heroHeight = (maxHeight * 0.47f).coerceIn(250.dp, 460.dp)
             val visualizerHeight = (maxHeight * 0.11f).coerceIn(66.dp, 96.dp)
 
@@ -548,7 +625,6 @@ fun NowPlayingScreen(
                 val isLyricsVisible = showLyricsView && preferences.syncedLyricsEnabled
                 val lyricsZoneHeight = (heroHeight * 0.44f).coerceIn(146.dp, 204.dp)
                 val sharedTransitionScope = LocalSharedTransitionScope.current
-                val nowPlayingVisibilityScope = LocalNowPlayingAnimatedVisibilityScope.current
                 val sharedScopeTag = LocalNowPlayingSharedScopeTag.current
                 val sharedArtworkKey = remember(track.id, sharedScopeTag) {
                     nowPlayingSharedArtworkKey(track.id, sharedScopeTag)
@@ -630,12 +706,15 @@ fun NowPlayingScreen(
                                     modifier = Modifier.fillMaxSize()
                                 )
 
-                                if (!pageTrack.artworkUri.isNullOrBlank()) {
+                                val artworkRequest = rememberZuneImageRequest(
+                                    data = pageTrack.artworkUri,
+                                    width = heroWidth,
+                                    height = heroHeight,
+                                    crossfadeMs = if (animConfig.enabled) animConfig.scaledDuration(160) else 0
+                                )
+                                if (artworkRequest != null) {
                                     AsyncImage(
-                                        model = ImageRequest.Builder(context)
-                                            .data(pageTrack.artworkUri)
-                                            .crossfade(animConfig.scaledDuration(160))
-                                            .build(),
+                                        model = artworkRequest,
                                         contentDescription = pageTrack.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -1405,7 +1484,7 @@ private suspend fun settleDismissStateFromNestedFling(
     velocityY: Float,
     positionalThresholdPx: Float,
     velocityThresholdPx: Float,
-    animationsEnabled: Boolean
+    animConfig: ZuneAnimationConfig
 ) {
     val currentOffset = state.offset
     if (currentOffset.isNaN()) return
@@ -1416,10 +1495,16 @@ private suspend fun settleDismissStateFromNestedFling(
     } else {
         NowPlayingSheetAnchor.Expanded
     }
-    if (!animationsEnabled) {
+    if (!animConfig.enabled) {
         state.snapTo(target)
     } else {
-        state.animateTo(target)
+        state.animateTo(
+            targetValue = target,
+            animationSpec = animConfig.scaledSpring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        )
     }
 }
 

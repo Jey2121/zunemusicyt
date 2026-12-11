@@ -17,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -83,6 +84,7 @@ import coil3.request.crossfade
 import com.example.R
 import com.example.ui.components.ZuneLogoMark
 import com.example.ui.components.ZuneWordmark
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.LocalIsObscuredByPlayer
 import com.example.ui.theme.ZuneBodyFontFamily
@@ -596,24 +598,45 @@ private fun SuggestionFullBleedArtwork(
     suggestion: HeroSlide.Suggestion,
     backgroundColor: Color
 ) {
-    val context = LocalContext.current
     val isDark = ZuneTheme.colors.isDark
+    val topScrimBrush = remember(backgroundColor, isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                backgroundColor.copy(alpha = if (isDark) 0.84f else 0.86f),
+                backgroundColor.copy(alpha = if (isDark) 0.36f else 0.42f),
+                Color.Transparent
+            )
+        )
+    }
+    val bottomScrimBrush = remember(backgroundColor, isDark) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.30f to backgroundColor.copy(alpha = if (isDark) 0.46f else 0.56f),
+                0.62f to backgroundColor.copy(alpha = if (isDark) 0.86f else 0.90f),
+                0.84f to backgroundColor.copy(alpha = 0.97f),
+                1.00f to backgroundColor
+            )
+        )
+    }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .testTag("hero_slide_suggestion_${suggestion.id}")
     ) {
+        val artworkRequest = rememberZuneImageRequest(
+            data = suggestion.artworkUri,
+            width = maxWidth.coerceAtMost(640.dp).coerceAtLeast(320.dp),
+            height = maxHeight.coerceAtLeast(436.dp)
+        )
         EditorialArtworkCanvas(
             styleIndex = suggestion.accentIndex + 1,
             modifier = Modifier.fillMaxSize()
         )
-        if (!suggestion.artworkUri.isNullOrBlank()) {
+        if (artworkRequest != null) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(suggestion.artworkUri)
-                    .crossfade(true)
-                    .build(),
+                model = artworkRequest,
                 contentDescription = suggestion.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -626,15 +649,7 @@ private fun SuggestionFullBleedArtwork(
                 .fillMaxWidth()
                 .height(128.dp)
                 .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            backgroundColor.copy(alpha = if (isDark) 0.84f else 0.86f),
-                            backgroundColor.copy(alpha = if (isDark) 0.36f else 0.42f),
-                            Color.Transparent
-                        )
-                    )
-                )
+                .background(topScrimBrush)
         )
 
         // Degradado inferior inmersivo que garantiza lectura nítida de la píldora, título, subtítulo y chips
@@ -643,17 +658,7 @@ private fun SuggestionFullBleedArtwork(
                 .fillMaxWidth()
                 .height(252.dp)
                 .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.Transparent,
-                            0.30f to backgroundColor.copy(alpha = if (isDark) 0.46f else 0.56f),
-                            0.62f to backgroundColor.copy(alpha = if (isDark) 0.86f else 0.90f),
-                            0.84f to backgroundColor.copy(alpha = 0.97f),
-                            1.00f to backgroundColor
-                        )
-                    )
-                )
+                .background(bottomScrimBrush)
         )
     }
 }

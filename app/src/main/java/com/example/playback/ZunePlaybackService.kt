@@ -65,7 +65,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -136,6 +138,10 @@ class ZunePlaybackService : MediaLibraryService() {
     @Volatile
     private var currentAudioQuality: AudioQualityPreset = AudioQualityPreset.HIGH
     private var hasObservedAudioQuality: Boolean = false
+    @Volatile
+    private var favoriteTrackIds: Set<String> = emptySet()
+    @Volatile
+    private var hasObservedFavorites: Boolean = false
 
     private val cachedSearchResults = ConcurrentHashMap<String, List<MediaItem>>()
     private val cachedRotationItems = mutableListOf<Track>()
@@ -167,6 +173,7 @@ class ZunePlaybackService : MediaLibraryService() {
 
         refreshSessionCustomLayout()
         observePlaybackPreferences()
+        observeFavoriteTracksForSession()
         observeAudioOutputForMediaSession()
         initializeCastPlayerSafely()
 
@@ -422,7 +429,9 @@ class ZunePlaybackService : MediaLibraryService() {
         val session = mediaLibrarySession ?: return
         val player = activePlayer ?: exoPlayer ?: return
         val currentTrack = player.currentMediaItem?.toTrack()
-        val isFavorite = currentTrack?.isFavorite == true
+        val isFavorite = currentTrack != null && (
+            if (hasObservedFavorites) currentTrack.id in favoriteTrackIds else currentTrack.isFavorite
+        )
         val isShuffle = player.shuffleModeEnabled
 
         val favoriteButton = CommandButton.Builder()
@@ -476,9 +485,39 @@ class ZunePlaybackService : MediaLibraryService() {
         }
     }
 
+    private data class PlaybackPreferenceSnapshot(
+        val skipSponsorSegments: Boolean,
+        val crossfadeSeconds: Int,
+        val audioQuality: AudioQualityPreset,
+        val isOfflineMode: Boolean
+    )
+
+    private fun observeFavoriteTracksForSession() {
+        serviceScope.launch {
+            repository.observeFavoriteTracks()
+                .map { favorites -> favorites.map { it.id }.toSet() }
+                .distinctUntilChanged()
+                .collect { favIds ->
+                    favoriteTrackIds = favIds
+                    hasObservedFavorites = true
+                    refreshSessionCustomLayout()
+                }
+        }
+    }
+
     private fun observePlaybackPreferences() {
         serviceScope.launch {
-            preferencesDataStore.preferencesFlow.collect { prefs ->
+            preferencesDataStore.preferencesFlow
+                .map { prefs ->
+                    PlaybackPreferenceSnapshot(
+                        skipSponsorSegments = prefs.skipSponsorSegments,
+                        crossfadeSeconds = prefs.crossfadeSeconds,
+                        audioQuality = prefs.audioQuality,
+                        isOfflineMode = prefs.isOfflineMode
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { prefs ->
                 val wasSponsorEnabled = skipSponsorSegmentsEnabled
                 skipSponsorSegmentsEnabled = prefs.skipSponsorSegments
                 if (!prefs.skipSponsorSegments) {
@@ -1347,8 +1386,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 val player = exoPlayer
                 if (player == null || !player.isPlaying) break
 
-                val prefs = preferencesDataStore.preferencesFlow.first()
-                if (prefs.skipSponsorSegments) {
+                if (skipSponsorSegmentsEnabled) {
                     checkAndSkipActiveSegment(player)
                 }
                 delay(SPONSOR_WATCHER_INTERVAL_MS)
@@ -1496,22 +1534,27 @@ class ZunePlaybackService : MediaLibraryService() {
 
             return when (customCommand.customAction) {
                 COMMAND_TOGGLE_FAVORITE -> serviceScope.asListenableFuture {
-                    val currentIndex = player.currentMediaItemIndex
                     val currentItem = player.currentMediaItem
-                    if (currentItem != null && currentIndex != C.INDEX_UNSET) {
+                    if (currentItem != null) {
                         val currentTrack = currentItem.toTrack()
-                        val nextFav = !currentTrack.isFavorite
-                        val updatedTrack = currentTrack.copy(isFavorite = nextFav)
-                        val isCastTarget = activePlayer === castPlayer && castPlayer != null
-                        val updatedItem = updatedTrack.toMediaItem(
-                            resolvedUri = currentItem.localConfiguration?.uri?.toString(),
-                            resolvedMimeType = currentItem.localConfiguration?.mimeType,
-                            forCastRemote = isCastTarget
-                        )
-                        if (currentIndex in 0 until player.mediaItemCount) {
-                            player.replaceMediaItem(currentIndex, updatedItem)
+                        val currentlyFav = if (hasObservedFavorites) {
+                            currentTrack.id in favoriteTrackIds
+                        } else {
+                            currentTrack.isFavorite
                         }
+                        val nextFav = !currentlyFav
+                        // Actualizamos el estado optimista y persistimos en Room sin llamar a
+                        // player.replaceMediaItem(...), evitando cortes o reinicios de audio.
+                        favoriteTrackIds = if (nextFav) {
+                            favoriteTrackIds + currentTrack.id
+                        } else {
+                            favoriteTrackIds - currentTrack.id
+                        }
+                        hasObservedFavorites = true
                         refreshSessionCustomLayout()
+                        withContext(Dispatchers.IO) {
+                            repository.setTrackFavorite(currentTrack, nextFav)
+                        }
                         SessionResult(SessionResult.RESULT_SUCCESS)
                     } else {
                         SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE)

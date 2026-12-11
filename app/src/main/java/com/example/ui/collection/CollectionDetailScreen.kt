@@ -86,6 +86,7 @@ import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
 import com.example.domain.model.Track
+import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
 import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.FloatingZuneMiniPlayer
@@ -132,6 +133,7 @@ fun CollectionDetailScreen(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    @Suppress("UNUSED_PARAMETER")
     onSkipPrevious: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -378,6 +380,9 @@ fun CollectionDetailScreen(
     val combinedPlaylistCandidates = remember(overview.allSongs, uiState.mostPlayedTracks) {
         (overview.allSongs + uiState.mostPlayedTracks).distinctBy { it.id }
     }
+    val keyedDisplayedTracks = remember(displayedTracks) {
+        displayedTracks.withOccurrenceKeys("col_track") { it.id }
+    }
 
     Scaffold(
         modifier = modifier
@@ -391,11 +396,9 @@ fun CollectionDetailScreen(
                     track = currentTrack,
                     playback = uiState.playback,
                     swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
-                    horizontalSwipeEnabled = preferences.miniPlayerSwipeGesturesEnabled,
                     onOpenNowPlaying = onOpenNowPlaying,
                     onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext,
-                    onSkipPrevious = onSkipPrevious
+                    onSkipNext = onSkipNext
                 )
             }
         }
@@ -701,10 +704,11 @@ fun CollectionDetailScreen(
                             }
                         } else {
                             itemsIndexed(
-                                items = displayedTracks,
-                                key = { index, track -> "col_track_${index}_${track.id}" },
+                                items = keyedDisplayedTracks,
+                                key = { _, entry -> entry.key },
                                 contentType = { _, _ -> "collection_track_row" }
-                            ) { index, track ->
+                            ) { index, entry ->
+                                val track = entry.item
                                 val isCurrent = track.id == uiState.playback.currentTrack?.id
                                 CollectionTrackRow(
                                     track = track,

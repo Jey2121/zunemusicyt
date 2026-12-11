@@ -1,13 +1,12 @@
 package com.example.ui.search
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -68,7 +66,6 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -77,8 +74,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.repository.HybridPlaylist
@@ -86,6 +81,8 @@ import com.example.data.repository.MoodPlaylistItem
 import com.example.domain.model.Track
 import com.example.ui.components.SwipeableTrackRow
 import com.example.ui.components.executeTrackListSwipeAction
+import com.example.ui.components.rememberZuneImageRequest
+import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
 import com.example.ui.home.AnimatedZuneEqualizer
 import com.example.ui.home.ArtistAlbumItem
@@ -115,6 +112,7 @@ fun ArtistDetailScreen(
     state: ArtistDetailUiState,
     playback: PlaybackUiState,
     swipeUpMiniPlayerEnabled: Boolean = true,
+    @Suppress("UNUSED_PARAMETER")
     horizontalMiniPlayerSwipeEnabled: Boolean = true,
     swipeRightAction: TrackSwipeAction = TrackSwipeAction.NONE,
     swipeLeftAction: TrackSwipeAction = TrackSwipeAction.NONE,
@@ -129,6 +127,7 @@ fun ArtistDetailScreen(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    @Suppress("UNUSED_PARAMETER")
     onSkipPrevious: () -> Unit,
     onEnqueueTrack: (Track) -> Unit,
     onPlayNextTrack: (Track) -> Unit,
@@ -141,7 +140,6 @@ fun ArtistDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
-    val animConfig = LocalAnimationConfig.current
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
@@ -173,6 +171,18 @@ fun ArtistDetailScreen(
             state.topTracks.take(COLLAPSED_POPULAR_TRACKS_LIMIT)
         }
     }
+    val keyedDisplayedTracks = remember(displayedTracks) {
+        displayedTracks.withOccurrenceKeys("artist_track") { it.id }
+    }
+    val keyedAlbums = remember(state.albums) {
+        state.albums.withOccurrenceKeys("artist_album") { it.browseId }
+    }
+    val keyedRelatedArtists = remember(state.relatedArtists) {
+        state.relatedArtists.withOccurrenceKeys("related_artist") { it.browseId }
+    }
+    val keyedPlaylists = remember(state.playlists) {
+        state.playlists.withOccurrenceKeys("artist_pl") { it.browseId }
+    }
 
     Scaffold(
         modifier = modifier
@@ -183,26 +193,14 @@ fun ArtistDetailScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             playback.currentTrack?.let { currentTrack ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(modifier = Modifier.widthIn(max = 600.dp)) {
-                        FloatingZuneMiniPlayer(
-                            track = currentTrack,
-                            playback = playback,
-                            swipeUpEnabled = swipeUpMiniPlayerEnabled,
-                            horizontalSwipeEnabled = horizontalMiniPlayerSwipeEnabled,
-                            onOpenNowPlaying = onOpenNowPlaying,
-                            onTogglePlayPause = onTogglePlayPause,
-                            onSkipNext = onSkipNext,
-                            onSkipPrevious = onSkipPrevious
-                        )
-                    }
-                }
+                FloatingZuneMiniPlayer(
+                    track = currentTrack,
+                    playback = playback,
+                    swipeUpEnabled = swipeUpMiniPlayerEnabled,
+                    onOpenNowPlaying = onOpenNowPlaying,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext
+                )
             }
         }
     ) { innerPadding ->
@@ -216,12 +214,7 @@ fun ArtistDetailScreen(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 640.dp)
-                    .animateContentSize(
-                        animationSpec = tween(
-                            durationMillis = if (animConfig.enabled) animConfig.scaledDuration(220) else 0
-                        )
-                    ),
+                    .widthIn(max = 640.dp),
                 contentPadding = PaddingValues(
                     bottom = innerPadding.calculateBottomPadding() + 32.dp
                 ),
@@ -292,14 +285,15 @@ fun ArtistDetailScreen(
                             }
 
                             itemsIndexed(
-                                items = displayedTracks,
-                                key = { index, track -> "artist_track_${index}_${track.id}" },
+                                items = keyedDisplayedTracks,
+                                key = { _, entry -> entry.key },
                                 contentType = { _, _ -> "artist_track_row" }
-                            ) { index, track ->
+                            ) { index, entry ->
+                                val track = entry.item
                                 val isCurrent = track.id == activeTrackId
                                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
                                     SwipeableTrackRow(
-                                        trackId = "artist_detail_${track.id}_$index",
+                                        trackId = entry.key,
                                         swipeRightAction = swipeRightAction,
                                         swipeLeftAction = swipeLeftAction,
                                         isFavorite = track.isFavorite,
@@ -401,10 +395,11 @@ fun ArtistDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
                                     itemsIndexed(
-                                        items = state.albums,
-                                        key = { index, album -> "artist_album_${index}_${album.browseId}" },
+                                        items = keyedAlbums,
+                                        key = { _, entry -> entry.key },
                                         contentType = { _, _ -> "artist_album_card" }
-                                    ) { index, album ->
+                                    ) { index, entry ->
+                                        val album = entry.item
                                         ArtistAlbumCard(
                                             album = album,
                                             styleIndex = index,
@@ -436,10 +431,11 @@ fun ArtistDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
                                     itemsIndexed(
-                                        items = state.relatedArtists,
-                                        key = { index, rel -> "related_artist_${index}_${rel.browseId}" },
+                                        items = keyedRelatedArtists,
+                                        key = { _, entry -> entry.key },
                                         contentType = { _, _ -> "related_artist_card" }
-                                    ) { index, relatedArtist ->
+                                    ) { index, entry ->
+                                        val relatedArtist = entry.item
                                         RelatedArtistCard(
                                             artist = relatedArtist,
                                             styleIndex = index,
@@ -471,10 +467,11 @@ fun ArtistDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
                                     itemsIndexed(
-                                        items = state.playlists,
-                                        key = { index, pl -> "artist_pl_${index}_${pl.browseId}" },
+                                        items = keyedPlaylists,
+                                        key = { _, entry -> entry.key },
                                         contentType = { _, _ -> "artist_playlist_card" }
-                                    ) { index, playlist ->
+                                    ) { index, entry ->
+                                        val playlist = entry.item
                                         ArtistPlaylistCard(
                                             playlist = playlist,
                                             styleIndex = index,
@@ -519,7 +516,6 @@ private fun ArtistEditorialHeroHeader(
     onPlayAll: () -> Unit,
     onShuffleAll: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     val animConfig = LocalAnimationConfig.current
     val backgroundColor = MaterialTheme.colorScheme.background
@@ -553,22 +549,25 @@ private fun ArtistEditorialHeroHeader(
 
     Column(modifier = Modifier.fillMaxWidth()) {
         // Imagen Hero a ancho completo con degradado suave al color de fondo del tema
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(328.dp)
                 .background(heroFallbackBrush)
         ) {
+            val heroRequest = rememberZuneImageRequest(
+                data = heroImageUrl,
+                width = maxWidth.coerceAtMost(640.dp).coerceAtLeast(320.dp),
+                height = 328.dp,
+                crossfadeMs = crossfadeMs
+            )
             EditorialArtworkCanvas(
                 styleIndex = 2,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!heroImageUrl.isNullOrBlank()) {
+            if (heroRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(heroImageUrl)
-                        .crossfade(crossfadeMs)
-                        .build(),
+                    model = heroRequest,
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -794,7 +793,6 @@ private fun ArtistPopularTrackRow(
     onDownloadOffline: (() -> Unit)?,
     onToggleFavorite: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     val animConfig = LocalAnimationConfig.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -833,12 +831,14 @@ private fun ArtistPopularTrackRow(
                 styleIndex = index,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!track.artworkUri.isNullOrBlank()) {
+            val trackArtworkRequest = rememberZuneImageRequest(
+                data = track.artworkUri,
+                width = 52.dp,
+                crossfadeMs = crossfadeMs
+            )
+            if (trackArtworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track.artworkUri)
-                        .crossfade(crossfadeMs)
-                        .build(),
+                    model = trackArtworkRequest,
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -993,7 +993,6 @@ private fun ArtistAlbumCard(
     styleIndex: Int,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     val animConfig = LocalAnimationConfig.current
     val crossfadeMs = if (animConfig.enabled) animConfig.scaledDuration(220) else 0
@@ -1026,12 +1025,14 @@ private fun ArtistAlbumCard(
                 styleIndex = styleIndex + 2,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!album.artworkUri.isNullOrBlank()) {
+            val albumArtworkRequest = rememberZuneImageRequest(
+                data = album.artworkUri,
+                width = 152.dp,
+                crossfadeMs = crossfadeMs
+            )
+            if (albumArtworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(album.artworkUri)
-                        .crossfade(crossfadeMs)
-                        .build(),
+                    model = albumArtworkRequest,
                     contentDescription = album.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1070,7 +1071,6 @@ private fun RelatedArtistCard(
     styleIndex: Int,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     val animConfig = LocalAnimationConfig.current
     val crossfadeMs = if (animConfig.enabled) animConfig.scaledDuration(220) else 0
@@ -1099,12 +1099,14 @@ private fun RelatedArtistCard(
                     styleIndex = styleIndex + 3,
                     modifier = Modifier.fillMaxSize()
                 )
-                if (!artist.avatarUrl.isNullOrBlank()) {
+                val avatarRequest = rememberZuneImageRequest(
+                    data = artist.avatarUrl,
+                    width = 100.dp,
+                    crossfadeMs = crossfadeMs
+                )
+                if (avatarRequest != null) {
                     AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(artist.avatarUrl)
-                            .crossfade(crossfadeMs)
-                            .build(),
+                        model = avatarRequest,
                         contentDescription = artist.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -1140,7 +1142,6 @@ private fun ArtistPlaylistCard(
     styleIndex: Int,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
     val animConfig = LocalAnimationConfig.current
     val crossfadeMs = if (animConfig.enabled) animConfig.scaledDuration(220) else 0
 
@@ -1162,12 +1163,14 @@ private fun ArtistPlaylistCard(
                 styleIndex = styleIndex + 1,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!playlist.artworkUri.isNullOrBlank()) {
+            val playlistArtworkRequest = rememberZuneImageRequest(
+                data = playlist.artworkUri,
+                width = 142.dp,
+                crossfadeMs = crossfadeMs
+            )
+            if (playlistArtworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(playlist.artworkUri)
-                        .crossfade(crossfadeMs)
-                        .build(),
+                    model = playlistArtworkRequest,
                     contentDescription = playlist.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

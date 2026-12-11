@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -345,7 +346,8 @@ internal fun CrossfadeGradientSlider(
 ) {
     val maxSeconds = 12f
     var widthPx by remember { mutableFloatStateOf(1f) }
-    val fraction = (seconds / maxSeconds).coerceIn(0f, 1f)
+    val latestSecondsState = rememberUpdatedState(seconds)
+    val latestOnSecondsChange by rememberUpdatedState(onSecondsChange)
     val inactiveColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val thumbBg = MaterialTheme.colorScheme.surface
     val accentPrimary = ZuneTheme.colors.accentMagenta
@@ -357,15 +359,23 @@ internal fun CrossfadeGradientSlider(
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    val next = ((offset.x / widthPx).coerceIn(0f, 1f) * maxSeconds).roundToInt()
-                    onSecondsChange(next.coerceIn(0, 12))
+                    val next = ((offset.x / widthPx).coerceIn(0f, 1f) * maxSeconds)
+                        .roundToInt()
+                        .coerceIn(0, 12)
+                    if (next != latestSecondsState.value) {
+                        latestOnSecondsChange(next)
+                    }
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures { change, _ ->
                     change.consume()
-                    val next = ((change.position.x / widthPx).coerceIn(0f, 1f) * maxSeconds).roundToInt()
-                    onSecondsChange(next.coerceIn(0, 12))
+                    val next = ((change.position.x / widthPx).coerceIn(0f, 1f) * maxSeconds)
+                        .roundToInt()
+                        .coerceIn(0, 12)
+                    if (next != latestSecondsState.value) {
+                        latestOnSecondsChange(next)
+                    }
                 }
             }
             .testTag("settings_crossfade_slider"),
@@ -388,6 +398,7 @@ internal fun CrossfadeGradientSlider(
                     )
 
                     onDrawBehind {
+                        val fraction = (latestSecondsState.value / maxSeconds).coerceIn(0f, 1f)
                         val thumbX = (size.width * fraction).coerceIn(thumbR, size.width - thumbR)
                         drawRoundRect(
                             color = inactiveColor,

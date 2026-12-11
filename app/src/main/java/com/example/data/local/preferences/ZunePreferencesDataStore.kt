@@ -19,9 +19,15 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -154,6 +160,117 @@ class ZunePreferencesDataStore @Inject constructor(
         encodeDefaults = true
     }
 
+    private val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cacheLock = Any()
+
+    private data class EncryptedSessionKey(
+        val rawCookies: String,
+        val sapisid: String,
+        val sid: String,
+        val hsid: String,
+        val ssid: String,
+        val visitorData: String,
+        val dataSyncId: String
+    )
+
+    private data class DecryptedSessionBundle(
+        val sapisid: String = "",
+        val sid: String = "",
+        val hsid: String = "",
+        val ssid: String = "",
+        val restoredCookies: String = "",
+        val visitorData: String = "",
+        val dataSyncId: String = ""
+    )
+
+    private var cachedEncryptedSessionKey: EncryptedSessionKey? = null
+    private var cachedDecryptedSession: DecryptedSessionBundle = DecryptedSessionBundle()
+    private var cachedArtistsJson: String? = null
+    private var cachedParsedArtists: List<FavoriteArtistPreference> = emptyList()
+
+    private fun resolveDecryptedSession(prefs: Preferences): DecryptedSessionBundle {
+        val key = EncryptedSessionKey(
+            rawCookies = prefs[Keys.ENCRYPTED_RAW_COOKIES].orEmpty(),
+            sapisid = prefs[Keys.ENCRYPTED_SAPISID].orEmpty(),
+            sid = prefs[Keys.ENCRYPTED_SID].orEmpty(),
+            hsid = prefs[Keys.ENCRYPTED_HSID].orEmpty(),
+            ssid = prefs[Keys.ENCRYPTED_SSID].orEmpty(),
+            visitorData = prefs[Keys.ENCRYPTED_VISITOR_DATA].orEmpty(),
+            dataSyncId = prefs[Keys.ENCRYPTED_DATA_SYNC_ID].orEmpty()
+        )
+        synchronized(cacheLock) {
+            if (key == cachedEncryptedSessionKey) {
+                return cachedDecryptedSession
+            }
+        }
+
+        val decrypted = if (
+            key.rawCookies.isEmpty() &&
+            key.sapisid.isEmpty() &&
+            key.sid.isEmpty() &&
+            key.hsid.isEmpty() &&
+            key.ssid.isEmpty() &&
+            key.visitorData.isEmpty() &&
+            key.dataSyncId.isEmpty()
+        ) {
+            DecryptedSessionBundle()
+        } else {
+            val decryptedRawCookies = SessionCrypto.decrypt(key.rawCookies)
+            val decryptedSapisid = SessionCrypto.decrypt(key.sapisid)
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SAPISID) }
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SECURE_3PAPISID) }
+            val decryptedSid = SessionCrypto.decrypt(key.sid)
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SID) }
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SECURE_3PSID) }
+            val decryptedHsid = SessionCrypto.decrypt(key.hsid)
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_HSID) }
+            val decryptedSsid = SessionCrypto.decrypt(key.ssid)
+                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SSID) }
+            val restoredCookies = YouTubeAuthCookies.composeAuthenticatedCookieHeader(
+                rawCookies = decryptedRawCookies,
+                sapisid = decryptedSapisid,
+                sid = decryptedSid,
+                hsid = decryptedHsid,
+                ssid = decryptedSsid
+            )
+            DecryptedSessionBundle(
+                sapisid = decryptedSapisid,
+                sid = decryptedSid,
+                hsid = decryptedHsid,
+                ssid = decryptedSsid,
+                restoredCookies = restoredCookies,
+                visitorData = SessionCrypto.decrypt(key.visitorData),
+                dataSyncId = SessionCrypto.decrypt(key.dataSyncId)
+            )
+        }
+
+        synchronized(cacheLock) {
+            cachedEncryptedSessionKey = key
+            cachedDecryptedSession = decrypted
+        }
+        return decrypted
+    }
+
+    private fun resolveParsedArtists(savedArtistsJson: String): List<FavoriteArtistPreference> {
+        synchronized(cacheLock) {
+            if (savedArtistsJson == cachedArtistsJson) {
+                return cachedParsedArtists
+            }
+        }
+        val parsed = if (savedArtistsJson.isNotBlank()) {
+            runCatching {
+                json.decodeFromString<List<FavoriteArtistPreference>>(savedArtistsJson)
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        synchronized(cacheLock) {
+            cachedArtistsJson = savedArtistsJson
+            cachedParsedArtists = parsed
+        }
+        return parsed
+    }
+
     val preferencesFlow: Flow<ZuneUserPreferences> = dataStore.data
         .catch { exception ->
             if (exception is IOException) {
@@ -163,39 +280,14 @@ class ZunePreferencesDataStore @Inject constructor(
             }
         }
         .map { prefs ->
-            val savedArtistsJson = prefs[Keys.FAVORITE_ARTISTS_JSON].orEmpty()
-            val parsedArtists = if (savedArtistsJson.isNotBlank()) {
-                runCatching {
-                    json.decodeFromString<List<FavoriteArtistPreference>>(savedArtistsJson)
-                }.getOrDefault(emptyList())
-            } else {
-                emptyList()
-            }
+            val parsedArtists = resolveParsedArtists(prefs[Keys.FAVORITE_ARTISTS_JSON].orEmpty())
+            val session = resolveDecryptedSession(prefs)
 
             val themeMode = parseEnum(prefs[Keys.THEME_MODE], ZuneThemeMode.LIGHT)
             val accentColor = parseEnum(prefs[Keys.ACCENT_COLOR], ZuneAccentColor.MAGENTA)
             val audioQuality = parseEnum(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.HIGH)
             val swipeRight = parseEnum(prefs[Keys.SWIPE_RIGHT_ACTION], TrackSwipeAction.LIBRARY_TOGGLE)
             val swipeLeft = parseEnum(prefs[Keys.SWIPE_LEFT_ACTION], TrackSwipeAction.ADD_TO_QUEUE)
-
-            val decryptedRawCookies = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_RAW_COOKIES].orEmpty())
-            val decryptedSapisid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_SAPISID].orEmpty())
-                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SAPISID) }
-                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SECURE_3PAPISID) }
-            val decryptedSid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_SID].orEmpty())
-                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SID) }
-                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SECURE_3PSID) }
-            val decryptedHsid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_HSID].orEmpty())
-                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_HSID) }
-            val decryptedSsid = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_SSID].orEmpty())
-                .ifBlank { YouTubeAuthCookies.extractCookieValue(decryptedRawCookies, YouTubeAuthCookies.COOKIE_SSID) }
-            val restoredCookies = YouTubeAuthCookies.composeAuthenticatedCookieHeader(
-                rawCookies = decryptedRawCookies,
-                sapisid = decryptedSapisid,
-                sid = decryptedSid,
-                hsid = decryptedHsid,
-                ssid = decryptedSsid
-            )
 
             ZuneUserPreferences(
                 isSignedIn = prefs[Keys.IS_SIGNED_IN] ?: false,
@@ -204,13 +296,13 @@ class ZunePreferencesDataStore @Inject constructor(
                 userName = prefs[Keys.USER_NAME].orEmpty(),
                 userEmail = prefs[Keys.USER_EMAIL].orEmpty(),
                 userAvatarUrl = prefs[Keys.USER_AVATAR_URL].orEmpty(),
-                sapisid = decryptedSapisid,
-                sid = decryptedSid,
-                hsid = decryptedHsid,
-                ssid = decryptedSsid,
-                rawCookies = restoredCookies,
-                visitorData = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_VISITOR_DATA].orEmpty()),
-                dataSyncId = SessionCrypto.decrypt(prefs[Keys.ENCRYPTED_DATA_SYNC_ID].orEmpty()),
+                sapisid = session.sapisid,
+                sid = session.sid,
+                hsid = session.hsid,
+                ssid = session.ssid,
+                rawCookies = session.restoredCookies,
+                visitorData = session.visitorData,
+                dataSyncId = session.dataSyncId,
                 lastLibrarySyncEpochMs = prefs[Keys.LAST_LIBRARY_SYNC_EPOCH_MS] ?: 0L,
                 favoriteArtists = parsedArtists,
                 favoriteArtistNames = prefs[Keys.FAVORITE_ARTIST_NAMES] ?: emptySet(),
@@ -239,6 +331,12 @@ class ZunePreferencesDataStore @Inject constructor(
                 miniPlayerSwipeGesturesEnabled = prefs[Keys.MINI_PLAYER_SWIPE_GESTURES] ?: true
             )
         }
+        .distinctUntilChanged()
+        .shareIn(
+            scope = storeScope,
+            started = SharingStarted.Eagerly,
+            replay = 1
+        )
 
     suspend fun saveGoogleSession(
         sapisid: String,

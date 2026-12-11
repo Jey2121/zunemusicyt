@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -33,10 +34,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -54,6 +57,8 @@ import com.example.playback.LocalPlaybackPositionFlow
 import com.example.playback.LocalSpectrumFlow
 import com.example.ui.collection.CollectionCategory
 import com.example.ui.collection.CollectionDetailScreen
+import com.example.ui.debug.ZuneMiniSwipeDebug
+import com.example.ui.debug.ZuneMiniSwipeDebugHud
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.PlaybackUiState
 import com.example.ui.home.ZuneViewModel
@@ -127,7 +132,11 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
-        splashScreen.setKeepOnScreenCondition { !zuneViewModel.isAppReady.value }
+        val splashStartElapsedMs = SystemClock.elapsedRealtime()
+        splashScreen.setKeepOnScreenCondition {
+            !zuneViewModel.isAppReady.value &&
+                (SystemClock.elapsedRealtime() - splashStartElapsedMs) < 350L
+        }
         enableEdgeToEdge()
         setContent {
             ZuneAppRoot(zuneViewModel = zuneViewModel)
@@ -202,7 +211,8 @@ private fun ZuneAppRoot(
                 zuneViewModel.resolvedUserPreferences.filterNotNull()
             }
 
-            SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
                 CompositionLocalProvider(
                     LocalSharedTransitionScope provides this@SharedTransitionLayout
                 ) {
@@ -313,7 +323,9 @@ private fun ZuneAppRoot(
                             onSkipNext = zuneViewModel::skipToNext,
                             onSkipPrevious = zuneViewModel::skipToPrevious,
                             onOpenNowPlaying = {
-                                if (homeUiState.playback.currentTrack != null) {
+                                val hasTrack = homeUiState.playback.currentTrack != null
+                                ZuneMiniSwipeDebug.log("CALLBACK_OPEN route=Home wasOpen=$isNowPlayingOpen hasTrack=$hasTrack")
+                                if (hasTrack) {
                                     isNowPlayingOpen = true
                                 }
                             },
@@ -410,7 +422,9 @@ private fun ZuneAppRoot(
                                 }
                             },
                             onOpenNowPlaying = {
-                                if (uiState.playback.currentTrack != null) {
+                                val hasTrack = uiState.playback.currentTrack != null
+                                ZuneMiniSwipeDebug.log("CALLBACK_OPEN route=Search wasOpen=$isNowPlayingOpen hasTrack=$hasTrack")
+                                if (hasTrack) {
                                     isNowPlayingOpen = true
                                 }
                             },
@@ -492,7 +506,9 @@ private fun ZuneAppRoot(
                                 }
                             },
                             onOpenNowPlaying = {
-                                if (uiState.playback.currentTrack != null) {
+                                val hasTrack = uiState.playback.currentTrack != null
+                                ZuneMiniSwipeDebug.log("CALLBACK_OPEN route=ArtistDetail wasOpen=$isNowPlayingOpen hasTrack=$hasTrack")
+                                if (hasTrack) {
                                     isNowPlayingOpen = true
                                 }
                             },
@@ -609,7 +625,9 @@ private fun ZuneAppRoot(
                                 }
                             },
                             onOpenNowPlaying = {
-                                if (uiState.playback.currentTrack != null) {
+                                val hasTrack = uiState.playback.currentTrack != null
+                                ZuneMiniSwipeDebug.log("CALLBACK_OPEN route=MoodDetail wasOpen=$isNowPlayingOpen hasTrack=$hasTrack")
+                                if (hasTrack) {
                                     isNowPlayingOpen = true
                                 }
                             },
@@ -666,7 +684,9 @@ private fun ZuneAppRoot(
                             onNotifyMessage = zuneViewModel::notifyStatusMessage,
                             onClearStatusMessage = zuneViewModel::clearStatusMessage,
                             onOpenNowPlaying = {
-                                if (uiState.playback.currentTrack != null) {
+                                val hasTrack = uiState.playback.currentTrack != null
+                                ZuneMiniSwipeDebug.log("CALLBACK_OPEN route=MoodPlaylistDetail wasOpen=$isNowPlayingOpen hasTrack=$hasTrack")
+                                if (hasTrack) {
                                     isNowPlayingOpen = true
                                 }
                             },
@@ -734,7 +754,9 @@ private fun ZuneAppRoot(
                             },
                             onClearStatusMessage = zuneViewModel::clearStatusMessage,
                             onOpenNowPlaying = {
-                                if (uiState.playback.currentTrack != null) {
+                                val hasTrack = uiState.playback.currentTrack != null
+                                ZuneMiniSwipeDebug.log("CALLBACK_OPEN route=CollectionDetail wasOpen=$isNowPlayingOpen hasTrack=$hasTrack")
+                                if (hasTrack) {
                                     isNowPlayingOpen = true
                                 }
                             },
@@ -757,6 +779,10 @@ private fun ZuneAppRoot(
                         }
                     }
                 }
+                }
+                ZuneMiniSwipeDebugHud(
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
             }
         }
     }
@@ -770,6 +796,11 @@ private fun ZuneAppRoot(
  * Expone [LocalNowPlayingAnimatedVisibilityScope] para coordinar la transición compartida de carátula
  * y escala toda su curva de entrada/salida con [LocalAnimationConfig].
  */
+private class NowPlayingSessionTracker(
+    var sessionId: Int = 0,
+    var wasVisible: Boolean = false
+)
+
 @Composable
 private fun ZuneNowPlayingHostOverlay(
     visible: Boolean,
@@ -780,6 +811,31 @@ private fun ZuneNowPlayingHostOverlay(
     onDismiss: () -> Unit
 ) {
     val animConfig = LocalAnimationConfig.current
+    val sessionTracker = remember { NowPlayingSessionTracker() }
+    if (visible && !sessionTracker.wasVisible) {
+        sessionTracker.sessionId += 1
+    }
+    sessionTracker.wasVisible = visible
+
+    val activeSessionId = sessionTracker.sessionId
+    val hasTrack = playback.currentTrack != null
+    LaunchedEffect(visible, activeSessionId, preferences.swipeUpMiniPlayerToOpen) {
+        ZuneMiniSwipeDebug.updateFlags(
+            swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
+            overlayVisible = visible,
+            sessionId = activeSessionId
+        )
+    }
+    LaunchedEffect(visible, activeSessionId) {
+        ZuneMiniSwipeDebug.log("OVERLAY visible=$visible sessionId=$activeSessionId hasTrack=$hasTrack")
+    }
+
+    LaunchedEffect(playback.currentTrack == null) {
+        if (playback.currentTrack == null) {
+            onDismiss()
+        }
+    }
+
     AnimatedVisibility(
         visible = visible,
         enter = if (animConfig.enabled) {
@@ -799,38 +855,40 @@ private fun ZuneNowPlayingHostOverlay(
             ExitTransition.None
         }
     ) {
-        CompositionLocalProvider(
-            LocalNowPlayingAnimatedVisibilityScope provides this@AnimatedVisibility
-        ) {
-            val audioOutputState by zuneViewModel.audioOutputState.collectAsStateWithLifecycle()
-            val lyricsState by zuneViewModel.lyricsState.collectAsStateWithLifecycle()
+        key(sessionTracker.sessionId) {
+            CompositionLocalProvider(
+                LocalNowPlayingAnimatedVisibilityScope provides this@AnimatedVisibility
+            ) {
+                val audioOutputState by zuneViewModel.audioOutputState.collectAsStateWithLifecycle()
+                val lyricsState by zuneViewModel.lyricsState.collectAsStateWithLifecycle()
 
-            NowPlayingScreen(
-                playback = playback,
-                audioOutputState = audioOutputState,
-                lyricsState = lyricsState,
-                preferences = preferences,
-                onTogglePlayPause = zuneViewModel::togglePlayPause,
-                onSkipPrevious = zuneViewModel::skipToPrevious,
-                onSkipNext = zuneViewModel::skipToNext,
-                onSeekTo = zuneViewModel::seekTo,
-                onToggleShuffle = zuneViewModel::toggleShuffle,
-                onCycleRepeatMode = zuneViewModel::cycleRepeatMode,
-                onToggleFavorite = zuneViewModel::toggleFavorite,
-                onSelectQueueIndex = zuneViewModel::playFromQueue,
-                onRemoveQueueIndex = zuneViewModel::removeFromQueue,
-                onDismiss = onDismiss,
-                onRequestLyricsRefresh = zuneViewModel::refreshActiveTrackLyrics,
-                playlists = playlists,
-                onEnqueueTrack = zuneViewModel::enqueueTrack,
-                onPlayNextTrack = zuneViewModel::playNextTrack,
-                onAddTrackToPlaylist = zuneViewModel::addTrackToPlaylist,
-                onCreateHybridPlaylist = zuneViewModel::createHybridPlaylist,
-                onStartCastDiscovery = zuneViewModel::startCastDiscovery,
-                onStopCastDiscovery = zuneViewModel::stopCastDiscovery,
-                onSelectCastRoute = zuneViewModel::selectCastRoute,
-                onDisconnectCast = zuneViewModel::disconnectCast
-            )
+                NowPlayingScreen(
+                    playback = playback,
+                    audioOutputState = audioOutputState,
+                    lyricsState = lyricsState,
+                    preferences = preferences,
+                    onTogglePlayPause = zuneViewModel::togglePlayPause,
+                    onSkipPrevious = zuneViewModel::skipToPrevious,
+                    onSkipNext = zuneViewModel::skipToNext,
+                    onSeekTo = zuneViewModel::seekTo,
+                    onToggleShuffle = zuneViewModel::toggleShuffle,
+                    onCycleRepeatMode = zuneViewModel::cycleRepeatMode,
+                    onToggleFavorite = zuneViewModel::toggleFavorite,
+                    onSelectQueueIndex = zuneViewModel::playFromQueue,
+                    onRemoveQueueIndex = zuneViewModel::removeFromQueue,
+                    onDismiss = onDismiss,
+                    onRequestLyricsRefresh = zuneViewModel::refreshActiveTrackLyrics,
+                    playlists = playlists,
+                    onEnqueueTrack = zuneViewModel::enqueueTrack,
+                    onPlayNextTrack = zuneViewModel::playNextTrack,
+                    onAddTrackToPlaylist = zuneViewModel::addTrackToPlaylist,
+                    onCreateHybridPlaylist = zuneViewModel::createHybridPlaylist,
+                    onStartCastDiscovery = zuneViewModel::startCastDiscovery,
+                    onStopCastDiscovery = zuneViewModel::stopCastDiscovery,
+                    onSelectCastRoute = zuneViewModel::selectCastRoute,
+                    onDisconnectCast = zuneViewModel::disconnectCast
+                )
+            }
         }
     }
 }

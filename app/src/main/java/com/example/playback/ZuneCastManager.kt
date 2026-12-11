@@ -1,6 +1,10 @@
 package com.example.playback
 
+import android.app.Activity
+import android.app.ActivityManager
+import android.app.Application
 import android.content.Context
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Immutable
@@ -64,6 +68,10 @@ class ZuneCastManager @Inject constructor(
 
     private var mediaRouter: MediaRouter? = null
     private var routeCallbackRegistered = false
+    private var startedActivityCount = 0
+    private var isAppInForeground = isProcessCurrentlyForeground()
+    private var isActiveDiscoveryRequested = false
+    private var isDiscoveryEnabledByInit = false
 
     private val _castState = MutableStateFlow(ZuneCastState())
     val castState: StateFlow<ZuneCastState> = _castState.asStateFlow()
@@ -143,7 +151,41 @@ class ZuneCastManager @Inject constructor(
         }
     }
 
+    private val activityLifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+        override fun onActivityStarted(activity: Activity) {
+            startedActivityCount += 1
+            if (!isAppInForeground) {
+                isAppInForeground = true
+                mainHandler.post {
+                    if (isDiscoveryEnabledByInit || isActiveDiscoveryRequested) {
+                        registerMediaRouterCallbackIfForeground()
+                    }
+                }
+            }
+        }
+
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+
+        override fun onActivityStopped(activity: Activity) {
+            startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+            if (startedActivityCount == 0) {
+                isAppInForeground = false
+                mainHandler.post {
+                    stopMediaRouterDiscovery()
+                }
+            }
+        }
+
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+
     init {
+        (context.applicationContext as? Application)
+            ?.registerActivityLifecycleCallbacks(activityLifecycleCallbacks)
         ensureInitialized()
     }
 
@@ -164,7 +206,8 @@ class ZuneCastManager @Inject constructor(
         if (!initRequested.compareAndSet(false, true)) return
 
         mainHandler.post {
-            startMediaRouterDiscovery()
+            isDiscoveryEnabledByInit = true
+            registerMediaRouterCallbackIfForeground()
             runCatching {
                 val executor = ContextCompat.getMainExecutor(context)
                 CastContext.getSharedInstance(context, executor)
@@ -210,19 +253,8 @@ class ZuneCastManager @Inject constructor(
      */
     fun startActiveDiscovery() {
         mainHandler.post {
-            runCatching {
-                val router = mediaRouter ?: MediaRouter.getInstance(context).also { mediaRouter = it }
-                if (routeCallbackRegistered) {
-                    router.removeCallback(mediaRouterCallback)
-                }
-                router.addCallback(
-                    routeSelector,
-                    mediaRouterCallback,
-                    MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY or MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN
-                )
-                routeCallbackRegistered = true
-                refreshDiscoveredRoutes()
-            }
+            isActiveDiscoveryRequested = true
+            registerMediaRouterCallbackIfForeground()
         }
     }
 
@@ -231,17 +263,11 @@ class ZuneCastManager @Inject constructor(
      */
     fun stopActiveDiscovery() {
         mainHandler.post {
-            runCatching {
-                val router = mediaRouter ?: return@runCatching
-                if (routeCallbackRegistered) {
-                    router.removeCallback(mediaRouterCallback)
-                }
-                router.addCallback(
-                    routeSelector,
-                    mediaRouterCallback,
-                    MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY
-                )
-                routeCallbackRegistered = true
+            isActiveDiscoveryRequested = false
+            if (isAppInForeground) {
+                registerMediaRouterCallbackIfForeground()
+            } else {
+                stopMediaRouterDiscovery()
             }
         }
     }
@@ -282,20 +308,43 @@ class ZuneCastManager @Inject constructor(
         }
     }
 
-    private fun startMediaRouterDiscovery() {
+    private fun registerMediaRouterCallbackIfForeground() {
+        if (!isAppInForeground) {
+            stopMediaRouterDiscovery()
+            return
+        }
         runCatching {
-            val router = MediaRouter.getInstance(context)
-            mediaRouter = router
-            if (!routeCallbackRegistered) {
-                router.addCallback(
-                    routeSelector,
-                    mediaRouterCallback,
-                    MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY
-                )
-                routeCallbackRegistered = true
+            val router = mediaRouter ?: MediaRouter.getInstance(context).also { mediaRouter = it }
+            if (routeCallbackRegistered) {
+                router.removeCallback(mediaRouterCallback)
             }
+            val flags = if (isActiveDiscoveryRequested) {
+                MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY or MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN
+            } else {
+                MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY
+            }
+            router.addCallback(routeSelector, mediaRouterCallback, flags)
+            routeCallbackRegistered = true
             refreshDiscoveredRoutes()
         }
+    }
+
+    private fun stopMediaRouterDiscovery() {
+        runCatching {
+            val router = mediaRouter ?: return@runCatching
+            if (routeCallbackRegistered) {
+                router.removeCallback(mediaRouterCallback)
+                routeCallbackRegistered = false
+            }
+        }
+    }
+
+    private fun isProcessCurrentlyForeground(): Boolean {
+        return runCatching {
+            val info = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(info)
+            info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        }.getOrDefault(false)
     }
 
     private fun updateFromSession(session: CastSession, connecting: Boolean) {

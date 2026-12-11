@@ -3,6 +3,7 @@ package com.example.ui.onboarding
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -14,7 +15,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,8 +71,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.DrawResult
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -82,7 +85,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -653,54 +655,62 @@ private fun TranslucentAlbumTile(
     modifier: Modifier,
     style: CoverArtStyle
 ) {
-    Canvas(
-        modifier = modifier.clip(RoundedCornerShape(18.dp))
-    ) {
-        when (style) {
-            CoverArtStyle.STAGE_SILHOUETTE -> drawStageArtwork()
-            CoverArtStyle.AURORA_RIBBONS -> drawAuroraArtwork()
-            CoverArtStyle.VINYL_RINGS -> drawVinylRingsArtwork()
-            CoverArtStyle.TWILIGHT_HORIZON -> drawTwilightArtwork()
-            CoverArtStyle.EDITORIAL_ARCHES -> drawEditorialArchesArtwork()
-        }
+    Spacer(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .drawWithCache {
+                when (style) {
+                    CoverArtStyle.STAGE_SILHOUETTE -> cacheStageArtwork()
+                    CoverArtStyle.AURORA_RIBBONS -> cacheAuroraArtwork()
+                    CoverArtStyle.VINYL_RINGS -> cacheVinylRingsArtwork()
+                    CoverArtStyle.TWILIGHT_HORIZON -> cacheTwilightArtwork()
+                    CoverArtStyle.EDITORIAL_ARCHES -> cacheEditorialArchesArtwork()
+                }
+            }
+    )
+}
+
+private fun CacheDrawScope.cacheStageArtwork(): DrawResult {
+    val backgroundBrush = Brush.verticalGradient(
+        listOf(Color(0xFF47253B), Color(0xFF1A0915))
+    )
+    val spotlightCenter = Offset(size.width * 0.5f, size.height * 0.38f)
+    val spotlightRadius = (size.width * 0.55f).coerceAtLeast(1f)
+    val spotlightBrush = Brush.radialGradient(
+        colors = listOf(Color(0x99F7941D), Color.Transparent),
+        center = spotlightCenter,
+        radius = spotlightRadius
+    )
+    val bodyTopLeft = Offset(size.width * 0.42f, size.height * 0.38f)
+    val bodySize = Size(size.width * 0.16f, size.height * 0.50f)
+    val bodyCorner = CornerRadius(12f, 12f)
+    val headCenter = Offset(size.width * 0.5f, size.height * 0.28f)
+    val headRadius = size.width * 0.09f
+
+    return onDrawBehind {
+        drawRect(brush = backgroundBrush)
+        drawCircle(
+            brush = spotlightBrush,
+            center = spotlightCenter,
+            radius = spotlightRadius
+        )
+        drawRoundRect(
+            color = Color(0xCC12060E),
+            topLeft = bodyTopLeft,
+            size = bodySize,
+            cornerRadius = bodyCorner
+        )
+        drawCircle(
+            color = Color(0xCC12060E),
+            radius = headRadius,
+            center = headCenter
+        )
     }
 }
 
-private fun DrawScope.drawStageArtwork() {
-    drawRect(
-        brush = Brush.verticalGradient(
-            listOf(Color(0xFF47253B), Color(0xFF1A0915))
-        )
-    )
-    // Focos de escenario cálidos
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(Color(0x99F7941D), Color.Transparent),
-            center = Offset(size.width * 0.5f, size.height * 0.38f),
-            radius = size.width * 0.55f
-        ),
-        center = Offset(size.width * 0.5f, size.height * 0.38f),
-        radius = size.width * 0.55f
-    )
-    // Silueta minimalista de escenario
-    drawRoundRect(
-        color = Color(0xCC12060E),
-        topLeft = Offset(size.width * 0.42f, size.height * 0.38f),
-        size = Size(size.width * 0.16f, size.height * 0.50f),
-        cornerRadius = CornerRadius(12f, 12f)
-    )
-    drawCircle(
-        color = Color(0xCC12060E),
-        radius = size.width * 0.09f,
-        center = Offset(size.width * 0.5f, size.height * 0.28f)
-    )
-}
-
-private fun DrawScope.drawAuroraArtwork() {
-    drawRect(
-        brush = Brush.linearGradient(
-            listOf(Color(0xFF28102B), Color(0xFF56183D))
-        )
+private fun CacheDrawScope.cacheAuroraArtwork(): DrawResult {
+    val backgroundBrush = Brush.linearGradient(
+        listOf(Color(0xFF28102B), Color(0xFF56183D))
     )
     val ribbon = Path().apply {
         moveTo(0f, size.height * 0.8f)
@@ -710,70 +720,95 @@ private fun DrawScope.drawAuroraArtwork() {
             size.width, size.height * 0.15f
         )
     }
-    drawPath(
-        path = ribbon,
-        brush = Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange)),
-        style = Stroke(width = size.width * 0.14f, cap = StrokeCap.Round)
-    )
+    val ribbonBrush = Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+    val ribbonStroke = Stroke(width = size.width * 0.14f, cap = StrokeCap.Round)
+
+    return onDrawBehind {
+        drawRect(brush = backgroundBrush)
+        drawPath(
+            path = ribbon,
+            brush = ribbonBrush,
+            style = ribbonStroke
+        )
+    }
 }
 
-private fun DrawScope.drawVinylRingsArtwork() {
-    drawRect(
-        brush = Brush.linearGradient(
-            listOf(Color(0xFF6B3A4D), Color(0xFF341827))
-        )
+private fun CacheDrawScope.cacheVinylRingsArtwork(): DrawResult {
+    val backgroundBrush = Brush.linearGradient(
+        listOf(Color(0xFF6B3A4D), Color(0xFF341827))
     )
     val center = Offset(size.width * 0.5f, size.height * 0.5f)
-    drawCircle(
-        color = Color(0x55F7941D),
-        radius = size.minDimension * 0.38f,
-        center = center,
-        style = Stroke(width = 8f)
-    )
-    drawCircle(
-        color = Color(0x88EC008C),
-        radius = size.minDimension * 0.24f,
-        center = center,
-        style = Stroke(width = 7f)
-    )
-    drawCircle(
-        color = Color(0xAA2B0D1D),
-        radius = size.minDimension * 0.14f,
-        center = center
-    )
+    val outerRadius = size.minDimension * 0.38f
+    val middleRadius = size.minDimension * 0.24f
+    val innerRadius = size.minDimension * 0.14f
+    val outerStroke = Stroke(width = 8f)
+    val middleStroke = Stroke(width = 7f)
+
+    return onDrawBehind {
+        drawRect(brush = backgroundBrush)
+        drawCircle(
+            color = Color(0x55F7941D),
+            radius = outerRadius,
+            center = center,
+            style = outerStroke
+        )
+        drawCircle(
+            color = Color(0x88EC008C),
+            radius = middleRadius,
+            center = center,
+            style = middleStroke
+        )
+        drawCircle(
+            color = Color(0xAA2B0D1D),
+            radius = innerRadius,
+            center = center
+        )
+    }
 }
 
-private fun DrawScope.drawTwilightArtwork() {
-    drawRect(
-        brush = Brush.verticalGradient(
-            listOf(Color(0xFF7D536B), Color(0xFFD47B7E), Color(0xFF421C35))
+private fun CacheDrawScope.cacheTwilightArtwork(): DrawResult {
+    val backgroundBrush = Brush.verticalGradient(
+        listOf(Color(0xFF7D536B), Color(0xFFD47B7E), Color(0xFF421C35))
+    )
+    val bandTopLeft = Offset(0f, size.height * 0.52f)
+    val bandSize = Size(size.width, size.height * 0.08f)
+
+    return onDrawBehind {
+        drawRect(brush = backgroundBrush)
+        drawRect(
+            color = Color(0x55F7941D),
+            topLeft = bandTopLeft,
+            size = bandSize
         )
-    )
-    drawRect(
-        color = Color(0x55F7941D),
-        topLeft = Offset(0f, size.height * 0.52f),
-        size = Size(size.width, size.height * 0.08f)
-    )
+    }
 }
 
-private fun DrawScope.drawEditorialArchesArtwork() {
-    drawRect(
-        brush = Brush.verticalGradient(
-            listOf(Color(0xFFB38A9A), Color(0xFF6E354E))
+private fun CacheDrawScope.cacheEditorialArchesArtwork(): DrawResult {
+    val backgroundBrush = Brush.verticalGradient(
+        listOf(Color(0xFFB38A9A), Color(0xFF6E354E))
+    )
+    val outerTopLeft = Offset(size.width * 0.20f, size.height * 0.26f)
+    val outerSize = Size(size.width * 0.60f, size.height * 0.74f)
+    val outerCorner = CornerRadius(size.width * 0.30f, size.width * 0.30f)
+    val innerTopLeft = Offset(size.width * 0.34f, size.height * 0.42f)
+    val innerSize = Size(size.width * 0.32f, size.height * 0.58f)
+    val innerCorner = CornerRadius(size.width * 0.16f, size.width * 0.16f)
+
+    return onDrawBehind {
+        drawRect(brush = backgroundBrush)
+        drawRoundRect(
+            color = Color(0x66401528),
+            topLeft = outerTopLeft,
+            size = outerSize,
+            cornerRadius = outerCorner
         )
-    )
-    drawRoundRect(
-        color = Color(0x66401528),
-        topLeft = Offset(size.width * 0.20f, size.height * 0.26f),
-        size = Size(size.width * 0.60f, size.height * 0.74f),
-        cornerRadius = CornerRadius(size.width * 0.30f, size.width * 0.30f)
-    )
-    drawRoundRect(
-        color = Color(0x55EC008C),
-        topLeft = Offset(size.width * 0.34f, size.height * 0.42f),
-        size = Size(size.width * 0.32f, size.height * 0.58f),
-        cornerRadius = CornerRadius(size.width * 0.16f, size.width * 0.16f)
-    )
+        drawRoundRect(
+            color = Color(0x55EC008C),
+            topLeft = innerTopLeft,
+            size = innerSize,
+            cornerRadius = innerCorner
+        )
+    }
 }
 
 /**
@@ -796,11 +831,26 @@ internal fun GoogleYtMusicWebViewOverlay(
     var detectedSession by remember { mutableStateOf<CapturedGoogleSession?>(null) }
     var hasAutoSubmitted by remember { mutableStateOf(false) }
     var isOverlayActive by remember { mutableStateOf(true) }
+    var pendingRetryRunnable by remember { mutableStateOf<Runnable?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
             isOverlayActive = false
-            webViewRef?.stopLoading()
+            val webView = webViewRef
+            pendingRetryRunnable?.let { runnable ->
+                webView?.removeCallbacks(runnable)
+            }
+            pendingRetryRunnable = null
+            if (webView != null) {
+                runCatching {
+                    webView.stopLoading()
+                    webView.webChromeClient = null
+                    webView.webViewClient = WebViewClient()
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    webView.removeAllViews()
+                    webView.destroy()
+                }
+            }
             webViewRef = null
         }
     }
@@ -856,10 +906,14 @@ internal fun GoogleYtMusicWebViewOverlay(
             val needsShortHydrationWait = (!mergedCookies.hasCompleteCoreCookieSet || profile.visitorData.isBlank()) &&
                 attempt < MAX_COOKIE_CAPTURE_RETRIES
             if (needsShortHydrationWait) {
-                view.postDelayed(
-                    { inspectAndCaptureSession(view, loadedUrl, attempt + 1) },
-                    COOKIE_CAPTURE_RETRY_DELAY_MS
-                )
+                pendingRetryRunnable?.let { previous -> view.removeCallbacks(previous) }
+                val retryRunnable = Runnable {
+                    if (isOverlayActive && !hasAutoSubmitted) {
+                        inspectAndCaptureSession(view, loadedUrl, attempt + 1)
+                    }
+                }
+                pendingRetryRunnable = retryRunnable
+                view.postDelayed(retryRunnable, COOKIE_CAPTURE_RETRY_DELAY_MS)
                 return@evaluateJavascript
             }
 

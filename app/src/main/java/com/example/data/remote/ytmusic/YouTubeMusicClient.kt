@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -133,6 +134,12 @@ class YouTubeMusicClient @Inject constructor(
     @Volatile
     private var cachedAudioQuality: AudioQualityPreset = AudioQualityPreset.HIGH
 
+    @Volatile
+    private var hasLoadedPersistedSessionSnapshot: Boolean = false
+
+    @Volatile
+    private var hasPersistedAuthSession: Boolean = false
+
     private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val sponsorSegmentsCache = ConcurrentHashMap<String, List<SponsorSegment>>()
 
@@ -180,11 +187,37 @@ class YouTubeMusicClient @Inject constructor(
 
     init {
         backgroundScope.launch {
-            preferencesDataStore.preferencesFlow.collect { prefs ->
-                applyPersistedSessionSnapshot(prefs, hydrateWebViewCookieManager = false)
-            }
+            preferencesDataStore.preferencesFlow
+                .distinctUntilChangedBy { prefs ->
+                    SessionSyncKey(
+                        hasPersistedSession = prefs.hasPersistedYouTubeSession,
+                        sapisid = prefs.sapisid,
+                        sid = prefs.sid,
+                        hsid = prefs.hsid,
+                        ssid = prefs.ssid,
+                        rawCookies = prefs.rawCookies,
+                        visitorData = prefs.visitorData,
+                        dataSyncId = prefs.dataSyncId,
+                        audioQuality = prefs.audioQuality
+                    )
+                }
+                .collect { prefs ->
+                    applyPersistedSessionSnapshot(prefs, hydrateWebViewCookieManager = false)
+                }
         }
     }
+
+    private data class SessionSyncKey(
+        val hasPersistedSession: Boolean,
+        val sapisid: String,
+        val sid: String,
+        val hsid: String,
+        val ssid: String,
+        val rawCookies: String,
+        val visitorData: String,
+        val dataSyncId: String,
+        val audioQuality: AudioQualityPreset
+    )
 
     /**
      * Restaura de forma asíncrona la sesión cifrada (cookies `SAPISID`, `SID`, `HSID`, `SSID`,
@@ -246,6 +279,8 @@ class YouTubeMusicClient @Inject constructor(
         cachedRawCookies = ""
         cachedVisitorData = ""
         cachedDataSyncId = ""
+        hasPersistedAuthSession = false
+        hasLoadedPersistedSessionSnapshot = true
         innerTubeXStreamEngine.clearSession()
         runCatching {
             val cookieManager = CookieManager.getInstance()
@@ -364,6 +399,8 @@ class YouTubeMusicClient @Inject constructor(
         hydrateWebViewCookieManager: Boolean
     ) {
         cachedAudioQuality = prefs.audioQuality
+        hasLoadedPersistedSessionSnapshot = true
+        hasPersistedAuthSession = prefs.hasPersistedYouTubeSession
         if (!prefs.hasPersistedYouTubeSession) {
             cachedSapisid = ""
             cachedSid = ""
@@ -566,12 +603,8 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     private suspend fun refreshAuthSnapshotIfEmpty() {
-        if (cachedRawCookies.isBlank() || cachedSapisid.isBlank()) {
-            runCatching {
-                val prefs = preferencesDataStore.preferencesFlow.first()
-                applyPersistedSessionSnapshot(prefs, hydrateWebViewCookieManager = false)
-            }
-        } else {
+        val hasCachedAuth = cachedRawCookies.isNotBlank() && cachedSapisid.isNotBlank()
+        if (hasCachedAuth) {
             innerTubeXStreamEngine.syncSession(
                 rawCookies = cachedRawCookies,
                 sapisid = cachedSapisid,
@@ -581,6 +614,18 @@ class YouTubeMusicClient @Inject constructor(
                 visitorData = cachedVisitorData,
                 dataSyncId = cachedDataSyncId
             )
+            return
+        }
+
+        // Si ya cargamos el snapshot inicial y la sesión es anónima/invitado sin cookies,
+        // evitamos consultar DataStore.first() en cada petición de red.
+        if (hasLoadedPersistedSessionSnapshot && !hasPersistedAuthSession) {
+            return
+        }
+
+        runCatching {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            applyPersistedSessionSnapshot(prefs, hydrateWebViewCookieManager = false)
         }
     }
 

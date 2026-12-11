@@ -32,7 +32,6 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -40,9 +39,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
@@ -400,13 +398,12 @@ private fun StackedTiltedThumbnails(
     fallbackStyleStart: Int,
     isWide: Boolean
 ) {
-    val context = LocalContext.current
     val thumbSize = if (isWide) 78.dp else 62.dp
     val containerWidth = if (isWide) 144.dp else 104.dp
     val containerHeight = if (isWide) 84.dp else 68.dp
     val thumbShape = RoundedCornerShape(14.dp)
-    val backUri = artworkUris.getOrNull(1)
-    val frontUri = artworkUris.getOrNull(0)
+    val backRequest = rememberZuneImageRequest(data = artworkUris.getOrNull(1), width = thumbSize)
+    val frontRequest = rememberZuneImageRequest(data = artworkUris.getOrNull(0), width = thumbSize)
 
     Box(
         modifier = Modifier.size(width = containerWidth, height = containerHeight),
@@ -425,12 +422,9 @@ private fun StackedTiltedThumbnails(
                 styleIndex = fallbackStyleStart + 1,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!backUri.isNullOrBlank()) {
+            if (backRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(backUri)
-                        .crossfade(true)
-                        .build(),
+                    model = backRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -462,12 +456,9 @@ private fun StackedTiltedThumbnails(
                 styleIndex = fallbackStyleStart,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!frontUri.isNullOrBlank()) {
+            if (frontRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(frontUri)
-                        .crossfade(true)
-                        .build(),
+                    model = frontRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -482,9 +473,8 @@ private fun StackedCircularArtistThumbnails(
     avatarUris: List<String>,
     fallbackStyleStart: Int
 ) {
-    val context = LocalContext.current
-    val backUri = avatarUris.getOrNull(1)
-    val frontUri = avatarUris.getOrNull(0)
+    val backRequest = rememberZuneImageRequest(data = avatarUris.getOrNull(1), width = 60.dp)
+    val frontRequest = rememberZuneImageRequest(data = avatarUris.getOrNull(0), width = 62.dp)
 
     Box(
         modifier = Modifier.size(width = 104.dp, height = 68.dp),
@@ -502,12 +492,9 @@ private fun StackedCircularArtistThumbnails(
                 styleIndex = fallbackStyleStart + 2,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!backUri.isNullOrBlank()) {
+            if (backRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(backUri)
-                        .crossfade(true)
-                        .build(),
+                    model = backRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -537,12 +524,9 @@ private fun StackedCircularArtistThumbnails(
                 styleIndex = fallbackStyleStart,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!frontUri.isNullOrBlank()) {
+            if (frontRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(frontUri)
-                        .crossfade(true)
-                        .build(),
+                    model = frontRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -556,8 +540,8 @@ private fun StackedCircularArtistThumbnails(
 private fun LikedSongsStackedThumbnails(
     backArtworkUri: String?
 ) {
-    val context = LocalContext.current
     val thumbShape = RoundedCornerShape(16.dp)
+    val backArtworkRequest = rememberZuneImageRequest(data = backArtworkUri, width = 78.dp)
     val zonoHeartGradient = remember {
         Brush.linearGradient(
             colors = listOf(
@@ -584,12 +568,9 @@ private fun LikedSongsStackedThumbnails(
                 styleIndex = 5,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!backArtworkUri.isNullOrBlank()) {
+            if (backArtworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(backArtworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = backArtworkRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

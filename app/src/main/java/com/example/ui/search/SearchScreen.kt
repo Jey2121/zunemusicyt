@@ -69,6 +69,7 @@ import com.example.data.repository.MoodPlaylistItem
 import com.example.domain.model.Track
 import com.example.ui.components.SwipeableTrackRow
 import com.example.ui.components.executeTrackListSwipeAction
+import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
 import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.FloatingZuneMiniPlayer
@@ -112,6 +113,7 @@ fun SearchScreen(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    @Suppress("UNUSED_PARAMETER")
     onSkipPrevious: () -> Unit,
     onEnqueueTrack: (Track) -> Unit,
     onPlayNextTrack: (Track) -> Unit = {},
@@ -162,8 +164,7 @@ fun SearchScreen(
                     swipeUpEnabled = swipeUpMiniPlayerEnabled,
                     onOpenNowPlaying = onOpenNowPlaying,
                     onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext,
-                    onSkipPrevious = onSkipPrevious
+                    onSkipNext = onSkipNext
                 )
             }
         }
@@ -572,7 +573,10 @@ private fun SearchSongsTabContent(
 
         else -> {
             val topResult = songResults.first()
-            val secondaryResults = songResults.drop(1)
+            val secondaryResults = remember(songResults) { songResults.drop(1) }
+            val keyedSecondaryResults = remember(secondaryResults) {
+                secondaryResults.withOccurrenceKeys("song") { it.id }
+            }
 
             Column(modifier = modifier) {
                 Text(
@@ -631,13 +635,14 @@ private fun SearchSongsTabContent(
                     }
 
                     itemsIndexed(
-                        items = secondaryResults,
-                        key = { index, track -> "song_${index + 1}_${track.id}" },
+                        items = keyedSecondaryResults,
+                        key = { _, entry -> entry.key },
                         contentType = { _, _ -> "search_song_row" }
-                    ) { index, track ->
+                    ) { index, entry ->
+                        val track = entry.item
                         val isCurrent = track.id == activeTrackId
                         SwipeableTrackRow(
-                            trackId = "search_song_${track.id}",
+                            trackId = "search_${entry.key}",
                             swipeRightAction = swipeRightAction,
                             swipeLeftAction = swipeLeftAction,
                             isFavorite = track.isFavorite,
@@ -702,6 +707,9 @@ private fun SearchPlaylistsTabContent(
         }
 
         else -> {
+            val keyedRemotePlaylists = remember(remotePlaylists) {
+                remotePlaylists.withOccurrenceKeys("remote_pl") { it.browseId }
+            }
             LazyColumn(
                 modifier = modifier,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 20.dp),
@@ -741,10 +749,11 @@ private fun SearchPlaylistsTabContent(
                         )
                     }
                     itemsIndexed(
-                        items = remotePlaylists,
-                        key = { index, playlist -> "remote_pl_${index}_${playlist.browseId}" },
+                        items = keyedRemotePlaylists,
+                        key = { _, entry -> entry.key },
                         contentType = { _, _ -> "search_remote_playlist_row" }
-                    ) { index, playlist ->
+                    ) { index, entry ->
+                        val playlist = entry.item
                         SearchRemotePlaylistRow(
                             playlist = playlist,
                             index = index,
@@ -778,6 +787,9 @@ private fun SearchArtistsTabContent(
         }
 
         else -> {
+            val keyedArtists = remember(artists) {
+                artists.withOccurrenceKeys("artist") { it.browseId }
+            }
             LazyColumn(
                 modifier = modifier,
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 20.dp),
@@ -790,10 +802,11 @@ private fun SearchArtistsTabContent(
                     )
                 }
                 itemsIndexed(
-                    items = artists,
-                    key = { index, artist -> "artist_${index}_${artist.browseId}" },
+                    items = keyedArtists,
+                    key = { _, entry -> entry.key },
                     contentType = { _, _ -> "search_artist_row" }
-                ) { index, artist ->
+                ) { index, entry ->
+                    val artist = entry.item
                     SearchArtistRow(
                         artist = artist,
                         index = index,
@@ -830,6 +843,10 @@ private fun SearchLocalTabContent(
         return
     }
 
+    val keyedLocalTracks = remember(localTracks) {
+        localTracks.withOccurrenceKeys("local") { it.id }
+    }
+
     Column(modifier = modifier) {
         Text(
             text = stringResource(R.string.search_local_results_count, localTracks.size),
@@ -845,13 +862,14 @@ private fun SearchLocalTabContent(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             itemsIndexed(
-                items = localTracks,
-                key = { index, track -> "local_${index}_${track.id}" },
+                items = keyedLocalTracks,
+                key = { _, entry -> entry.key },
                 contentType = { _, _ -> "search_local_track_row" }
-            ) { index, track ->
+            ) { index, entry ->
+                val track = entry.item
                 val isCurrent = track.id == activeTrackId
                 SwipeableTrackRow(
-                    trackId = "search_local_${track.id}",
+                    trackId = "search_${entry.key}",
                     swipeRightAction = swipeRightAction,
                     swipeLeftAction = swipeLeftAction,
                     isFavorite = track.isFavorite,

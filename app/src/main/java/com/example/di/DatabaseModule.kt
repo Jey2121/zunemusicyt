@@ -25,8 +25,10 @@ object DatabaseModule {
             context,
             ZuneDatabase::class.java,
             "zune_music_hybrid.db"
-        ).addMigrations(ZuneDatabase.MIGRATION_3_4)
-            .fallbackToDestructiveMigration(dropAllTables = true)
+        )
+            // Migraciones explícitas obligatorias para preservar playlists guardadas (`accountKey = "shared"`),
+            // favoritos, historial y descargas locales sin destrucción de tablas.
+            .addMigrations(ZuneDatabase.MIGRATION_3_4)
             .build()
     }
 

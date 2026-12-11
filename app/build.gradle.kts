@@ -97,19 +97,15 @@ configurations.configureEach {
     force(
       "org.jetbrains.kotlin:kotlin-metadata-jvm:${libs.versions.kotlin.get()}",
       "com.squareup.okhttp3:okhttp:${libs.versions.okhttp.get()}",
-      "com.squareup.okhttp3:okhttp-android:${libs.versions.okhttp.get()}",
-      "com.squareup.okhttp3:logging-interceptor:${libs.versions.loggingInterceptor.get()}"
+      "com.squareup.okhttp3:okhttp-android:${libs.versions.okhttp.get()}"
     )
   }
 }
 
-// Unused template dependencies remain commented out to keep APK size and build times lean.
 dependencies {
   coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
 
   implementation(platform(libs.androidx.compose.bom))
-  // implementation(platform(libs.firebase.bom))
-  // implementation(libs.accompanist.permissions)
 
   // Core & Compose
   implementation(libs.androidx.core.ktx)
@@ -140,10 +136,8 @@ dependencies {
 
   // Media3 1.5.1 (Motor de reproducción + MediaLibraryService / Android Auto + Google Cast)
   implementation(libs.androidx.media3.exoplayer)
-  implementation(libs.androidx.media3.exoplayer.dash)
   implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.session)
-  implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.media3.datasource.okhttp)
   implementation(libs.androidx.media3.cast)
@@ -160,10 +154,8 @@ dependencies {
   implementation(libs.ktor.client.okhttp)
   implementation(libs.ktor.client.content.negotiation)
   implementation(libs.ktor.serialization.kotlinx.json)
-  implementation(libs.ktor.client.logging)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.okhttp)
-  implementation(libs.logging.interceptor)
 
   // InnerTubeX + NewPipeExtractor (Extracción directa de audio YouTube Music con resolución dinámica y cipher)
   implementation(libs.innertubex) {
@@ -176,24 +168,6 @@ dependencies {
   // Coroutines
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-
-  // Unused template dependencies
-  // implementation(libs.androidx.camera.camera2)
-  // implementation(libs.androidx.camera.core)
-  // implementation(libs.androidx.camera.lifecycle)
-  // implementation(libs.androidx.camera.view)
-  // implementation(libs.converter.moshi)
-  // implementation(libs.firebase.ai)
-  // implementation(libs.firebase.firestore)
-  // implementation(libs.firebase.auth)
-  // implementation(libs.androidx.credentials)
-  // implementation(libs.androidx.credentials.play.services)
-  // implementation(libs.googleid)
-  // implementation(libs.firebase.appcheck.recaptcha)
-  // implementation(libs.firebase.appcheck.debug)
-  // implementation(libs.moshi.kotlin)
-  // implementation(libs.play.services.location)
-  // implementation(libs.retrofit)
 
   // Tests
   testImplementation(libs.androidx.compose.ui.test.junit4)

@@ -4,28 +4,18 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.BoundsTransform
-import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
-import androidx.compose.foundation.gestures.AnchoredDraggableState
-import androidx.compose.foundation.gestures.DraggableAnchors
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.anchoredDraggable
-import androidx.compose.foundation.gestures.animateTo
-import androidx.compose.foundation.gestures.snapTo
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -91,17 +81,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -113,8 +106,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
@@ -126,31 +117,19 @@ import com.example.playback.LocalPlaybackPositionFlow
 import com.example.ui.collection.CollectionCategory
 import com.example.ui.collection.buildCollectionOverviewData
 import com.example.ui.collection.collectionTabItems
+import com.example.ui.components.rememberZuneImageRequest
+import com.example.ui.debug.ZuneMiniSwipeDebug
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.LocalIsObscuredByPlayer
-import com.example.ui.theme.LocalNowPlayingSharedScopeTag
-import com.example.ui.theme.LocalSharedTransitionScope
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 import com.example.ui.theme.ZuneThemeMode
-import com.example.ui.theme.nowPlayingSharedArtworkKey
 import com.example.ui.theme.rememberIsLifecycleResumed
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlin.math.abs
-
-private enum class MiniPlayerHorizontalAnchor {
-    Previous,
-    Center,
-    Next
-}
-
-private enum class MiniPlayerVerticalAnchor {
-    Collapsed,
-    Expanded
-}
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * Pantalla Principal Zune (`HomeScreen`) con soporte completo para las 4 pestañas:
@@ -178,6 +157,7 @@ fun HomeScreen(
     onDeleteDownloadedTrack: (Track) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    @Suppress("UNUSED_PARAMETER")
     onSkipPrevious: () -> Unit = {},
     onOpenNowPlaying: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -192,7 +172,7 @@ fun HomeScreen(
     onRetryMostPlayed: () -> Unit = {},
     onRetryMoodCategories: () -> Unit = {},
     onOpenCollectionCategory: (CollectionCategory) -> Unit = {},
-    isObscuredByPlayer: Boolean = LocalIsObscuredByPlayer.current,
+    isObscuredByPlayer: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
@@ -239,30 +219,14 @@ fun HomeScreen(
             uiState.mostPlayedTracks +
             uiState.activeMoodTracks).distinctBy { it.id }
     }
-
-    val localQueue = remember(uiState.filteredOfflineEntries) {
-        uiState.filteredOfflineEntries.map { it.track }
+    val collectionOverview = remember(uiState, preferences.isOfflineMode) {
+        buildCollectionOverviewData(
+            uiState = uiState,
+            isOfflineMode = preferences.isOfflineMode
+        )
     }
-    val collectionOverview = remember(
-        activeTab,
-        uiState.localTracks,
-        uiState.downloadedEntries,
-        uiState.playlists,
-        uiState.artists,
-        uiState.favoriteTracks,
-        uiState.listeningHistory,
-        uiState.recentlyPlayed,
-        uiState.moodMoments,
-        preferences.isOfflineMode
-    ) {
-        if (activeTab == HomeTab.PLAYLISTS) {
-            buildCollectionOverviewData(
-                uiState = uiState,
-                isOfflineMode = preferences.isOfflineMode
-            )
-        } else {
-            null
-        }
+    val localEntriesQueue = remember(uiState.filteredOfflineEntries) {
+        uiState.filteredOfflineEntries.map { it.track }
     }
 
     Scaffold(
@@ -275,11 +239,9 @@ fun HomeScreen(
                     track = activeTrack,
                     playback = uiState.playback,
                     swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
-                    horizontalSwipeEnabled = preferences.miniPlayerSwipeGesturesEnabled,
                     onOpenNowPlaying = onOpenNowPlaying,
                     onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext,
-                    onSkipPrevious = onSkipPrevious
+                    onSkipNext = onSkipNext
                 )
             }
         }
@@ -432,18 +394,16 @@ fun HomeScreen(
                     }
 
                     HomeTab.PLAYLISTS -> {
-                        collectionOverview?.let { overview ->
-                            collectionTabItems(
-                                overview = overview,
-                                onOpenCategory = onOpenCollectionCategory
-                            )
-                        }
+                        collectionTabItems(
+                            overview = collectionOverview,
+                            onOpenCategory = onOpenCollectionCategory
+                        )
                     }
 
                     HomeTab.LOCAL -> {
                         localTabItems(
                             entries = uiState.filteredOfflineEntries,
-                            queue = localQueue,
+                            queue = localEntriesQueue,
                             totalDeviceCount = uiState.localTracks.size,
                             totalDownloadCount = uiState.downloadedEntries.size,
                             selectedFilter = uiState.localFilter,
@@ -810,9 +770,9 @@ private fun RecentTrackCarouselCard(
     onDownloadOffline: (() -> Unit)?,
     onToggleFavorite: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
+    val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 156.dp)
 
     val cardShape = RoundedCornerShape(36.dp)
     val titleColor = if (isActive) {
@@ -848,12 +808,9 @@ private fun RecentTrackCarouselCard(
                 styleIndex = fallbackStyleIndex,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!track.artworkUri.isNullOrBlank()) {
+            if (artworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track.artworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = artworkRequest,
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -942,10 +899,10 @@ private fun RecentTrackCarouselCard(
 @Composable
 private fun RecentlyPlayedSkeletonCarousel() {
     val animConfig = LocalAnimationConfig.current
-    val isObscured = LocalIsObscuredByPlayer.current
-    val isResumed = rememberIsLifecycleResumed()
-    val staticAlpha = remember { mutableFloatStateOf(0.4f) }
-    val shimmerAlphaState: androidx.compose.runtime.State<Float> = if (animConfig.enabled && !isObscured && isResumed) {
+    val isLifecycleResumed = rememberIsLifecycleResumed()
+    val isObscuredByPlayer = LocalIsObscuredByPlayer.current
+    val isPulseActive = animConfig.enabled && isLifecycleResumed && !isObscuredByPlayer
+    val shimmerAlpha = if (isPulseActive) {
         val transition = rememberInfiniteTransition(label = "recent_skeleton_pulse")
         transition.animateFloat(
             initialValue = 0.25f,
@@ -955,16 +912,15 @@ private fun RecentlyPlayedSkeletonCarousel() {
                 repeatMode = RepeatMode.Reverse
             ),
             label = "recent_skeleton_alpha"
-        )
+        ).value
     } else {
-        staticAlpha
+        0.4f
     }
-    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant
+    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = shimmerAlpha)
 
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = shimmerAlphaState.value }
             .testTag("home_recently_played_loading"),
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1243,9 +1199,9 @@ private fun MostPlayedRankedTrackRow(
     onDownloadOffline: (() -> Unit)?,
     onToggleFavorite: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
+    val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 52.dp)
 
     val rowBackground = if (isActive) zuneColors.softPink else Color.Transparent
     val titleColor = if (isActive) {
@@ -1290,12 +1246,9 @@ private fun MostPlayedRankedTrackRow(
                 styleIndex = fallbackStyleIndex,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!track.artworkUri.isNullOrBlank()) {
+            if (artworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track.artworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = artworkRequest,
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1372,10 +1325,10 @@ private fun MostPlayedRankedTrackRow(
 @Composable
 private fun MostPlayedSkeletonColumns() {
     val animConfig = LocalAnimationConfig.current
-    val isObscured = LocalIsObscuredByPlayer.current
-    val isResumed = rememberIsLifecycleResumed()
-    val staticAlpha = remember { mutableFloatStateOf(0.4f) }
-    val shimmerAlphaState: androidx.compose.runtime.State<Float> = if (animConfig.enabled && !isObscured && isResumed) {
+    val isLifecycleResumed = rememberIsLifecycleResumed()
+    val isObscuredByPlayer = LocalIsObscuredByPlayer.current
+    val isPulseActive = animConfig.enabled && isLifecycleResumed && !isObscuredByPlayer
+    val shimmerAlpha = if (isPulseActive) {
         val transition = rememberInfiniteTransition(label = "most_played_skeleton_pulse")
         transition.animateFloat(
             initialValue = 0.25f,
@@ -1385,17 +1338,16 @@ private fun MostPlayedSkeletonColumns() {
                 repeatMode = RepeatMode.Reverse
             ),
             label = "most_played_skeleton_alpha"
-        )
+        ).value
     } else {
-        staticAlpha
+        0.4f
     }
-    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant
+    val placeholderColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = shimmerAlpha)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
-            .graphicsLayer { alpha = shimmerAlphaState.value }
             .testTag("home_most_played_loading"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -1527,8 +1479,6 @@ private fun HomeArtistsSection(
     artists: List<HomeArtistItem>,
     onArtistClick: (HomeArtistItem) -> Unit
 ) {
-    val context = LocalContext.current
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1609,12 +1559,13 @@ private fun HomeArtistsSection(
                             fontSize = 26.sp,
                             color = Color.White.copy(alpha = 0.92f)
                         )
-                        if (!artist.avatarUrl.isNullOrBlank()) {
+                        val avatarRequest = rememberZuneImageRequest(
+                            data = artist.avatarUrl,
+                            width = 96.dp
+                        )
+                        if (avatarRequest != null) {
                             AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(artist.avatarUrl)
-                                    .crossfade(true)
-                                    .build(),
+                                model = avatarRequest,
                                 contentDescription = artist.name,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -1649,38 +1600,18 @@ private fun HomeArtistsSection(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun FloatingZuneMiniPlayer(
     track: Track,
     playback: PlaybackUiState,
     swipeUpEnabled: Boolean,
-    horizontalSwipeEnabled: Boolean = true,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onSkipNext: () -> Unit,
-    onSkipPrevious: () -> Unit = {}
+    onSkipNext: () -> Unit
 ) {
-    val context = LocalContext.current
-    val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
     val zuneColors = ZuneTheme.colors
-    val animConfig = LocalAnimationConfig.current
-    val sharedTransitionScope = LocalSharedTransitionScope.current
-    val isObscuredByPlayer = LocalIsObscuredByPlayer.current
-    val sharedScopeTag = LocalNowPlayingSharedScopeTag.current
-    val sharedArtworkKey = remember(track.id, sharedScopeTag) {
-        nowPlayingSharedArtworkKey(track.id, sharedScopeTag)
-    }
-    val sharedBoundsTransform = remember(animConfig.enabled, animConfig.speedMultiplier) {
-        BoundsTransform { _, _ ->
-            if (animConfig.enabled) {
-                animConfig.scaledTween(baseMs = 300, easing = FastOutSlowInEasing)
-            } else {
-                snap()
-            }
-        }
-    }
     val surfaceColor = if (zuneColors.isDark) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
@@ -1688,142 +1619,50 @@ internal fun FloatingZuneMiniPlayer(
     }
 
     val latestOnOpenNowPlaying by rememberUpdatedState(onOpenNowPlaying)
-    val latestOnSkipNext by rememberUpdatedState(onSkipNext)
-    val latestOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
-    val latestAnimConfig by rememberUpdatedState(animConfig)
+    val latestSwipeUpEnabled by rememberUpdatedState(swipeUpEnabled)
+    val latestAnimConfig by rememberUpdatedState(LocalAnimationConfig.current)
 
-    val horizontalTravelPx = with(density) { 84.dp.toPx() }
-    val verticalLiftPx = with(density) { 56.dp.toPx() }
-
-    val horizontalDragState = remember {
-        AnchoredDraggableState(
-            initialValue = MiniPlayerHorizontalAnchor.Center,
-            anchors = DraggableAnchors {
-                MiniPlayerHorizontalAnchor.Previous at horizontalTravelPx
-                MiniPlayerHorizontalAnchor.Center at 0f
-                MiniPlayerHorizontalAnchor.Next at -horizontalTravelPx
-            }
-        )
-    }
-
-    val verticalDragState = remember {
-        AnchoredDraggableState(
-            initialValue = MiniPlayerVerticalAnchor.Collapsed,
-            anchors = DraggableAnchors {
-                MiniPlayerVerticalAnchor.Collapsed at 0f
-                MiniPlayerVerticalAnchor.Expanded at -verticalLiftPx
-            }
-        )
-    }
-
-    LaunchedEffect(horizontalTravelPx) {
-        horizontalDragState.updateAnchors(
-            DraggableAnchors {
-                MiniPlayerHorizontalAnchor.Previous at horizontalTravelPx
-                MiniPlayerHorizontalAnchor.Center at 0f
-                MiniPlayerHorizontalAnchor.Next at -horizontalTravelPx
-            }
-        )
-    }
-
-    LaunchedEffect(verticalLiftPx) {
-        verticalDragState.updateAnchors(
-            DraggableAnchors {
-                MiniPlayerVerticalAnchor.Collapsed at 0f
-                MiniPlayerVerticalAnchor.Expanded at -verticalLiftPx
-            }
-        )
-    }
-
-    val springReturnSpec = remember(animConfig.enabled, animConfig.speedMultiplier) {
-        if (animConfig.enabled) {
-            animConfig.scaledSpring<Float>(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            )
-        } else {
-            snap()
-        }
-    }
-
-    val horizontalFlingBehavior = AnchoredDraggableDefaults.flingBehavior(
-        state = horizontalDragState,
-        positionalThreshold = { distance -> distance * 0.36f },
-        animationSpec = springReturnSpec
-    )
-
-    val verticalFlingBehavior = AnchoredDraggableDefaults.flingBehavior(
-        state = verticalDragState,
-        positionalThreshold = { distance -> distance * 0.34f },
-        animationSpec = springReturnSpec
-    )
-
-    // Feedback háptico sutil al cruzar el umbral horizontal hacia pista siguiente o anterior
-    LaunchedEffect(horizontalDragState) {
-        snapshotFlow { horizontalDragState.targetValue }
-            .distinctUntilChanged()
-            .collect { target ->
-                if (target != MiniPlayerHorizontalAnchor.Center) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-            }
-    }
-
-    // Dispara siguiente/anterior al asentarse en un extremo y retorna elásticamente al centro
-    LaunchedEffect(horizontalDragState) {
-        snapshotFlow { horizontalDragState.settledValue }
-            .distinctUntilChanged()
-            .collect { settled ->
-                when (settled) {
-                    MiniPlayerHorizontalAnchor.Next -> {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        latestOnSkipNext()
-                        if (latestAnimConfig.enabled) {
-                            horizontalDragState.animateTo(MiniPlayerHorizontalAnchor.Center)
-                        } else {
-                            horizontalDragState.snapTo(MiniPlayerHorizontalAnchor.Center)
-                        }
-                    }
-
-                    MiniPlayerHorizontalAnchor.Previous -> {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        latestOnSkipPrevious()
-                        if (latestAnimConfig.enabled) {
-                            horizontalDragState.animateTo(MiniPlayerHorizontalAnchor.Center)
-                        } else {
-                            horizontalDragState.snapTo(MiniPlayerHorizontalAnchor.Center)
-                        }
-                    }
-
-                    MiniPlayerHorizontalAnchor.Center -> Unit
-                }
-            }
-    }
-
-    // Gesto vertical hacia arriba: expande NowPlayingScreen y reinicia el ancla en reposo
-    LaunchedEffect(verticalDragState) {
-        snapshotFlow { verticalDragState.settledValue }
-            .distinctUntilChanged()
-            .collect { settled ->
-                if (settled == MiniPlayerVerticalAnchor.Expanded) {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    latestOnOpenNowPlaying()
-                    verticalDragState.snapTo(MiniPlayerVerticalAnchor.Collapsed)
-                }
-            }
-    }
-
-    LaunchedEffect(horizontalSwipeEnabled) {
-        if (!horizontalSwipeEnabled && horizontalDragState.settledValue != MiniPlayerHorizontalAnchor.Center) {
-            horizontalDragState.snapTo(MiniPlayerHorizontalAnchor.Center)
-        }
-    }
+    // Interacción estrictamente vertical hacia arriba (cero gesto horizontal, dy > 0 acotado a 0f):
+    // observa en PointerEventPass.Initial para responder al primer arrastre sobre cualquier zona
+    // del mini-reproductor sin interferir con toques cortos ni botones hijos.
+    var miniDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var settleJobY by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(swipeUpEnabled) {
-        if (!swipeUpEnabled && verticalDragState.settledValue != MiniPlayerVerticalAnchor.Collapsed) {
-            verticalDragState.snapTo(MiniPlayerVerticalAnchor.Collapsed)
+        ZuneMiniSwipeDebug.updateFlags(swipeUpEnabled = swipeUpEnabled)
+        if (!swipeUpEnabled && miniDragOffsetY != 0f) {
+            settleJobY?.cancel()
+            miniDragOffsetY = 0f
         }
     }
+
+    val animateBackY: () -> Unit = remember {
+        {
+            val start = miniDragOffsetY
+            if (start != 0f) {
+                settleJobY?.cancel()
+                settleJobY = coroutineScope.launch {
+                    val cfg = latestAnimConfig
+                    if (!cfg.enabled) {
+                        miniDragOffsetY = 0f
+                    } else {
+                        animate(
+                            initialValue = start,
+                            targetValue = 0f,
+                            animationSpec = cfg.scaledSpring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        ) { value, _ ->
+                            miniDragOffsetY = value
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val openPlayerLabel = stringResource(R.string.content_desc_open_now_playing)
 
     Box(
         modifier = Modifier
@@ -1836,33 +1675,159 @@ internal fun FloatingZuneMiniPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 600.dp)
-                .graphicsLayer {
-                    val tx = if (horizontalSwipeEnabled) horizontalDragState.requireOffset() else 0f
-                    val ty = if (swipeUpEnabled) verticalDragState.requireOffset().coerceAtMost(0f) else 0f
-                    translationX = tx
-                    translationY = ty
-                    if (horizontalSwipeEnabled && tx != 0f) {
-                        val dragProgress = (abs(tx) / horizontalTravelPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        alpha = 1f - (dragProgress * 0.14f)
+                .pointerInput(Unit) {
+                    val thresholdPx = 12.dp.toPx()
+                    val quickFlickThresholdPx = 8.dp.toPx()
+                    val liftStartPx = 6.dp.toPx()
+                    val maxSubtleLiftPx = 10.dp.toPx()
+
+                    awaitPointerEventScope {
+                        var activePointerId: PointerId? = null
+                        var downPos = Offset.Zero
+                        var downTime = 0L
+                        var hasTriggered = false
+                        var moveCount = 0
+                        var minDy = 0f
+                        var maxAbsDx = 0f
+
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+
+                            val newDown = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
+                            if (newDown != null) {
+                                ZuneMiniSwipeDebug.log(
+                                    "DOWN id=${newDown.id} pos=(${newDown.position.x.toInt()},${newDown.position.y.toInt()}) downConsumed=${newDown.isConsumed} size=${size.width}x${size.height} swipeUpEnabled=$latestSwipeUpEnabled prevId=$activePointerId prevTriggered=$hasTriggered"
+                                )
+                                if (!latestSwipeUpEnabled) {
+                                    ZuneMiniSwipeDebug.log(
+                                        "SKIP_DOWN reason=disabled prevId=$activePointerId prevTriggered=$hasTriggered"
+                                    )
+                                    activePointerId = null
+                                    hasTriggered = false
+                                    moveCount = 0
+                                    minDy = 0f
+                                    maxAbsDx = 0f
+                                    continue
+                                }
+                                val prevChange = activePointerId?.let { prevId ->
+                                    event.changes.firstOrNull { it.id == prevId }
+                                }
+                                val prevStillPressed = prevChange?.pressed == true
+                                if (!prevStillPressed || !hasTriggered) {
+                                    settleJobY?.cancel()
+                                    activePointerId = newDown.id
+                                    downPos = newDown.position
+                                    downTime = newDown.uptimeMillis
+                                    hasTriggered = false
+                                    moveCount = 0
+                                    minDy = 0f
+                                    maxAbsDx = 0f
+                                    continue
+                                } else {
+                                    ZuneMiniSwipeDebug.log(
+                                        "SKIP_DOWN reason=prev_still_pressed_triggered prevId=$activePointerId prevTriggered=$hasTriggered"
+                                    )
+                                }
+                            }
+
+                            val trackedId = activePointerId ?: continue
+                            val change = event.changes.firstOrNull { it.id == trackedId }
+                            if (change == null) {
+                                ZuneMiniSwipeDebug.log(
+                                    "LOST_OR_CANCEL activeId=$trackedId eventType=${event.type} hasTriggered=$hasTriggered moves=$moveCount minDy=${minDy.toInt()} maxDx=${maxAbsDx.toInt()}"
+                                )
+                                if (!hasTriggered) {
+                                    animateBackY()
+                                }
+                                activePointerId = null
+                                hasTriggered = false
+                                moveCount = 0
+                                minDy = 0f
+                                maxAbsDx = 0f
+                                continue
+                            }
+
+                            if (!change.pressed && !change.changedToUpIgnoreConsumed()) {
+                                ZuneMiniSwipeDebug.log(
+                                    "LOST_OR_CANCEL activeId=$trackedId eventType=${event.type} hasTriggered=$hasTriggered moves=$moveCount minDy=${minDy.toInt()} maxDx=${maxAbsDx.toInt()}"
+                                )
+                            }
+
+                            if (hasTriggered) {
+                                // Consumimos el resto del gesto (move/up) para cancelar cualquier
+                                // clic tardío o conflictivo en los botones hijos o la tarjeta.
+                                change.consume()
+                                if (!change.pressed) {
+                                    activePointerId = null
+                                    hasTriggered = false
+                                    moveCount = 0
+                                    minDy = 0f
+                                    maxAbsDx = 0f
+                                }
+                                continue
+                            }
+
+                            val dx = change.position.x - downPos.x
+                            val dy = change.position.y - downPos.y
+                            val absDx = abs(dx)
+                            val absDy = abs(dy)
+                            moveCount += 1
+                            if (dy < minDy) minDy = dy
+                            if (absDx > maxAbsDx) maxAbsDx = absDx
+                            val dt = change.uptimeMillis - downTime
+                            val isPredominantlyUp = dy < 0f && absDy >= absDx * 0.85f
+                            val isUpTrigger = isPredominantlyUp && dy <= -thresholdPx
+                            val isQuickReleaseFlick = (!change.pressed || change.changedToUpIgnoreConsumed()) &&
+                                isPredominantlyUp &&
+                                dy <= -quickFlickThresholdPx &&
+                                dt <= 280L
+
+                            if (isUpTrigger || isQuickReleaseFlick) {
+                                val mode = if (isUpTrigger) "drag" else "flick"
+                                ZuneMiniSwipeDebug.log(
+                                    "TRIGGER mode=$mode dx=${dx.toInt()} dy=${dy.toInt()} dt=$dt moves=$moveCount minDy=${minDy.toInt()} maxDx=${maxAbsDx.toInt()}"
+                                )
+                                hasTriggered = true
+                                change.consume()
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                latestOnOpenNowPlaying()
+                                animateBackY()
+                                if (!change.pressed) {
+                                    activePointerId = null
+                                    hasTriggered = false
+                                    moveCount = 0
+                                    minDy = 0f
+                                    maxAbsDx = 0f
+                                }
+                                continue
+                            }
+
+                            if (isPredominantlyUp && dy <= -liftStartPx) {
+                                // Elevación sutil estrictamente <= 0f; cero reacción lateral o hacia abajo.
+                                miniDragOffsetY = ((dy + liftStartPx) * 0.25f)
+                                    .coerceIn(-maxSubtleLiftPx, 0f)
+                            } else {
+                                miniDragOffsetY = 0f
+                            }
+
+                            if (!change.pressed) {
+                                ZuneMiniSwipeDebug.log(
+                                    "UP_MISS dx=${dx.toInt()} dy=${dy.toInt()} dt=$dt isPredomUp=$isPredominantlyUp consumed=${change.isConsumed} moves=$moveCount minDy=${minDy.toInt()} maxDx=${maxAbsDx.toInt()}"
+                                )
+                                animateBackY()
+                                activePointerId = null
+                                hasTriggered = false
+                                moveCount = 0
+                                minDy = 0f
+                                maxAbsDx = 0f
+                            }
+                        }
                     }
                 }
+                .graphicsLayer {
+                    translationY = if (swipeUpEnabled) miniDragOffsetY else 0f
+                }
                 .clip(RoundedCornerShape(18.dp))
-                .anchoredDraggable(
-                    state = horizontalDragState,
-                    orientation = Orientation.Horizontal,
-                    enabled = horizontalSwipeEnabled,
-                    flingBehavior = horizontalFlingBehavior
-                )
-                .anchoredDraggable(
-                    state = verticalDragState,
-                    orientation = Orientation.Vertical,
-                    enabled = swipeUpEnabled,
-                    flingBehavior = verticalFlingBehavior
-                )
-                .clickable(
-                    onClickLabel = stringResource(R.string.content_desc_open_now_playing),
-                    onClick = onOpenNowPlaying
-                )
                 .testTag("home_floating_mini_player"),
             shape = RoundedCornerShape(18.dp),
             color = surfaceColor,
@@ -1873,68 +1838,77 @@ internal fun FloatingZuneMiniPlayer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val miniArtworkShape = remember { RoundedCornerShape(11.dp) }
-                    val artworkSharedModifier = if (animConfig.enabled && sharedTransitionScope != null) {
-                        with(sharedTransitionScope) {
-                            Modifier.sharedElementWithCallerManagedVisibility(
-                                sharedContentState = rememberSharedContentState(key = sharedArtworkKey),
-                                visible = !isObscuredByPlayer,
-                                boundsTransform = sharedBoundsTransform,
-                                clipInOverlayDuringTransition = OverlayClip(miniArtworkShape)
-                            )
-                        }
-                    } else {
-                        Modifier
-                    }
-                    Box(
+                    // Zona táctil directa de la pista separada de los botones de transporte
+                    Row(
                         modifier = Modifier
-                            .then(artworkSharedModifier)
-                            .size(44.dp)
-                            .clip(miniArtworkShape)
+                            .weight(1f)
+                            .clip(
+                                RoundedCornerShape(
+                                    topStart = 18.dp,
+                                    bottomStart = 14.dp,
+                                    topEnd = 12.dp,
+                                    bottomEnd = 12.dp
+                                )
+                            )
+                            .clickable(
+                                onClickLabel = openPlayerLabel,
+                                onClick = onOpenNowPlaying
+                            )
+                            .padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp)
+                            .testTag("mini_player_track_area"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        EditorialArtworkCanvas(
-                            styleIndex = 0,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (!track.artworkUri.isNullOrBlank()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(track.artworkUri)
-                                    .size(160)
-                                    .crossfade(animConfig.scaledDuration(120))
-                                    .build(),
-                                contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                        ) {
+                            EditorialArtworkCanvas(
+                                styleIndex = 0,
                                 modifier = Modifier.fillMaxSize()
                             )
+                            val artworkRequest = rememberZuneImageRequest(
+                                data = track.artworkUri,
+                                width = 44.dp,
+                                crossfadeMs = 120
+                            )
+                            if (artworkRequest != null) {
+                                AsyncImage(
+                                    model = artworkRequest,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
-                    }
 
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        Text(
-                            text = track.title,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = track.artist,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontSize = 12.5.sp,
-                            color = zuneColors.mutedMeta,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = track.title,
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = track.artist,
+                                fontFamily = ZuneBodyFontFamily,
+                                fontSize = 12.5.sp,
+                                color = zuneColors.mutedMeta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     Box(

@@ -115,7 +115,10 @@ interface PlaylistDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
 
-    @Query("UPDATE playlists SET coverArtworkUri = :coverUri, updatedAtEpochMs = :updatedAt WHERE id = :playlistId")
+    @Query(
+        "UPDATE playlists SET coverArtworkUri = COALESCE(:coverUri, coverArtworkUri), " +
+            "updatedAtEpochMs = :updatedAt WHERE id = :playlistId"
+    )
     suspend fun updatePlaylistMeta(playlistId: Long, coverUri: String?, updatedAt: Long)
 
     @Query(

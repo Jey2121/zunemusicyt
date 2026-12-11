@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
@@ -380,23 +381,75 @@ data class HomeUiState(
     val searchArtists: List<SearchArtistResult> = emptyList(),
     val searchLocalResults: List<Track> = emptyList(),
     val statusMessage: String? = null,
-    val playback: PlaybackUiState = PlaybackUiState()
+    val playback: PlaybackUiState = PlaybackUiState(),
+    val allOfflineEntries: List<OfflineLibraryEntry> = computeAllOfflineEntries(
+        localTracks = localTracks,
+        downloadedEntries = downloadedEntries
+    ),
+    val filteredOfflineEntries: List<OfflineLibraryEntry> = computeFilteredOfflineEntries(
+        allOfflineEntries = allOfflineEntries,
+        downloadedEntries = downloadedEntries,
+        localFilter = localFilter
+    )
 ) {
-    val allOfflineEntries: List<OfflineLibraryEntry>
-        get() {
-            val deviceEntries = localTracks.map {
-                OfflineLibraryEntry(track = it, origin = OfflineTrackOrigin.MEDIA_STORE)
-            }
-            val downloadedIds = downloadedEntries.map { it.track.id }.toSet()
-            return downloadedEntries + deviceEntries.filterNot { it.track.id in downloadedIds }
-        }
+    fun withRecomputedOfflineEntries(): HomeUiState {
+        val merged = computeAllOfflineEntries(
+            localTracks = localTracks,
+            downloadedEntries = downloadedEntries
+        )
+        return copy(
+            allOfflineEntries = merged,
+            filteredOfflineEntries = computeFilteredOfflineEntries(
+                allOfflineEntries = merged,
+                downloadedEntries = downloadedEntries,
+                localFilter = localFilter
+            )
+        )
+    }
 
-    val filteredOfflineEntries: List<OfflineLibraryEntry>
-        get() = when (localFilter) {
-            LocalLibraryFilter.ALL -> allOfflineEntries
-            LocalLibraryFilter.DEVICE -> allOfflineEntries.filter { it.origin == OfflineTrackOrigin.MEDIA_STORE }
-            LocalLibraryFilter.DOWNLOADS -> downloadedEntries
+    fun withLocalFilter(filter: LocalLibraryFilter): HomeUiState {
+        if (filter == localFilter) return this
+        return copy(
+            localFilter = filter,
+            filteredOfflineEntries = computeFilteredOfflineEntries(
+                allOfflineEntries = allOfflineEntries,
+                downloadedEntries = downloadedEntries,
+                localFilter = filter
+            )
+        )
+    }
+}
+
+private fun computeAllOfflineEntries(
+    localTracks: List<Track>,
+    downloadedEntries: List<OfflineLibraryEntry>
+): List<OfflineLibraryEntry> {
+    if (localTracks.isEmpty()) return downloadedEntries
+    if (downloadedEntries.isEmpty()) {
+        return localTracks.map {
+            OfflineLibraryEntry(track = it, origin = OfflineTrackOrigin.MEDIA_STORE)
         }
+    }
+    val downloadedIds = HashSet<String>(downloadedEntries.size)
+    downloadedEntries.forEach { downloadedIds.add(it.track.id) }
+    val result = ArrayList<OfflineLibraryEntry>(downloadedEntries.size + localTracks.size)
+    result.addAll(downloadedEntries)
+    localTracks.forEach { track ->
+        if (track.id !in downloadedIds) {
+            result.add(OfflineLibraryEntry(track = track, origin = OfflineTrackOrigin.MEDIA_STORE))
+        }
+    }
+    return result
+}
+
+private fun computeFilteredOfflineEntries(
+    allOfflineEntries: List<OfflineLibraryEntry>,
+    downloadedEntries: List<OfflineLibraryEntry>,
+    localFilter: LocalLibraryFilter
+): List<OfflineLibraryEntry> = when (localFilter) {
+    LocalLibraryFilter.ALL -> allOfflineEntries
+    LocalLibraryFilter.DEVICE -> allOfflineEntries.filter { it.origin == OfflineTrackOrigin.MEDIA_STORE }
+    LocalLibraryFilter.DOWNLOADS -> downloadedEntries
 }
 
 /**
@@ -493,41 +546,50 @@ class ZuneViewModel @Inject constructor(
      */
     private fun bootstrapInitialAppState() {
         viewModelScope.launch {
+            var initialPrefs = ZuneUserPreferences()
             try {
-                // 1. Primera emisión real de preferencias (tema guardado, pestaña inicial, ajustes)
-                val initialPrefs = withTimeoutOrNull(1_000L) {
-                    preferencesDataStore.preferencesFlow.first()
+                // 1. Lectura rápida en IO de preferencias (tema Claro/Pizarra/AMOLED, acento y pestaña inicial)
+                // acotada a 250 ms para liberar SplashScreen muy por debajo del límite de 1000 ms de SurfaceSyncGroup.
+                initialPrefs = withTimeoutOrNull(250L) {
+                    withContext(Dispatchers.IO) {
+                        preferencesDataStore.preferencesFlow.first()
+                    }
                 } ?: ZuneUserPreferences()
                 _resolvedUserPreferences.value = initialPrefs
-
-                // Mantenemos `_resolvedUserPreferences` sincronizado de forma continua tras la lectura inicial
-                launch {
-                    preferencesDataStore.preferencesFlow.collectLatest { updated ->
-                        _resolvedUserPreferences.value = updated
-                    }
+                _uiState.update { state ->
+                    state.copy(selectedTab = resolveInitialHomeTab(initialPrefs))
                 }
+            } finally {
+                if (_resolvedUserPreferences.value == null) {
+                    _resolvedUserPreferences.value = initialPrefs
+                }
+                // Liberamos el primer fotograma de MainActivity inmediatamente tras resolver el tema
+                _isAppReady.value = true
+            }
 
-                // 2. Precarga local paralela (Room + snapshot en disco + MediaStore acotado, 0 red)
-                val hasPermission = checkAudioPermission()
-                audioPermissionGrantedFlow.value = hasPermission
-                val accountKey = resolveAccountKey(initialPrefs)
+            // Mantenemos `_resolvedUserPreferences` sincronizado de forma continua tras el primer fotograma
+            launch {
+                preferencesDataStore.preferencesFlow.collectLatest { updated ->
+                    _resolvedUserPreferences.value = updated
+                }
+            }
 
-                withTimeoutOrNull(1_200L) {
+            // 2. Precarga local paralela en segundo plano (Room + snapshot en disco + MediaStore, 0 bloqueo de UI)
+            val hasPermission = checkAudioPermission()
+            audioPermissionGrantedFlow.value = hasPermission
+            val accountKey = resolveAccountKey(initialPrefs)
+
+            withTimeoutOrNull(1_200L) {
+                withContext(Dispatchers.Default) {
                     hydrateLocalCacheBeforeFirstFrame(
                         initialPrefs = initialPrefs,
                         accountKey = accountKey,
                         hasPermission = hasPermission
                     )
                 }
-            } finally {
-                // Garantizamos liberar la pantalla de arranque incluso ante cualquier error inesperado
-                if (_resolvedUserPreferences.value == null) {
-                    _resolvedUserPreferences.value = ZuneUserPreferences()
-                }
-                _isAppReady.value = true
             }
 
-            // 3. Una vez pintado el primer fotograma con tema y caché reales, activamos observadores y red
+            // 3. Activamos observadores reactivos y refresco online en segundo plano
             observeRoomRecentlyPlayed()
             observeRoomFavoriteTracks()
             observeRecentlyPlayedPriority()
@@ -730,7 +792,7 @@ class ZuneViewModel @Inject constructor(
                 playlists = playlists,
                 isLoadingFeed = hydratedRecent.isEmpty(),
                 hasAudioPermission = hasPermission
-            )
+            ).withRecomputedOfflineEntries()
         }
 
         // Precalienta en memoria desde la caché en disco de Coil las carátulas visibles del primer fotograma
@@ -948,19 +1010,61 @@ class ZuneViewModel @Inject constructor(
             repository.observeFavoriteTracks().collectLatest { favorites ->
                 val cleanFavorites = favorites.filterIndividualRecentTracks()
                 val favIds = cleanFavorites.map { it.id }.toSet()
+
+                val activePlaybackTrack = playerController.playbackState.value.currentTrack
+                if (activePlaybackTrack != null) {
+                    val shouldBeFav = activePlaybackTrack.id in favIds
+                    if (activePlaybackTrack.isFavorite != shouldBeFav) {
+                        playerController.updateTrackFavoriteState(activePlaybackTrack.id, shouldBeFav)
+                    }
+                }
+
+                _artistDetailState.update { detail ->
+                    detail.copy(
+                        topTracks = detail.topTracks.map {
+                            it.copy(isFavorite = it.id in favIds)
+                        }
+                    )
+                }
+                _moodPlaylistDetailState.update { detail ->
+                    detail.copy(
+                        tracks = detail.tracks.map {
+                            it.copy(isFavorite = it.id in favIds)
+                        }
+                    )
+                }
                 _uiState.update { state ->
                     state.copy(
                         favoriteTracks = cleanFavorites,
                         recentlyPlayed = state.recentlyPlayed.map {
-                            it.copy(isFavorite = it.id in favIds || it.isFavorite)
+                            it.copy(isFavorite = it.id in favIds)
                         },
                         mostPlayedTracks = state.mostPlayedTracks.map {
-                            it.copy(isFavorite = it.id in favIds || it.isFavorite)
+                            it.copy(isFavorite = it.id in favIds)
                         },
                         localTracks = state.localTracks.map {
                             it.copy(isFavorite = it.id in favIds)
+                        },
+                        downloadedEntries = state.downloadedEntries.map { entry ->
+                            entry.copy(track = entry.track.copy(isFavorite = entry.track.id in favIds))
+                        },
+                        activeMoodTracks = state.activeMoodTracks.map {
+                            it.copy(isFavorite = it.id in favIds)
+                        },
+                        searchResults = state.searchResults.map {
+                            it.copy(isFavorite = it.id in favIds)
+                        },
+                        searchLocalResults = state.searchLocalResults.map {
+                            it.copy(isFavorite = it.id in favIds)
+                        },
+                        playlists = state.playlists.map { playlist ->
+                            playlist.copy(
+                                tracks = playlist.tracks.map {
+                                    it.copy(isFavorite = it.id in favIds)
+                                }
+                            )
                         }
-                    )
+                    ).withRecomputedOfflineEntries()
                 }
             }
         }
@@ -1058,7 +1162,7 @@ class ZuneViewModel @Inject constructor(
     }
 
     fun selectLocalFilter(filter: LocalLibraryFilter) {
-        _uiState.update { it.copy(localFilter = filter) }
+        _uiState.update { it.withLocalFilter(filter) }
     }
 
     fun clearStatusMessage() {
@@ -1148,7 +1252,7 @@ class ZuneViewModel @Inject constructor(
                 moodMoments = updatedMoods,
                 playback = updatedPlayback,
                 hasAudioPermission = true
-            )
+            ).withRecomputedOfflineEntries()
         }
     }
 
@@ -2270,6 +2374,7 @@ class ZuneViewModel @Inject constructor(
             ?: currentState.searchResults.firstOrNull { it.id == trackId }
             ?: currentState.searchLocalResults.firstOrNull { it.id == trackId }
             ?: _artistDetailState.value.topTracks.firstOrNull { it.id == trackId }
+            ?: _moodPlaylistDetailState.value.tracks.firstOrNull { it.id == trackId }
             ?: currentState.playlists.flatMap { it.tracks }.firstOrNull { it.id == trackId }
 
         val currentlyFav = candidateTrack?.isFavorite == true ||
@@ -2287,6 +2392,13 @@ class ZuneViewModel @Inject constructor(
         _artistDetailState.update { detail ->
             detail.copy(
                 topTracks = detail.topTracks.map {
+                    if (it.id == trackId) it.copy(isFavorite = nextFav) else it
+                }
+            )
+        }
+        _moodPlaylistDetailState.update { detail ->
+            detail.copy(
+                tracks = detail.tracks.map {
                     if (it.id == trackId) it.copy(isFavorite = nextFav) else it
                 }
             )
@@ -2331,7 +2443,7 @@ class ZuneViewModel @Inject constructor(
                     )
                 },
                 statusMessage = if (nextFav) "Añadida a Tus \"me gusta\"" else "Quitada de Tus \"me gusta\""
-            )
+            ).withRecomputedOfflineEntries()
         }
     }
 
@@ -2493,7 +2605,7 @@ class ZuneViewModel @Inject constructor(
         viewModelScope.launch {
             repository.observeDownloadedYouTubeTracks().collectLatest { downloaded ->
                 _uiState.update { state ->
-                    state.copy(downloadedEntries = downloaded)
+                    state.copy(downloadedEntries = downloaded).withRecomputedOfflineEntries()
                 }
                 val currentLocal = _uiState.value.localTracks
                 val combinedOffline = (currentLocal + downloaded.map { it.track }).distinctBy { it.id }
@@ -2525,37 +2637,58 @@ class ZuneViewModel @Inject constructor(
         }
     }
 
+    private fun buildFeedPreferenceKey(prefs: ZuneUserPreferences): String {
+        val localOnly = isLocalOnlyMode(prefs)
+        return buildString {
+            append(localOnly)
+            append("|")
+            append(prefs.isOfflineMode)
+            append("|")
+            append(prefs.hasPersistedYouTubeSession)
+            append("|")
+            append(resolveAccountKey(prefs))
+            append("|")
+            append(prefs.favoriteArtists.joinToString(",") { "${it.id}:${it.name}:${it.avatarUrl.orEmpty()}" })
+            append("|")
+            append(prefs.favoriteArtistNames.sorted().joinToString(","))
+            append("|")
+            append(prefs.favoriteGenres.sorted().joinToString(","))
+        }
+    }
+
     private fun observePreferencesAndBuildFeed() {
         viewModelScope.launch {
-            preferencesDataStore.preferencesFlow.collectLatest { prefs ->
-                val localOnly = isLocalOnlyMode(prefs)
-                val signature = buildString {
-                    append(localOnly)
-                    append("|")
-                    append(prefs.isOfflineMode)
-                    append("|")
-                    append(prefs.hasPersistedYouTubeSession)
-                    append("|")
-                    append(resolveAccountKey(prefs))
-                    append("|")
-                    append(prefs.favoriteArtists.joinToString(",") { it.id })
-                    append("|")
-                    append(prefs.favoriteGenres.sorted().joinToString(","))
+            preferencesDataStore.preferencesFlow
+                .distinctUntilChangedBy { prefs -> buildFeedPreferenceKey(prefs) }
+                .collectLatest { prefs ->
+                    val localOnly = isLocalOnlyMode(prefs)
+                    val signature = buildString {
+                        append(localOnly)
+                        append("|")
+                        append(prefs.isOfflineMode)
+                        append("|")
+                        append(prefs.hasPersistedYouTubeSession)
+                        append("|")
+                        append(resolveAccountKey(prefs))
+                        append("|")
+                        append(prefs.favoriteArtists.joinToString(",") { it.id })
+                        append("|")
+                        append(prefs.favoriteGenres.sorted().joinToString(","))
+                    }
+
+                    val currentOfflineTracks = _uiState.value.allOfflineEntries.map { it.track }
+                    val mappedArtists = resolveArtistsForCurrentMode(
+                        allOfflineTracks = currentOfflineTracks,
+                        prefs = prefs,
+                        recentHistory = roomRecentHistoryFlow.value
+                    )
+                    _uiState.update { state -> state.copy(artists = mappedArtists) }
+
+                    if (signature == lastLoadedSignature) return@collectLatest
+                    lastLoadedSignature = signature
+
+                    loadPersonalizedFeed(prefs, mappedArtists)
                 }
-
-                val currentOfflineTracks = _uiState.value.allOfflineEntries.map { it.track }
-                val mappedArtists = resolveArtistsForCurrentMode(
-                    allOfflineTracks = currentOfflineTracks,
-                    prefs = prefs,
-                    recentHistory = roomRecentHistoryFlow.value
-                )
-                _uiState.update { state -> state.copy(artists = mappedArtists) }
-
-                if (signature == lastLoadedSignature) return@collectLatest
-                lastLoadedSignature = signature
-
-                loadPersonalizedFeed(prefs, mappedArtists)
-            }
         }
     }
 
@@ -2864,7 +2997,7 @@ class ZuneViewModel @Inject constructor(
                 artists = artists,
                 moodMoments = updatedMoods,
                 isLoadingFeed = false
-            )
+            ).withRecomputedOfflineEntries()
         }
 
         val wallUris = slides.filterIsInstance<HeroSlide.CoverWall>()

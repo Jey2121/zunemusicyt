@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -66,7 +65,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -78,14 +76,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
 import com.example.domain.model.Track
 import com.example.ui.components.SwipeableTrackRow
 import com.example.ui.components.executeTrackListSwipeAction
+import com.example.ui.components.rememberZuneImageRequest
+import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
 import com.example.ui.home.CompactHybridTrackRow
 import com.example.ui.home.CreateHybridPlaylistSheet
@@ -126,6 +124,7 @@ fun MoodPlaylistDetailScreen(
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    @Suppress("UNUSED_PARAMETER")
     onSkipPrevious: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -134,6 +133,9 @@ fun MoodPlaylistDetailScreen(
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
     val isPlaylistSaved = remember(state.playlist, state.title, playlists) {
         findSavedPlaylistInLibrary(state, playlists) != null
+    }
+    val keyedTracks = remember(state.tracks) {
+        state.tracks.withOccurrenceKeys("mood_pl_track") { it.id }
     }
 
     LaunchedEffect(statusMessage) {
@@ -160,26 +162,14 @@ fun MoodPlaylistDetailScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             playback.currentTrack?.let { currentTrack ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(modifier = Modifier.widthIn(max = 600.dp)) {
-                        FloatingZuneMiniPlayer(
-                            track = currentTrack,
-                            playback = playback,
-                            swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
-                            horizontalSwipeEnabled = preferences.miniPlayerSwipeGesturesEnabled,
-                            onOpenNowPlaying = onOpenNowPlaying,
-                            onTogglePlayPause = onTogglePlayPause,
-                            onSkipNext = onSkipNext,
-                            onSkipPrevious = onSkipPrevious
-                        )
-                    }
-                }
+                FloatingZuneMiniPlayer(
+                    track = currentTrack,
+                    playback = playback,
+                    swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
+                    onOpenNowPlaying = onOpenNowPlaying,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onSkipNext = onSkipNext
+                )
             }
         }
     ) { innerPadding ->
@@ -268,7 +258,7 @@ fun MoodPlaylistDetailScreen(
 
                 when {
                     state.isLoading -> {
-                        item(key = "playlist_detail_loading") {
+                        item(key = "playlist_detail_loading", contentType = "mood_playlist_loading") {
                             Surface(
                                 shape = RoundedCornerShape(24.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -302,7 +292,7 @@ fun MoodPlaylistDetailScreen(
                     }
 
                     !state.errorMessage.isNullOrBlank() && state.tracks.isEmpty() -> {
-                        item(key = "playlist_detail_error") {
+                        item(key = "playlist_detail_error", contentType = "mood_playlist_error") {
                             CuratedPlaylistErrorCard(
                                 message = state.errorMessage,
                                 onRetry = onRetry
@@ -311,7 +301,7 @@ fun MoodPlaylistDetailScreen(
                     }
 
                     state.tracks.isEmpty() -> {
-                        item(key = "playlist_detail_empty") {
+                        item(key = "playlist_detail_empty", contentType = "mood_playlist_empty") {
                             CuratedPlaylistErrorCard(
                                 message = stringResource(R.string.mood_playlist_empty),
                                 onRetry = onRetry
@@ -321,14 +311,15 @@ fun MoodPlaylistDetailScreen(
 
                     else -> {
                         itemsIndexed(
-                            items = state.tracks,
-                            key = { index, track -> "${track.id}_$index" },
+                            items = keyedTracks,
+                            key = { _, entry -> entry.key },
                             contentType = { _, _ -> "mood_playlist_track_row" }
-                        ) { index, track ->
+                        ) { index, entry ->
+                            val track = entry.item
                             val isCurrent = track.id == playback.currentTrack?.id
                             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                                 SwipeableTrackRow(
-                                    trackId = "mood_playlist_${track.id}_$index",
+                                    trackId = entry.key,
                                     swipeRightAction = preferences.swipeRightAction,
                                     swipeLeftAction = preferences.swipeLeftAction,
                                     isFavorite = track.isFavorite,
@@ -406,9 +397,9 @@ private fun CuratedPlaylistHeroHeader(
     onShufflePlay: () -> Unit,
     onToggleSavePlaylist: () -> Unit
 ) {
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val zuneColors = ZuneTheme.colors
+    val artworkRequest = rememberZuneImageRequest(data = artworkUri, width = 188.dp)
     val coverFallbackBrush = remember {
         Brush.linearGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
     }
@@ -436,12 +427,9 @@ private fun CuratedPlaylistHeroHeader(
                 .background(coverFallbackBrush),
             contentAlignment = Alignment.Center
         ) {
-            if (!artworkUri.isNullOrBlank()) {
+            if (artworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(artworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = artworkRequest,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

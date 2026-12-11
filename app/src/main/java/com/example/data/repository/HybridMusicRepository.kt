@@ -358,7 +358,7 @@ class HybridMusicRepository @Inject constructor(
         )
         playlistDao.updatePlaylistMeta(
             playlistId = playlistId,
-            coverUri = track.artworkUri,
+            coverUri = track.artworkUri?.takeIf { it.isNotBlank() },
             updatedAt = now
         )
     }

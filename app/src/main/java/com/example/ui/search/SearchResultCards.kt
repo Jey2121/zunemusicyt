@@ -42,7 +42,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -50,12 +49,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodPlaylistItem
 import com.example.domain.model.Track
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.AnimatedZuneEqualizer
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.theme.ZuneBodyFontFamily
@@ -106,9 +104,12 @@ private fun SearchCategoryPillChip(
     onClick: () -> Unit,
     testTag: String
 ) {
-    val activeBrush = Brush.horizontalGradient(
-        listOf(ZunePalette.Magenta, ZunePalette.Coral, ZunePalette.Orange)
-    )
+    val activeBrush = remember {
+        Brush.horizontalGradient(
+            listOf(ZunePalette.Magenta, ZunePalette.Coral, ZunePalette.Orange)
+        )
+    }
+    val inactiveColor = MaterialTheme.colorScheme.surfaceContainerLow
 
     Surface(
         modifier = Modifier
@@ -122,14 +123,12 @@ private fun SearchCategoryPillChip(
     ) {
         Box(
             modifier = Modifier
-                .background(
-                    if (selected) activeBrush
-                    else Brush.horizontalGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.surfaceContainerLow,
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        )
-                    )
+                .then(
+                    if (selected) {
+                        Modifier.background(activeBrush)
+                    } else {
+                        Modifier.background(inactiveColor)
+                    }
                 )
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
@@ -158,7 +157,6 @@ internal fun TopSearchResultCard(
     onDownloadOffline: (() -> Unit)?,
     onToggleFavorite: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -175,6 +173,10 @@ internal fun TopSearchResultCard(
     val albumMeta = track.album.takeIf {
         it.isNotBlank() && !it.equals("YouTube Music", ignoreCase = true)
     }
+    val artworkRequest = rememberZuneImageRequest(
+        data = track.artworkUri,
+        width = 72.dp
+    )
 
     Surface(
         modifier = Modifier
@@ -202,12 +204,9 @@ internal fun TopSearchResultCard(
                     styleIndex = 0,
                     modifier = Modifier.fillMaxSize()
                 )
-                if (!track.artworkUri.isNullOrBlank()) {
+                if (artworkRequest != null) {
                     AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(track.artworkUri)
-                            .crossfade(true)
-                            .build(),
+                        model = artworkRequest,
                         contentDescription = track.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -355,7 +354,6 @@ internal fun SearchResultRow(
     onDownloadOffline: (() -> Unit)?,
     onToggleFavorite: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -369,6 +367,10 @@ internal fun SearchResultRow(
     } else {
         track.artist
     }
+    val artworkRequest = rememberZuneImageRequest(
+        data = track.artworkUri,
+        width = 50.dp
+    )
 
     Row(
         modifier = Modifier
@@ -390,12 +392,9 @@ internal fun SearchResultRow(
                 styleIndex = index,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!track.artworkUri.isNullOrBlank()) {
+            if (artworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track.artworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = artworkRequest,
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -499,8 +498,11 @@ internal fun SearchLocalPlaylistRow(
     onOpen: () -> Unit,
     onPlay: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
+    val coverRequest = rememberZuneImageRequest(
+        data = playlist.coverUris.firstOrNull(),
+        width = 56.dp
+    )
 
     Surface(
         modifier = Modifier
@@ -528,13 +530,9 @@ internal fun SearchLocalPlaylistRow(
                     styleIndex = index + 1,
                     modifier = Modifier.fillMaxSize()
                 )
-                val cover = playlist.coverUris.firstOrNull()
-                if (!cover.isNullOrBlank()) {
+                if (coverRequest != null) {
                     AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(cover)
-                            .crossfade(true)
-                            .build(),
+                        model = coverRequest,
                         contentDescription = playlist.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -625,8 +623,11 @@ internal fun SearchRemotePlaylistRow(
     index: Int,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
+    val artworkRequest = rememberZuneImageRequest(
+        data = playlist.artworkUri,
+        width = 56.dp
+    )
 
     Row(
         modifier = Modifier
@@ -647,12 +648,9 @@ internal fun SearchRemotePlaylistRow(
                 styleIndex = index + 2,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!playlist.artworkUri.isNullOrBlank()) {
+            if (artworkRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(playlist.artworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = artworkRequest,
                     contentDescription = playlist.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -716,8 +714,19 @@ internal fun SearchArtistRow(
     index: Int,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
+    val avatarFallbackBrush = remember {
+        Brush.linearGradient(
+            listOf(
+                ZunePalette.Magenta.copy(alpha = 0.85f),
+                ZunePalette.Orange.copy(alpha = 0.85f)
+            )
+        )
+    }
+    val avatarRequest = rememberZuneImageRequest(
+        data = artist.avatarUrl,
+        width = 58.dp
+    )
 
     Row(
         modifier = Modifier
@@ -733,26 +742,16 @@ internal fun SearchArtistRow(
             modifier = Modifier
                 .size(58.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            ZunePalette.Magenta.copy(alpha = 0.85f),
-                            ZunePalette.Orange.copy(alpha = 0.85f)
-                        )
-                    )
-                ),
+                .background(avatarFallbackBrush),
             contentAlignment = Alignment.Center
         ) {
             EditorialArtworkCanvas(
                 styleIndex = index + 3,
                 modifier = Modifier.fillMaxSize()
             )
-            if (!artist.avatarUrl.isNullOrBlank()) {
+            if (avatarRequest != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(artist.avatarUrl)
-                        .crossfade(true)
-                        .build(),
+                    model = avatarRequest,
                     contentDescription = artist.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
