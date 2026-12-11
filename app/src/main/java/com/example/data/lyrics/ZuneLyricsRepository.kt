@@ -70,14 +70,16 @@ data class TrackLyrics(
 class ZuneLyricsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val lyricsCacheDao: LyricsCacheDao,
-    private val youTubeMusicClient: YouTubeMusicClient
+    private val youTubeMusicClient: YouTubeMusicClient,
+    private val baseOkHttpClient: OkHttpClient
 ) {
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 
     private val okHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        baseOkHttpClient.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }

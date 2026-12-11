@@ -82,6 +82,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.example.R
+import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
@@ -128,6 +129,7 @@ fun CollectionDetailScreen(
     onDownloadTrackOffline: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onArtistClick: (HomeArtistItem) -> Unit,
+    onFollowedArtistClick: (FollowedArtistEntity) -> Unit = {},
     onMoodClick: (MoodMoment) -> Unit,
     onClearStatusMessage: () -> Unit,
     onOpenNowPlaying: () -> Unit,
@@ -142,6 +144,7 @@ fun CollectionDetailScreen(
         uiState.downloadedEntries,
         uiState.playlists,
         uiState.artists,
+        uiState.followedArtists,
         uiState.favoriteTracks,
         uiState.listeningHistory,
         uiState.recentlyPlayed,
@@ -213,6 +216,7 @@ fun CollectionDetailScreen(
             CollectionCategory.PLAYLISTS -> overview.playlists.flatMap { it.tracks }.distinctBy { it.id }
             CollectionCategory.ALBUMS -> overview.albums.flatMap { it.tracks }.distinctBy { it.id }
             CollectionCategory.ARTISTS -> overview.artists.flatMap { it.tracks }.distinctBy { it.id }
+            CollectionCategory.FOLLOWED_ARTISTS -> emptyList()
             CollectionCategory.GENRES -> overview.genres.flatMap { it.tracks }.distinctBy { it.id }
         }
     }
@@ -275,6 +279,18 @@ fun CollectionDetailScreen(
         }
     }
 
+    val displayedFollowedArtists = remember(overview.followedArtists, sortOption, normalizedQuery) {
+        val filtered = if (normalizedQuery.isEmpty()) overview.followedArtists else overview.followedArtists.filter {
+            it.name.lowercase(Locale.ROOT).contains(normalizedQuery)
+        }
+        when (sortOption) {
+            CollectionSortOption.TITLE, CollectionSortOption.ARTIST ->
+                filtered.sortedBy { it.name.lowercase(Locale.ROOT) }
+            CollectionSortOption.DATE_ADDED, CollectionSortOption.DURATION ->
+                filtered.sortedByDescending { it.followedAt }
+        }
+    }
+
     val displayedGenres = remember(overview.genres, sortOption, normalizedQuery) {
         val filtered = if (normalizedQuery.isEmpty()) overview.genres else overview.genres.filter {
             it.title.lowercase(Locale.ROOT).contains(normalizedQuery)
@@ -326,6 +342,10 @@ fun CollectionDetailScreen(
         category == CollectionCategory.ARTISTS -> {
             val count = overview.artists.size
             "$count ${if (count == 1) "artista" else "artistas"}"
+        }
+        category == CollectionCategory.FOLLOWED_ARTISTS -> {
+            val count = overview.followedArtists.size
+            "$count ${if (count == 1) "artista seguido" else "artistas seguidos"}"
         }
         else -> {
             val count = overview.genres.size
@@ -807,14 +827,41 @@ fun CollectionDetailScreen(
                                 CollectionArtistRow(
                                     artist = artist,
                                     onOpen = {
-                                        if (artist.tracks.isNotEmpty()) {
-                                            searchQuery = ""
-                                            searchVisible = false
-                                            drillDown = CollectionDrillDown.Artist(artist.id)
-                                        } else {
-                                            artist.homeArtist?.let(onArtistClick)
+                                        when {
+                                            artist.followedArtist != null -> onFollowedArtistClick(artist.followedArtist)
+                                            artist.tracks.isNotEmpty() -> {
+                                                searchQuery = ""
+                                                searchVisible = false
+                                                drillDown = CollectionDrillDown.Artist(artist.id)
+                                            }
+                                            else -> artist.homeArtist?.let(onArtistClick)
                                         }
                                     }
+                                )
+                            }
+                        }
+                    }
+
+                    category == CollectionCategory.FOLLOWED_ARTISTS -> {
+                        if (displayedFollowedArtists.isEmpty()) {
+                            item(key = "collection_followed_artists_empty", contentType = "collection_empty_state") {
+                                CollectionEmptyStateCard(
+                                    message = if (normalizedQuery.isNotEmpty()) {
+                                        stringResource(R.string.search_no_artists, searchQuery)
+                                    } else {
+                                        stringResource(R.string.collection_followed_artists_empty_subtitle)
+                                    }
+                                )
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = displayedFollowedArtists,
+                                key = { _, artist -> "col_followed_${artist.artistId}" },
+                                contentType = { _, _ -> "collection_followed_artist_row" }
+                            ) { _, artist ->
+                                CollectionFollowedArtistRow(
+                                    artist = artist,
+                                    onOpen = { onFollowedArtistClick(artist) }
                                 )
                             }
                         }
@@ -978,7 +1025,8 @@ private fun CollectionDetailHeroGraphic(
             CollectionCategory.SONGS -> Icons.Rounded.MusicNote
             CollectionCategory.PLAYLISTS -> Icons.AutoMirrored.Rounded.QueueMusic
             CollectionCategory.ALBUMS -> Icons.Rounded.Album
-            CollectionCategory.ARTISTS -> Icons.Rounded.Person
+            CollectionCategory.ARTISTS,
+            CollectionCategory.FOLLOWED_ARTISTS -> Icons.Rounded.Person
             CollectionCategory.RECENTLY_ADDED -> Icons.Rounded.LibraryAdd
             CollectionCategory.LIKED_SONGS -> Icons.Rounded.FavoriteBorder
             CollectionCategory.HISTORY -> Icons.Rounded.History
@@ -1011,6 +1059,7 @@ private fun categoryTitle(category: CollectionCategory): String = when (category
     CollectionCategory.PLAYLISTS -> stringResource(R.string.collection_playlists)
     CollectionCategory.ALBUMS -> stringResource(R.string.collection_albums)
     CollectionCategory.ARTISTS -> stringResource(R.string.collection_artists)
+    CollectionCategory.FOLLOWED_ARTISTS -> stringResource(R.string.collection_followed_artists)
     CollectionCategory.RECENTLY_ADDED -> stringResource(R.string.collection_recently_added)
     CollectionCategory.LIKED_SONGS -> stringResource(R.string.collection_liked_songs)
     CollectionCategory.HISTORY -> stringResource(R.string.collection_filter_history)
@@ -1029,5 +1078,6 @@ private fun sortOptionLabel(option: CollectionSortOption): String = when (option
 private fun categoryEmptyMessage(category: CollectionCategory): String = when (category) {
     CollectionCategory.LIKED_SONGS -> stringResource(R.string.collection_liked_empty)
     CollectionCategory.HISTORY -> stringResource(R.string.collection_history_empty)
+    CollectionCategory.FOLLOWED_ARTISTS -> stringResource(R.string.collection_followed_artists_empty_subtitle)
     else -> stringResource(R.string.collection_songs_empty)
 }

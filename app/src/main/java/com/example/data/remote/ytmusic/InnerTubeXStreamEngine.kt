@@ -34,7 +34,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -61,7 +60,9 @@ import javax.inject.Singleton
  *   reproduzca audio continuo sin errores 403 ni cortes.
  */
 @Singleton
-class InnerTubeXStreamEngine @Inject constructor() {
+class InnerTubeXStreamEngine @Inject constructor(
+    private val sharedOkHttpClient: OkHttpClient
+) {
 
     private val sessionMutex = Mutex()
     private val visitorMutex = Mutex()
@@ -82,18 +83,6 @@ class InnerTubeXStreamEngine @Inject constructor() {
     /** Registro thread-safe de cabeceras exactas por URL/firma y por videoId. */
     private val headersByUrlKey = ConcurrentHashMap<String, Map<String, String>>()
     private val headersByVideoId = ConcurrentHashMap<String, Map<String, String>>()
-
-    private val sharedOkHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .retryOnConnectionFailure(true)
-            .build()
-    }
 
     private val probeOkHttpClient: OkHttpClient by lazy {
         sharedOkHttpClient.newBuilder()

@@ -34,7 +34,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -105,7 +104,8 @@ data class YtSubtitlePayload(
 @Singleton
 class YouTubeMusicClient @Inject constructor(
     private val preferencesDataStore: ZunePreferencesDataStore,
-    private val innerTubeXStreamEngine: InnerTubeXStreamEngine
+    private val innerTubeXStreamEngine: InnerTubeXStreamEngine,
+    private val okHttpClient: OkHttpClient
 ) {
 
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
@@ -142,18 +142,6 @@ class YouTubeMusicClient @Inject constructor(
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val sponsorSegmentsCache = ConcurrentHashMap<String, List<SponsorSegment>>()
-
-    private val okHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .retryOnConnectionFailure(true)
-            .build()
-    }
 
     private val probeOkHttpClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
@@ -514,7 +502,6 @@ class YouTubeMusicClient @Inject constructor(
         }
 
         return okHttpClient.newBuilder()
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(35, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

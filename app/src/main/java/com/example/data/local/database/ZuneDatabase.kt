@@ -1,5 +1,6 @@
 package com.example.data.local.database
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Embedded
@@ -248,15 +249,65 @@ interface DownloadedTrackDao {
     suspend fun deleteById(trackId: String)
 }
 
+/**
+ * Entidad Room para artistas seguidos por el usuario dentro de su Colección local.
+ * Usa `accountKey = "shared"` como patrón por defecto (igual que las playlists guardadas)
+ * para conservar los artistas seguidos entre reinicios y cambios de modo offline/online.
+ */
+@Immutable
+@Entity(
+    tableName = "followed_artists",
+    primaryKeys = ["accountKey", "artistId"]
+)
+data class FollowedArtistEntity(
+    val artistId: String,
+    val accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY,
+    val name: String,
+    val thumbnailUrl: String? = null,
+    val browseId: String? = null,
+    val followedAt: Long = System.currentTimeMillis()
+)
+
+@Dao
+interface FollowedArtistDao {
+    @Query("SELECT * FROM followed_artists WHERE accountKey = :accountKey ORDER BY followedAt DESC")
+    fun observeFollowedArtists(
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    ): Flow<List<FollowedArtistEntity>>
+
+    @Query("SELECT * FROM followed_artists WHERE accountKey = :accountKey ORDER BY followedAt DESC")
+    suspend fun getFollowedArtistsOnce(
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    ): List<FollowedArtistEntity>
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM followed_artists WHERE artistId = :artistId AND accountKey = :accountKey)"
+    )
+    fun observeIsArtistFollowed(
+        artistId: String,
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    ): Flow<Boolean>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: FollowedArtistEntity)
+
+    @Query("DELETE FROM followed_artists WHERE artistId = :artistId AND accountKey = :accountKey")
+    suspend fun delete(
+        artistId: String,
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    )
+}
+
 @Database(
     entities = [
         PlaylistEntity::class,
         PlaylistTrackEntity::class,
         DownloadedTrackEntity::class,
         RecentlyPlayedEntity::class,
-        LyricsCacheEntity::class
+        LyricsCacheEntity::class,
+        FollowedArtistEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class ZuneDatabase : RoomDatabase() {
@@ -264,6 +315,7 @@ abstract class ZuneDatabase : RoomDatabase() {
     abstract fun downloadedTrackDao(): DownloadedTrackDao
     abstract fun historyDao(): HistoryDao
     abstract fun lyricsCacheDao(): LyricsCacheDao
+    abstract fun followedArtistDao(): FollowedArtistDao
 
     companion object {
         const val SHARED_ACCOUNT_KEY = "shared"
@@ -271,6 +323,24 @@ abstract class ZuneDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE playlists ADD COLUMN sourceBrowseId TEXT DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `followed_artists` (
+                        `artistId` TEXT NOT NULL,
+                        `accountKey` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `thumbnailUrl` TEXT,
+                        `browseId` TEXT,
+                        `followedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`accountKey`, `artistId`)
+                    )
+                    """.trimIndent()
+                )
             }
         }
     }

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -65,7 +67,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -96,6 +100,7 @@ import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
+import com.example.ui.theme.ZuneThemeMode
 
 private const val COLLAPSED_POPULAR_TRACKS_LIMIT = 5
 
@@ -118,6 +123,8 @@ fun ArtistDetailScreen(
     swipeLeftAction: TrackSwipeAction = TrackSwipeAction.NONE,
     playlists: List<HybridPlaylist> = emptyList(),
     statusMessage: String? = null,
+    isFollowed: Boolean = false,
+    onToggleFollow: () -> Unit = {},
     onNavigateBack: () -> Unit,
     onRetry: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
@@ -227,6 +234,8 @@ fun ArtistDetailScreen(
                         subtitle = state.subtitle,
                         heroImageUrl = heroImageUrl,
                         hasTracks = state.topTracks.isNotEmpty(),
+                        isFollowed = isFollowed,
+                        onToggleFollow = onToggleFollow,
                         onNavigateBack = onNavigateBack,
                         onPlayAll = {
                             state.topTracks.firstOrNull()?.let { first ->
@@ -512,12 +521,15 @@ private fun ArtistEditorialHeroHeader(
     subtitle: String,
     heroImageUrl: String?,
     hasTracks: Boolean,
+    isFollowed: Boolean,
+    onToggleFollow: () -> Unit,
     onNavigateBack: () -> Unit,
     onPlayAll: () -> Unit,
     onShuffleAll: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
     val animConfig = LocalAnimationConfig.current
+    val haptics = LocalHapticFeedback.current
     val backgroundColor = MaterialTheme.colorScheme.background
     val zuneGradient = remember {
         Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
@@ -621,7 +633,7 @@ private fun ArtistEditorialHeroHeader(
                 }
             }
 
-            // Bloque editorial sobre la parte inferior de la portada: etiqueta, nombre grande y oyentes
+            // Bloque editorial sobre la parte inferior de la portada: etiqueta + botón Seguir, nombre grande y oyentes
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -629,14 +641,32 @@ private fun ArtistEditorialHeroHeader(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.artist_detail_eyebrow),
-                    fontFamily = ZuneMonoFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 10.5.sp,
-                    letterSpacing = 1.6.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.artist_detail_eyebrow),
+                        fontFamily = ZuneMonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.5.sp,
+                        letterSpacing = 1.6.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    if (name.isNotBlank()) {
+                        ArtistFollowPillButton(
+                            isFollowed = isFollowed,
+                            onClick = {
+                                if (!isFollowed) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                onToggleFollow()
+                            }
+                        )
+                    }
+                }
 
                 Text(
                     text = name,
@@ -742,6 +772,74 @@ private fun ArtistEditorialHeroHeader(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ArtistFollowPillButton(
+    isFollowed: Boolean,
+    onClick: () -> Unit
+) {
+    val zuneColors = ZuneTheme.colors
+    val zuneGradient = remember {
+        Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+    }
+    val unfollowedFill = when (zuneColors.themeMode) {
+        ZuneThemeMode.LIGHT -> Color.White.copy(alpha = 0.86f)
+        ZuneThemeMode.SLATE -> Color(0xFF1A1F2B).copy(alpha = 0.84f)
+        ZuneThemeMode.AMOLED -> Color(0xFF121216).copy(alpha = 0.88f)
+    }
+    val unfollowedBorder = if (zuneColors.isDark) {
+        Color.White.copy(alpha = 0.22f)
+    } else {
+        zuneColors.hairlineDivider
+    }
+
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 36.dp)
+            .clip(CircleShape)
+            .then(
+                if (isFollowed) {
+                    Modifier
+                        .background(zuneGradient)
+                        .border(0.75.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                } else {
+                    Modifier
+                        .background(unfollowedFill)
+                        .border(1.dp, unfollowedBorder, CircleShape)
+                }
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 15.dp, vertical = 8.dp)
+            .testTag("artist_detail_follow_button"),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (isFollowed) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Text(
+                text = stringResource(
+                    if (isFollowed) R.string.artist_detail_following else R.string.artist_detail_follow
+                ),
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = if (isFollowed) FontWeight.Bold else FontWeight.SemiBold,
+                fontSize = 13.sp,
+                letterSpacing = (-0.1).sp,
+                color = if (isFollowed) Color.White else MaterialTheme.colorScheme.onBackground,
+                maxLines = 1
+            )
         }
     }
 }

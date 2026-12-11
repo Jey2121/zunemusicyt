@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
+import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.repository.HybridPlaylist
 import com.example.domain.model.Track
 import com.example.ui.components.rememberZuneImageRequest
@@ -553,6 +554,101 @@ internal fun CollectionArtistRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = zuneColors.mutedMeta,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+internal fun CollectionFollowedArtistRow(
+    artist: FollowedArtistEntity,
+    onOpen: () -> Unit
+) {
+    val zuneColors = ZuneTheme.colors
+    val avatarRequest = rememberZuneImageRequest(data = artist.thumbnailUrl, width = 54.dp)
+    val initials = remember(artist.name) {
+        artist.name
+            .split(" ")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+            .ifEmpty { "Z" }
+    }
+    val fallbackBrush = remember {
+        Brush.linearGradient(
+            listOf(
+                Color(0xFF1D1423),
+                ZunePalette.Magenta.copy(alpha = 0.80f),
+                ZunePalette.Orange.copy(alpha = 0.72f)
+            )
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
+            .testTag("collection_followed_artist_row_${artist.artistId}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(fallbackBrush),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = initials,
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp,
+                color = Color.White
+            )
+            if (avatarRequest != null) {
+                AsyncImage(
+                    model = avatarRequest,
+                    contentDescription = artist.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = artist.name,
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.5.sp,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Surface(
+                shape = CircleShape,
+                color = zuneColors.softPink
+            ) {
+                Text(
+                    text = stringResource(R.string.collection_followed_artist_badge),
+                    fontFamily = ZuneMonoFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 10.sp,
+                    color = zuneColors.accentMagenta,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
         }
 
         Icon(

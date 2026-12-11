@@ -4,7 +4,10 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -12,6 +15,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +30,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -106,7 +112,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import com.example.R
+import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
@@ -118,15 +126,19 @@ import com.example.ui.collection.CollectionCategory
 import com.example.ui.collection.buildCollectionOverviewData
 import com.example.ui.collection.collectionTabItems
 import com.example.ui.components.rememberZuneImageRequest
-import com.example.ui.debug.ZuneMiniSwipeDebug
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.LocalIsObscuredByPlayer
+import com.example.ui.theme.LocalNavAnimatedVisibilityScope
+import com.example.ui.theme.LocalNowPlayingSharedScopeTag
+import com.example.ui.theme.LocalSharedTransitionScope
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 import com.example.ui.theme.ZuneThemeMode
+import com.example.ui.theme.nowPlayingSharedArtworkKey
 import com.example.ui.theme.rememberIsLifecycleResumed
+import com.example.ui.theme.sharedArtworkBoundsTransform
 import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -172,6 +184,7 @@ fun HomeScreen(
     onRetryMostPlayed: () -> Unit = {},
     onRetryMoodCategories: () -> Unit = {},
     onOpenCollectionCategory: (CollectionCategory) -> Unit = {},
+    onFollowedArtistClick: (FollowedArtistEntity) -> Unit = {},
     isObscuredByPlayer: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -396,7 +409,8 @@ fun HomeScreen(
                     HomeTab.PLAYLISTS -> {
                         collectionTabItems(
                             overview = collectionOverview,
-                            onOpenCategory = onOpenCollectionCategory
+                            onOpenCategory = onOpenCollectionCategory,
+                            onFollowedArtistClick = onFollowedArtistClick
                         )
                     }
 
@@ -1600,6 +1614,7 @@ private fun HomeArtistsSection(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun FloatingZuneMiniPlayer(
     track: Track,
@@ -1629,7 +1644,6 @@ internal fun FloatingZuneMiniPlayer(
     var settleJobY by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(swipeUpEnabled) {
-        ZuneMiniSwipeDebug.updateFlags(swipeUpEnabled = swipeUpEnabled)
         if (!swipeUpEnabled && miniDragOffsetY != 0f) {
             settleJobY?.cancel()
             miniDragOffsetY = 0f
@@ -1686,27 +1700,15 @@ internal fun FloatingZuneMiniPlayer(
                         var downPos = Offset.Zero
                         var downTime = 0L
                         var hasTriggered = false
-                        var moveCount = 0
-                        var minDy = 0f
-                        var maxAbsDx = 0f
 
                         while (true) {
                             val event = awaitPointerEvent(pass = PointerEventPass.Initial)
 
                             val newDown = event.changes.firstOrNull { it.changedToDownIgnoreConsumed() }
                             if (newDown != null) {
-                                ZuneMiniSwipeDebug.log(
-                                    "DOWN id=${newDown.id} pos=(${newDown.position.x.toInt()},${newDown.position.y.toInt()}) downConsumed=${newDown.isConsumed} size=${size.width}x${size.height} swipeUpEnabled=$latestSwipeUpEnabled prevId=$activePointerId prevTriggered=$hasTriggered"
-                                )
                                 if (!latestSwipeUpEnabled) {
-                                    ZuneMiniSwipeDebug.log(
-                                        "SKIP_DOWN reason=disabled prevId=$activePointerId prevTriggered=$hasTriggered"
-                                    )
                                     activePointerId = null
                                     hasTriggered = false
-                                    moveCount = 0
-                                    minDy = 0f
-                                    maxAbsDx = 0f
                                     continue
                                 }
                                 val prevChange = activePointerId?.let { prevId ->
@@ -1719,38 +1721,19 @@ internal fun FloatingZuneMiniPlayer(
                                     downPos = newDown.position
                                     downTime = newDown.uptimeMillis
                                     hasTriggered = false
-                                    moveCount = 0
-                                    minDy = 0f
-                                    maxAbsDx = 0f
                                     continue
-                                } else {
-                                    ZuneMiniSwipeDebug.log(
-                                        "SKIP_DOWN reason=prev_still_pressed_triggered prevId=$activePointerId prevTriggered=$hasTriggered"
-                                    )
                                 }
                             }
 
                             val trackedId = activePointerId ?: continue
                             val change = event.changes.firstOrNull { it.id == trackedId }
                             if (change == null) {
-                                ZuneMiniSwipeDebug.log(
-                                    "LOST_OR_CANCEL activeId=$trackedId eventType=${event.type} hasTriggered=$hasTriggered moves=$moveCount minDy=${minDy.toInt()} maxDx=${maxAbsDx.toInt()}"
-                                )
                                 if (!hasTriggered) {
                                     animateBackY()
                                 }
                                 activePointerId = null
                                 hasTriggered = false
-                                moveCount = 0
-                                minDy = 0f
-                                maxAbsDx = 0f
                                 continue
-                            }
-
-                            if (!change.pressed && !change.changedToUpIgnoreConsumed()) {
-                                ZuneMiniSwipeDebug.log(
-                                    "LOST_OR_CANCEL activeId=$trackedId eventType=${event.type} hasTriggered=$hasTriggered moves=$moveCount minDy=${minDy.toInt()} maxDx=${maxAbsDx.toInt()}"
-                                )
                             }
 
                             if (hasTriggered) {
@@ -1760,9 +1743,6 @@ internal fun FloatingZuneMiniPlayer(
                                 if (!change.pressed) {
                                     activePointerId = null
                                     hasTriggered = false
-                                    moveCount = 0
-                                    minDy = 0f
-                                    maxAbsDx = 0f
                                 }
                                 continue
                             }
@@ -1771,9 +1751,6 @@ internal fun FloatingZuneMiniPlayer(
                             val dy = change.position.y - downPos.y
                             val absDx = abs(dx)
                             val absDy = abs(dy)
-                            moveCount += 1
-                            if (dy < minDy) minDy = dy
-                            if (absDx > maxAbsDx) maxAbsDx = absDx
                             val dt = change.uptimeMillis - downTime
                             val isPredominantlyUp = dy < 0f && absDy >= absDx * 0.85f
                             val isUpTrigger = isPredominantlyUp && dy <= -thresholdPx
@@ -1783,10 +1760,6 @@ internal fun FloatingZuneMiniPlayer(
                                 dt <= 280L
 
                             if (isUpTrigger || isQuickReleaseFlick) {
-                                val mode = if (isUpTrigger) "drag" else "flick"
-                                ZuneMiniSwipeDebug.log(
-                                    "TRIGGER mode=$mode dx=${dx.toInt()} dy=${dy.toInt()} dt=$dt moves=$moveCount minDy=${minDy.toInt()} maxDx=${maxAbsDx.toInt()}"
-                                )
                                 hasTriggered = true
                                 change.consume()
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1795,9 +1768,6 @@ internal fun FloatingZuneMiniPlayer(
                                 if (!change.pressed) {
                                     activePointerId = null
                                     hasTriggered = false
-                                    moveCount = 0
-                                    minDy = 0f
-                                    maxAbsDx = 0f
                                 }
                                 continue
                             }
@@ -1811,15 +1781,9 @@ internal fun FloatingZuneMiniPlayer(
                             }
 
                             if (!change.pressed) {
-                                ZuneMiniSwipeDebug.log(
-                                    "UP_MISS dx=${dx.toInt()} dy=${dy.toInt()} dt=$dt isPredomUp=$isPredominantlyUp consumed=${change.isConsumed} moves=$moveCount minDy=${minDy.toInt()} maxDx=${maxAbsDx.toInt()}"
-                                )
                                 animateBackY()
                                 activePointerId = null
                                 hasTriggered = false
-                                moveCount = 0
-                                minDy = 0f
-                                maxAbsDx = 0f
                             }
                         }
                     }
@@ -1863,27 +1827,116 @@ internal fun FloatingZuneMiniPlayer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        val animConfig = LocalAnimationConfig.current
+                        val sharedTransitionScope = LocalSharedTransitionScope.current
+                        val navAnimatedVisibilityScope = LocalNavAnimatedVisibilityScope.current
+                        val isObscuredByPlayer = LocalIsObscuredByPlayer.current
+                        val sharedScopeTag = LocalNowPlayingSharedScopeTag.current
+                        val sharedArtworkKey = remember(track.id, sharedScopeTag) {
+                            nowPlayingSharedArtworkKey(track.id, sharedScopeTag)
+                        }
+                        val sharedBoundsTransform = remember(animConfig.enabled, animConfig.speedMultiplier) {
+                            sharedArtworkBoundsTransform(animConfig)
+                        }
+                        val artworkRequest = rememberZuneImageRequest(
+                            data = track.artworkUri,
+                            width = 44.dp,
+                            height = 44.dp,
+                            crossfadeMs = 0,
+                            reuseMemoryCachePlaceholder = true
+                        )
+                        var hasArtworkLoadError by remember(track.id, track.artworkUri) {
+                            mutableStateOf(false)
+                        }
+                        val miniArtworkShape = RoundedCornerShape(11.dp)
+                        val neutralArtworkBg = MaterialTheme.colorScheme.surfaceContainerHighest
+                        val canShareArtwork = animConfig.enabled &&
+                            sharedTransitionScope != null &&
+                            navAnimatedVisibilityScope != null &&
+                            navAnimatedVisibilityScope.transition.targetState == EnterExitState.Visible
+
+                        // Espacio contenedor con fondo neutro sólido del mini-reproductor para que jamás
+                        // queden expuestas las curvas placeholder mientras el sharedElement viaja en overlay.
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .aspectRatio(1f)
+                                .clip(miniArtworkShape)
+                                .background(surfaceColor)
                         ) {
-                            EditorialArtworkCanvas(
-                                styleIndex = 0,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            val artworkRequest = rememberZuneImageRequest(
-                                data = track.artworkUri,
-                                width = 44.dp,
-                                crossfadeMs = 120
-                            )
-                            if (artworkRequest != null) {
-                                AsyncImage(
-                                    model = artworkRequest,
-                                    contentDescription = track.title,
-                                    contentScale = ContentScale.Crop,
+                            if (canShareArtwork) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = !isObscuredByPlayer,
+                                    enter = fadeIn(
+                                        animationSpec = animConfig.scaledTween(140, FastOutSlowInEasing)
+                                    ),
+                                    exit = fadeOut(
+                                        animationSpec = animConfig.scaledTween(120, FastOutSlowInEasing)
+                                    ),
                                     modifier = Modifier.fillMaxSize()
-                                )
+                                ) {
+                                    with(sharedTransitionScope) {
+                                        Box(
+                                            modifier = Modifier
+                                                .sharedElement(
+                                                    sharedContentState = rememberSharedContentState(key = sharedArtworkKey),
+                                                    animatedVisibilityScope = this@AnimatedVisibility,
+                                                    boundsTransform = sharedBoundsTransform,
+                                                    clipInOverlayDuringTransition = OverlayClip(miniArtworkShape)
+                                                )
+                                                .fillMaxSize()
+                                                .aspectRatio(1f)
+                                                .clip(miniArtworkShape)
+                                                .background(neutralArtworkBg)
+                                        ) {
+                                            if (artworkRequest != null && !hasArtworkLoadError) {
+                                                AsyncImage(
+                                                    model = artworkRequest,
+                                                    contentDescription = track.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    onState = { state ->
+                                                        if (state is AsyncImagePainter.State.Error) {
+                                                            hasArtworkLoadError = true
+                                                        }
+                                                    },
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                EditorialArtworkCanvas(
+                                                    styleIndex = 0,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .aspectRatio(1f)
+                                        .clip(miniArtworkShape)
+                                        .background(neutralArtworkBg)
+                                ) {
+                                    if (artworkRequest != null && !hasArtworkLoadError) {
+                                        AsyncImage(
+                                            model = artworkRequest,
+                                            contentDescription = track.title,
+                                            contentScale = ContentScale.Crop,
+                                            onState = { state ->
+                                                if (state is AsyncImagePainter.State.Error) {
+                                                    hasArtworkLoadError = true
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        EditorialArtworkCanvas(
+                                            styleIndex = 0,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
                             }
                         }
 

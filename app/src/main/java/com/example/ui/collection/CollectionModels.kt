@@ -1,6 +1,7 @@
 package com.example.ui.collection
 
 import androidx.compose.runtime.Immutable
+import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
 import com.example.domain.model.Track
@@ -18,6 +19,7 @@ enum class CollectionCategory {
     PLAYLISTS,
     ALBUMS,
     ARTISTS,
+    FOLLOWED_ARTISTS,
     RECENTLY_ADDED,
     LIKED_SONGS,
     HISTORY,
@@ -59,7 +61,8 @@ data class CollectionArtistSummary(
     val avatarUrl: String?,
     val accentHex: Long,
     val tracks: List<Track>,
-    val homeArtist: HomeArtistItem? = null
+    val homeArtist: HomeArtistItem? = null,
+    val followedArtist: FollowedArtistEntity? = null
 ) {
     val totalDurationMs: Long get() = tracks.sumOf { it.durationMs }
 }
@@ -88,6 +91,7 @@ data class CollectionOverviewData(
     val playlists: List<HybridPlaylist>,
     val albums: List<CollectionAlbumItem>,
     val artists: List<CollectionArtistSummary>,
+    val followedArtists: List<FollowedArtistEntity> = emptyList(),
     val recentlyAdded: List<Track>,
     val likedSongs: List<Track>,
     val historyTracks: List<Track>,
@@ -161,24 +165,49 @@ fun buildCollectionOverviewData(
         }
         .sortedByDescending { it.tracks.size }
 
-    // 2. Artistas combinando artistas en biblioteca + artistas seguidos/en catálogo
+    // 2. Artistas combinando artistas seguidos en Room + artistas en catálogo + biblioteca local
     val tracksByArtistKey = rawSongs.groupBy { normalizeArtistKey(it.artist) }
     val seenArtists = LinkedHashMap<String, CollectionArtistSummary>()
 
-    uiState.artists.forEachIndexed { idx, homeArtist ->
-        val key = normalizeArtistKey(homeArtist.name)
+    uiState.followedArtists.forEachIndexed { idx, followed ->
+        val key = normalizeArtistKey(followed.name)
         if (key.isEmpty()) return@forEachIndexed
         val matchedTracks = tracksByArtistKey[key].orEmpty()
         seenArtists[key] = CollectionArtistSummary(
-            id = homeArtist.id,
-            name = homeArtist.name,
-            genre = homeArtist.genre.ifBlank { "Música" },
-            avatarUrl = homeArtist.avatarUrl
+            id = followed.artistId,
+            name = followed.name,
+            genre = "Siguiendo",
+            avatarUrl = followed.thumbnailUrl
                 ?: matchedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
-            accentHex = homeArtist.accentHex,
+            accentHex = COLLECTION_ACCENT_HEXES[idx % COLLECTION_ACCENT_HEXES.size],
             tracks = matchedTracks,
-            homeArtist = homeArtist
+            homeArtist = null,
+            followedArtist = followed
         )
+    }
+
+    uiState.artists.forEachIndexed { _, homeArtist ->
+        val key = normalizeArtistKey(homeArtist.name)
+        if (key.isEmpty()) return@forEachIndexed
+        val existing = seenArtists[key]
+        val matchedTracks = tracksByArtistKey[key].orEmpty()
+        if (existing != null) {
+            seenArtists[key] = existing.copy(
+                avatarUrl = existing.avatarUrl ?: homeArtist.avatarUrl,
+                homeArtist = homeArtist
+            )
+        } else {
+            seenArtists[key] = CollectionArtistSummary(
+                id = homeArtist.id,
+                name = homeArtist.name,
+                genre = homeArtist.genre.ifBlank { "Música" },
+                avatarUrl = homeArtist.avatarUrl
+                    ?: matchedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                accentHex = homeArtist.accentHex,
+                tracks = matchedTracks,
+                homeArtist = homeArtist
+            )
+        }
     }
 
     tracksByArtistKey.entries.forEachIndexed { idx, (key, artistTracks) ->
@@ -196,7 +225,11 @@ fun buildCollectionOverviewData(
     }
 
     val artists = seenArtists.values
-        .sortedWith(compareByDescending<CollectionArtistSummary> { it.tracks.size }.thenBy { it.name.lowercase(Locale.ROOT) })
+        .sortedWith(
+            compareByDescending<CollectionArtistSummary> { it.followedArtist != null }
+                .thenByDescending { it.tracks.size }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+        )
 
     // 3. Añadido recientemente (ordenado por fecha de adición descendente, preservando orden reciente)
     val recentlyAdded = rawSongs
@@ -269,6 +302,7 @@ fun buildCollectionOverviewData(
         playlists = uiState.playlists,
         albums = albums,
         artists = artists,
+        followedArtists = uiState.followedArtists,
         recentlyAdded = recentlyAdded,
         likedSongs = likedSongs,
         historyTracks = historyTracks,

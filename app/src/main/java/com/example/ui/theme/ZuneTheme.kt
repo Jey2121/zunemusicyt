@@ -2,13 +2,14 @@ package com.example.ui.theme
 
 import android.app.Activity
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -32,6 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
@@ -184,12 +186,17 @@ data class ZuneAnimationConfig(
 
     fun <T> scaledSpring(
         dampingRatio: Float = Spring.DampingRatioNoBouncy,
-        stiffness: Float = Spring.StiffnessMedium
-    ): AnimationSpec<T> {
+        stiffness: Float = Spring.StiffnessMedium,
+        visibilityThreshold: T? = null
+    ): FiniteAnimationSpec<T> {
         if (!enabled) return snap()
         val scaledStiffness = (stiffness * effectiveMultiplier * effectiveMultiplier)
             .coerceIn(50f, 10_000f)
-        return spring(dampingRatio = dampingRatio, stiffness = scaledStiffness)
+        return spring(
+            dampingRatio = dampingRatio,
+            stiffness = scaledStiffness,
+            visibilityThreshold = visibilityThreshold
+        )
     }
 }
 
@@ -210,6 +217,12 @@ val LocalIsObscuredByPlayer = compositionLocalOf { false }
 val LocalSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
 
 /**
+ * Expone el [AnimatedVisibilityScope] del destino activo del `NavHost` (`composable<...>`)
+ * para coordinar la transición compartida de carátula desde `FloatingZuneMiniPlayer`.
+ */
+val LocalNavAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
+
+/**
  * Expone el [AnimatedVisibilityScope] del overlay `ZuneNowPlayingHostOverlay` para coordinar
  * la transición de elemento compartido de la carátula principal en `NowPlayingScreen`.
  */
@@ -227,6 +240,26 @@ val LocalNowPlayingSharedScopeTag = compositionLocalOf { "main" }
  */
 fun nowPlayingSharedArtworkKey(trackId: String, scopeTag: String = "main"): String =
     if (scopeTag.isBlank()) "now_playing_artwork_$trackId" else "now_playing_artwork_${scopeTag}_$trackId"
+
+/**
+ * Curva de transformación de límites para la carátula compartida entre `FloatingZuneMiniPlayer`
+ * y `NowPlayingScreen`: asentamiento suave sin rebote elástico (`Spring.DampingRatioNoBouncy`)
+ * escalado por [ZuneAnimationConfig], o cierre instantáneo (`snap()`) cuando las animaciones
+ * están desactivadas.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+fun sharedArtworkBoundsTransform(animConfig: ZuneAnimationConfig): BoundsTransform =
+    BoundsTransform { _, _ ->
+        if (animConfig.enabled) {
+            animConfig.scaledSpring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMedium,
+                visibilityThreshold = Rect.VisibilityThreshold
+            )
+        } else {
+            snap()
+        }
+    }
 
 /**
  * Devuelve `true` únicamente mientras el propietario de ciclo de vida actual está en [Lifecycle.State.RESUMED].

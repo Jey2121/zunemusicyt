@@ -6,12 +6,15 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import com.example.data.local.database.DownloadedTrackDao
 import com.example.data.local.database.DownloadedTrackEntity
+import com.example.data.local.database.FollowedArtistDao
+import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.local.database.HistoryDao
 import com.example.data.local.database.PlaylistDao
 import com.example.data.local.database.PlaylistEntity
 import com.example.data.local.database.PlaylistTrackEntity
 import com.example.data.local.database.PlaylistWithTracks
 import com.example.data.local.database.RecentlyPlayedEntity
+import com.example.data.local.database.ZuneDatabase
 import com.example.data.local.mediastore.LocalMediaScanner
 import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.FavoriteArtistPreference
@@ -216,12 +219,15 @@ class HybridMusicRepository @Inject constructor(
     private val youTubeMusicClient: YouTubeMusicClient,
     private val playlistDao: PlaylistDao,
     private val downloadedTrackDao: DownloadedTrackDao,
-    private val historyDao: HistoryDao
+    private val historyDao: HistoryDao,
+    private val followedArtistDao: FollowedArtistDao,
+    private val baseOkHttpClient: OkHttpClient
 ) {
     private val downloadClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        baseOkHttpClient.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -687,6 +693,71 @@ class HybridMusicRepository @Inject constructor(
      */
     suspend fun updateHistoryFavorite(trackId: String, isFavorite: Boolean) = withContext(Dispatchers.IO) {
         historyDao.updateFavorite(trackId, isFavorite)
+    }
+
+    /**
+     * Observa de forma reactiva los artistas seguidos persistidos en Room (`accountKey = "shared"`),
+     * ordenados del más reciente al más antiguo.
+     */
+    fun observeFollowedArtists(
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    ): Flow<List<FollowedArtistEntity>> = followedArtistDao.observeFollowedArtists(accountKey)
+
+    /**
+     * Lectura única rápida de artistas seguidos desde Room para hidratar el estado inicial.
+     */
+    suspend fun getFollowedArtistsOnce(
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    ): List<FollowedArtistEntity> = withContext(Dispatchers.IO) {
+        followedArtistDao.getFollowedArtistsOnce(accountKey)
+    }
+
+    /**
+     * Observa si un artista concreto está seguido en Room (`accountKey = "shared"`).
+     */
+    fun observeIsArtistFollowed(
+        artistId: String,
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    ): Flow<Boolean> = followedArtistDao.observeIsArtistFollowed(artistId, accountKey)
+
+    /**
+     * Alterna el estado de seguimiento de un artista en Room bajo `accountKey = "shared"`.
+     * Devuelve `true` si el artista pasó a estar seguido o `false` si dejó de seguirse.
+     */
+    suspend fun toggleFollowArtist(
+        artistId: String,
+        name: String,
+        thumbnailUrl: String?,
+        browseId: String?,
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return@withContext false
+        val cleanBrowseId = browseId?.trim()?.takeIf { it.isNotBlank() }
+        val normalizedId = artistId.trim().ifBlank {
+            cleanBrowseId ?: "artist_${cleanName.lowercase(Locale.ROOT)}"
+        }
+        val existing = followedArtistDao.getFollowedArtistsOnce(accountKey).firstOrNull { entry ->
+            entry.artistId == normalizedId ||
+                (cleanBrowseId != null && entry.browseId == cleanBrowseId) ||
+                entry.name.trim().equals(cleanName, ignoreCase = true)
+        }
+        if (existing != null) {
+            followedArtistDao.delete(artistId = existing.artistId, accountKey = accountKey)
+            false
+        } else {
+            followedArtistDao.insert(
+                FollowedArtistEntity(
+                    artistId = normalizedId,
+                    accountKey = accountKey,
+                    name = cleanName,
+                    thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() },
+                    browseId = cleanBrowseId,
+                    followedAt = System.currentTimeMillis()
+                )
+            )
+            true
+        }
     }
 
     /**

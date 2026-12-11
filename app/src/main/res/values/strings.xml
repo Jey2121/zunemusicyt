@@ -147,6 +147,11 @@
     <string name="collection_songs_empty">Aún no hay canciones disponibles en este apartado.</string>
     <string name="collection_albums_empty">Aún no hay álbumes agrupados en tu colección.</string>
     <string name="collection_artists_empty">Aún no hay artistas disponibles en tu colección.</string>
+    <string name="collection_followed_artists">Artistas seguidos</string>
+    <string name="collection_followed_artists_see_all">Ver todo</string>
+    <string name="collection_followed_artists_empty_title">Aún no sigues a ningún artista</string>
+    <string name="collection_followed_artists_empty_subtitle">Abre cualquier artista y pulsa Seguir para guardarlo en tu colección.</string>
+    <string name="collection_followed_artist_badge">Siguiendo</string>
     <string name="collection_genres_empty">Aún no hay géneros disponibles en tu colección.</string>
     <string name="collection_genre_ytm_subtitle">YouTube Music · Playlists curadas</string>
     <string name="collection_genre_explore_subtitle">Explorar pistas de este género</string>
@@ -285,6 +290,8 @@
     <string name="search_playlist_track_count">%1$d canciones</string>
     <string name="search_artist_default_subtitle">Artista</string>
     <string name="artist_detail_eyebrow">ARTISTA</string>
+    <string name="artist_detail_follow">Seguir</string>
+    <string name="artist_detail_following">Siguiendo</string>
     <string name="artist_detail_play">Reproducir</string>
     <string name="artist_detail_shuffle">Reproducción aleatoria</string>
     <string name="artist_detail_shuffle_short">Aleatorio</string>

@@ -12,6 +12,7 @@ import com.example.audio.AudioOutputMonitor
 import com.example.audio.AudioOutputState
 import com.example.audio.AudioSpectrumSnapshot
 import com.example.audio.ZuneFftAudioProcessor
+import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.FavoriteArtistPreference
 import com.example.data.local.preferences.TrackSwipeAction
@@ -362,6 +363,7 @@ data class HomeUiState(
     val downloadedEntries: List<OfflineLibraryEntry> = emptyList(),
     val localFilter: LocalLibraryFilter = LocalLibraryFilter.ALL,
     val artists: List<HomeArtistItem> = DEFAULT_FALLBACK_HOME_ARTISTS,
+    val followedArtists: List<FollowedArtistEntity> = emptyList(),
     val moodMoments: List<MoodMoment> = emptyList(),
     val isLoadingMoodCategories: Boolean = false,
     val moodCategoriesError: String? = null,
@@ -493,6 +495,13 @@ class ZuneViewModel @Inject constructor(
             initialValue = AudioOutputState()
         )
 
+    val followedArtists: StateFlow<List<FollowedArtistEntity>> = repository.observeFollowedArtists()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList()
+        )
+
     private val _uiState = MutableStateFlow(
         HomeUiState(hasAudioPermission = checkAudioPermission())
     )
@@ -597,12 +606,23 @@ class ZuneViewModel @Inject constructor(
             observeActiveTrackLyrics()
             observePreferencesAndBuildFeed()
             observeRoomPlaylists()
+            observeRoomFollowedArtists()
             observeDownloadedTracks()
             observeLocalMediaStoreRealtime()
             observeSearchQueries()
             loadMoodCategories(forceRefresh = false)
             if (checkAudioPermission() && _uiState.value.localTracks.isEmpty()) {
                 refreshLocalLibrary()
+            }
+        }
+    }
+
+    private fun observeRoomFollowedArtists() {
+        viewModelScope.launch {
+            repository.observeFollowedArtists().collectLatest { followed ->
+                _uiState.update { state ->
+                    if (state.followedArtists == followed) state else state.copy(followedArtists = followed)
+                }
             }
         }
     }
@@ -624,6 +644,9 @@ class ZuneViewModel @Inject constructor(
         val playlistsDeferred = async(Dispatchers.IO) {
             repository.getPlaylistsOnce(accountKey)
         }
+        val followedArtistsDeferred = async(Dispatchers.IO) {
+            repository.getFollowedArtistsOnce()
+        }
         val snapshotDeferred = async(Dispatchers.IO) {
             repository.loadHomeFeedSnapshot()
         }
@@ -641,6 +664,7 @@ class ZuneViewModel @Inject constructor(
         val roomFavorites = roomFavoritesDeferred.await().filterIndividualRecentTracks()
         val downloadedEntries = downloadedDeferred.await()
         val playlists = playlistsDeferred.await()
+        val followedArtists = followedArtistsDeferred.await()
         val snapshot = snapshotDeferred.await()
         val localTracks = localTracksDeferred.await()
 
@@ -789,6 +813,7 @@ class ZuneViewModel @Inject constructor(
                 localTracks = localTracks.map { if (it.id in favIds) it.copy(isFavorite = true) else it },
                 downloadedEntries = downloadedEntries,
                 artists = hydratedArtists,
+                followedArtists = followedArtists,
                 playlists = playlists,
                 isLoadingFeed = hydratedRecent.isEmpty(),
                 hasAudioPermission = hasPermission
@@ -1695,6 +1720,48 @@ class ZuneViewModel @Inject constructor(
             avatarUrl = artist.avatarUrl
         )
         openSearchArtistDetail(artist = searchArtist, pushCurrentToHistory = false)
+    }
+
+    /**
+     * Abre la pantalla editorial de detalle de un artista seguido desde `Colección`.
+     */
+    fun openFollowedArtistDetail(artist: FollowedArtistEntity) {
+        val effectiveBrowseId = artist.browseId?.takeIf { it.isNotBlank() } ?: artist.artistId
+        openSearchArtistDetail(
+            artist = SearchArtistResult(
+                browseId = effectiveBrowseId,
+                name = artist.name,
+                subtitle = "Artista",
+                avatarUrl = artist.thumbnailUrl
+            ),
+            pushCurrentToHistory = false
+        )
+    }
+
+    /**
+     * Alterna el seguimiento persistente en Room (`accountKey = "shared"`) de un artista,
+     * reflejando el cambio de inmediato en `ArtistDetailScreen` y en la sección `Colección`.
+     */
+    fun toggleFollowArtist(
+        artistId: String,
+        name: String,
+        thumbnailUrl: String?,
+        browseId: String?
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val cleanBrowseId = browseId?.trim()?.takeIf { it.isNotBlank() }
+        val resolvedId = artistId.trim().ifBlank {
+            cleanBrowseId ?: "artist_${cleanName.lowercase(Locale.ROOT)}"
+        }
+        viewModelScope.launch {
+            repository.toggleFollowArtist(
+                artistId = resolvedId,
+                name = cleanName,
+                thumbnailUrl = thumbnailUrl,
+                browseId = cleanBrowseId
+            )
+        }
     }
 
     /**

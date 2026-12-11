@@ -3,6 +3,7 @@ package com.example.di
 import android.content.Context
 import androidx.room.Room
 import com.example.data.local.database.DownloadedTrackDao
+import com.example.data.local.database.FollowedArtistDao
 import com.example.data.local.database.HistoryDao
 import com.example.data.local.database.LyricsCacheDao
 import com.example.data.local.database.PlaylistDao
@@ -27,8 +28,8 @@ object DatabaseModule {
             "zune_music_hybrid.db"
         )
             // Migraciones explícitas obligatorias para preservar playlists guardadas (`accountKey = "shared"`),
-            // favoritos, historial y descargas locales sin destrucción de tablas.
-            .addMigrations(ZuneDatabase.MIGRATION_3_4)
+            // artistas seguidos, favoritos, historial y descargas locales sin destrucción de tablas.
+            .addMigrations(ZuneDatabase.MIGRATION_3_4, ZuneDatabase.MIGRATION_4_5)
             .build()
     }
 
@@ -44,4 +45,8 @@ object DatabaseModule {
 
     @Provides
     fun provideLyricsCacheDao(database: ZuneDatabase): LyricsCacheDao = database.lyricsCacheDao()
+
+    @Provides
+    fun provideFollowedArtistDao(database: ZuneDatabase): FollowedArtistDao =
+        database.followedArtistDao()
 }

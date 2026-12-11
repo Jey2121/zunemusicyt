@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.PI
@@ -79,6 +78,18 @@ class ZuneSpectrumAudioProcessor @Inject constructor() : BaseAudioProcessor() {
         (0.5 * (1.0 - cos(2.0 * PI * i / (FFT_SIZE - 1)))).toFloat()
     }
 
+    // Factores twiddle precalculados por etapa radix-2 (8 etapas para FFT_SIZE = 256)
+    // para evitar llamadas repetidas a cos/sin en el hilo de audio.
+    private val stageCos = FloatArray(FFT_STAGES) { stage ->
+        val len = 1 shl (stage + 1)
+        cos(-2.0 * PI / len).toFloat()
+    }
+
+    private val stageSin = FloatArray(FFT_STAGES) { stage ->
+        val len = 1 shl (stage + 1)
+        sin(-2.0 * PI / len).toFloat()
+    }
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val isSupportedEncoding = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT ||
@@ -95,35 +106,35 @@ class ZuneSpectrumAudioProcessor @Inject constructor() : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        // Solo ejecutamos el análisis FFT cuando hay un observador activo (ej. NowPlayingScreen abierto
-        // con el visualizador activado). Así evitamos CPU innecesario y asignaciones en el hilo de audio.
-        val hasSubscribers = _spectrumFlow.subscriptionCount.value > 0
-        val nowMs = if (hasSubscribers) SystemClock.elapsedRealtime() else 0L
-        val shouldAnalyze = hasSubscribers && (nowMs - lastEmitMs >= EMIT_INTERVAL_MS)
-        val readOnlySlice = if (shouldAnalyze) {
-            inputBuffer.asReadOnlyBuffer().order(ByteOrder.nativeOrder())
-        } else {
-            null
-        }
-
         val outputBuffer = replaceOutputBuffer(remaining)
         outputBuffer.put(inputBuffer)
         outputBuffer.flip()
 
-        if (readOnlySlice != null) {
-            lastEmitMs = nowMs
-            runCatching {
-                analyzePcmWindow(readOnlySlice, readOnlySlice.position(), readOnlySlice.remaining())
-            }
+        // Solo ejecutamos el análisis FFT cuando hay un observador activo (ej. NowPlayingScreen abierto
+        // con el visualizador activado). Leemos directamente de outputBuffer (ya en ByteOrder nativo)
+        // con lecturas absolutas para evitar asReadOnlyBuffer() y boxing en el hilo de audio.
+        val hasSubscribers = _spectrumFlow.subscriptionCount.value > 0
+        if (!hasSubscribers) return
+
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastEmitMs < EMIT_INTERVAL_MS) return
+
+        lastEmitMs = nowMs
+        try {
+            analyzePcmWindow(outputBuffer, 0, remaining)
+        } catch (_: Throwable) {
+            // Nunca interrumpir el flujo PCM passthrough hacia DefaultAudioSink
         }
     }
 
     override fun onFlush() {
-        resetLevels()
+        clearInternalDspState()
+        _spectrumFlow.value = AudioSpectrumSnapshot.EMPTY
     }
 
     override fun onReset() {
-        resetLevels()
+        clearInternalDspState()
+        _spectrumFlow.value = AudioSpectrumSnapshot.EMPTY
     }
 
     /**
@@ -145,6 +156,19 @@ class ZuneSpectrumAudioProcessor @Inject constructor() : BaseAudioProcessor() {
         _spectrumFlow.value = AudioSpectrumSnapshot.EMPTY
     }
 
+    private fun clearInternalDspState() {
+        pendingResetOnAudioThread = false
+        lastEmitMs = 0L
+        smoothedBass = 0f
+        smoothedLowMid = 0f
+        smoothedMid = 0f
+        smoothedHighMid = 0f
+        smoothedOverall = 0f
+        smoothedBands.fill(0f)
+        fftReal.fill(0f)
+        fftImag.fill(0f)
+    }
+
     private fun analyzePcmWindow(buffer: ByteBuffer, startPos: Int, byteCount: Int) {
         if (pendingResetOnAudioThread) {
             pendingResetOnAudioThread = false
@@ -154,6 +178,8 @@ class ZuneSpectrumAudioProcessor @Inject constructor() : BaseAudioProcessor() {
             smoothedHighMid = 0f
             smoothedOverall = 0f
             smoothedBands.fill(0f)
+            fftReal.fill(0f)
+            fftImag.fill(0f)
         }
 
         val format = inputAudioFormat
@@ -293,11 +319,11 @@ class ZuneSpectrumAudioProcessor @Inject constructor() : BaseAudioProcessor() {
         }
 
         var len = 2
+        var stage = 0
         while (len <= n) {
             val halfLen = len shr 1
-            val angleStep = (-2.0 * PI / len)
-            val wStepR = cos(angleStep).toFloat()
-            val wStepI = sin(angleStep).toFloat()
+            val wStepR = stageCos[stage]
+            val wStepI = stageSin[stage]
 
             var start = 0
             while (start < n) {
@@ -321,11 +347,13 @@ class ZuneSpectrumAudioProcessor @Inject constructor() : BaseAudioProcessor() {
                 start += len
             }
             len = len shl 1
+            stage++
         }
     }
 
     companion object {
         private const val FFT_SIZE = 256
+        private const val FFT_STAGES = 8
         private const val BAND_COUNT = 8
         private const val EMIT_INTERVAL_MS = 28L
         private const val ATTACK_ALPHA = 0.58f
