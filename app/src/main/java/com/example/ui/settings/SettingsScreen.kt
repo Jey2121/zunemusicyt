@@ -2,7 +2,6 @@ package com.example.ui.settings
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,35 +20,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Login
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Gradient
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.HighQuality
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.SwipeDown
-import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.Waves
-import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -69,8 +50,8 @@ import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.ui.components.ZuneLogoMark
 import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneBodyFontFamily
+import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZuneMonoFontFamily
-import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 import com.example.ui.theme.ZuneThemeMode
 
@@ -85,7 +66,6 @@ data class SettingsCallbacks(
     val onSetOfflineMode: (Boolean) -> Unit,
     val onSetAccentColor: (ZuneAccentColor) -> Unit,
     val onSetThemeMode: (ZuneThemeMode) -> Unit,
-    val onSetCoverGradient: (Boolean) -> Unit,
     val onSetReactiveVisualizer: (Boolean) -> Unit,
     val onSetCrossfadeSeconds: (Int) -> Unit,
     val onSetAudioQuality: (AudioQualityPreset) -> Unit,
@@ -94,7 +74,6 @@ data class SettingsCallbacks(
     val onSetAnimationsEnabled: (Boolean) -> Unit,
     val onSetAnimationSpeedMultiplier: (Float) -> Unit,
     val onSetFloatingLyrics: (Boolean) -> Unit,
-    val onSetCanvasVisuals: (Boolean) -> Unit,
     val onSetShowPlayerTopBar: (Boolean) -> Unit,
     val onSetShowPlayerBottomBar: (Boolean) -> Unit,
     val onSetSwipeRightAction: (TrackSwipeAction) -> Unit,
@@ -104,7 +83,8 @@ data class SettingsCallbacks(
 )
 
 /**
- * Pantalla de Ajustes editorial Zune (`SettingsScreen`) 100% conectada a `ZunePreferencesDataStore`.
+ * Pantalla de Configuración editorial minimalista Zune (`SettingsScreen`),
+ * sin tarjetas contenedoras, con secciones numeradas y divisores sutiles.
  */
 @Composable
 fun SettingsScreen(
@@ -113,23 +93,12 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
-    val context = LocalContext.current
 
     val accentName = when (preferences.accentColor) {
         ZuneAccentColor.MAGENTA -> stringResource(R.string.settings_accent_magenta)
         ZuneAccentColor.CORAL -> stringResource(R.string.settings_accent_coral)
         ZuneAccentColor.ORANGE -> stringResource(R.string.settings_accent_orange)
         ZuneAccentColor.GRAY -> stringResource(R.string.settings_accent_gray)
-    }
-    val themeDescription = when (preferences.themeMode) {
-        ZuneThemeMode.LIGHT -> stringResource(R.string.settings_theme_light_desc)
-        ZuneThemeMode.SLATE -> stringResource(R.string.settings_theme_slate_desc)
-        ZuneThemeMode.AMOLED -> stringResource(R.string.settings_theme_amoled_desc)
-    }
-    val qualityDescription = when (preferences.audioQuality) {
-        AudioQualityPreset.LOW -> stringResource(R.string.settings_quality_low_desc)
-        AudioQualityPreset.NORMAL -> stringResource(R.string.settings_quality_normal_desc)
-        AudioQualityPreset.HIGH -> stringResource(R.string.settings_quality_high_desc)
     }
 
     Box(
@@ -144,86 +113,66 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .widthIn(max = 640.dp)
         ) {
-            // Header contextual fijo con botón circular Atrás, título "Settings" y línea gradiente Zune
+            // Encabezado editorial Zune: "← Biblioteca" + título grande ligero "Configuración" + divisor fino
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.background)
                     .statusBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(top = 12.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(top = 6.dp, bottom = 14.dp)
             ) {
                 Row(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = callbacks.onBack)
+                        .padding(end = 12.dp)
+                        .testTag("settings_back_button"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = callbacks.onBack)
-                            .testTag("settings_back_button"),
-                        shape = CircleShape,
-                        color = if (zuneColors.isDark) {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        } else {
-                            Color(0xFFF3F4F6)
-                        }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.content_desc_back),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.content_desc_back),
+                        tint = zuneColors.mutedMeta,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
-                        text = stringResource(R.string.settings_title),
+                        text = stringResource(R.string.settings_back_library),
                         fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 31.sp,
-                        letterSpacing = (-0.5).sp,
-                        color = MaterialTheme.colorScheme.onBackground
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp,
+                        color = zuneColors.mutedMeta
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.5.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    ZunePalette.Magenta,
-                                    ZunePalette.Coral,
-                                    ZunePalette.Orange
-                                )
-                            )
-                        )
+                Text(
+                    text = stringResource(R.string.settings_title),
+                    fontFamily = ZuneEditorialTitleFamily,
+                    fontWeight = FontWeight.Light,
+                    fontSize = 38.sp,
+                    lineHeight = 42.sp,
+                    letterSpacing = (-1.0).sp,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
             }
+
+            SettingsSectionDivider()
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = 8.dp,
-                    bottom = 32.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                contentPadding = PaddingValues(bottom = 32.dp)
             ) {
-                // 1. Cuenta YTMusic
+                // 01 · CUENTA YTMUSIC
                 item(key = "section_account", contentType = "settings_account_section") {
-                    SettingsSectionGroup(title = stringResource(R.string.settings_section_account)) {
-                        AccountYtMusicCard(
+                    SettingsSectionGroup(
+                        number = "01",
+                        title = stringResource(R.string.settings_section_account)
+                    ) {
+                        AccountYtMusicSectionContent(
                             preferences = preferences,
                             onSignIn = callbacks.onSignIn,
                             onSwitchAccount = callbacks.onSwitchAccount,
@@ -231,274 +180,188 @@ fun SettingsScreen(
                             onSetOfflineMode = callbacks.onSetOfflineMode
                         )
                     }
+                    SettingsSectionDivider()
                 }
 
-                // 2. Personalización y Apariencia
+                // 02 · APARIENCIA
                 item(key = "section_appearance", contentType = "settings_appearance_section") {
-                    SettingsSectionGroup(title = stringResource(R.string.settings_section_appearance)) {
-                        SettingsCardContainer {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Palette,
-                                    contentDescription = null,
-                                    tint = zuneColors.mutedMeta,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_accent_title),
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = accentName,
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.sp,
-                                        color = zuneColors.mutedMeta
-                                    )
-                                }
-                                AccentSwatchSelector(
-                                    selected = preferences.accentColor,
-                                    onSelect = callbacks.onSetAccentColor
-                                )
-                            }
-
-                            SettingsCardDivider()
-
+                    SettingsSectionGroup(
+                        number = "02",
+                        title = stringResource(R.string.settings_section_appearance)
+                    ) {
+                        // Color de acento + 4 círculos con aro activo
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Column(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.LightMode,
-                                            contentDescription = null,
-                                            tint = zuneColors.mutedMeta,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.settings_theme_title),
-                                            fontFamily = ZuneBodyFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 15.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    Text(
-                                        text = themeDescription,
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.sp,
-                                        color = zuneColors.mutedMeta
-                                    )
-                                }
-
-                                SettingsThreePillRow(
-                                    options = listOf(
-                                        ZuneThemeMode.AMOLED to stringResource(R.string.theme_amoled),
-                                        ZuneThemeMode.SLATE to stringResource(R.string.theme_slate),
-                                        ZuneThemeMode.LIGHT to stringResource(R.string.theme_light)
-                                    ),
-                                    selected = preferences.themeMode,
-                                    onSelect = callbacks.onSetThemeMode,
-                                    tagPrefix = "settings_theme"
+                                Text(
+                                    text = stringResource(R.string.settings_accent_title),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = accentName,
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 13.5.sp,
+                                    color = zuneColors.mutedMeta
                                 )
                             }
-
-                            SettingsCardDivider()
-
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.Gradient,
-                                title = stringResource(R.string.settings_cover_gradient_title),
-                                subtitle = stringResource(R.string.settings_cover_gradient_subtitle),
-                                checked = preferences.coverGradientEnabled,
-                                onCheckedChange = callbacks.onSetCoverGradient,
-                                testTag = "settings_cover_gradient_switch"
-                            )
-
-                            SettingsCardDivider()
-
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.Waves,
-                                title = stringResource(R.string.settings_visualizer_title),
-                                subtitle = stringResource(R.string.settings_visualizer_subtitle),
-                                checked = preferences.reactiveVisualizerEnabled,
-                                onCheckedChange = callbacks.onSetReactiveVisualizer,
-                                testTag = "settings_reactive_visualizer_switch"
+                            AccentSwatchSelector(
+                                selected = preferences.accentColor,
+                                onSelect = callbacks.onSetAccentColor
                             )
                         }
+
+                        // Tema de interfaz + 3 píldoras (AMOLED, Pizarra, Claro)
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_theme_title),
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            SettingsThreePillRow(
+                                options = listOf(
+                                    ZuneThemeMode.AMOLED to stringResource(R.string.theme_amoled),
+                                    ZuneThemeMode.SLATE to stringResource(R.string.theme_slate),
+                                    ZuneThemeMode.LIGHT to stringResource(R.string.theme_light)
+                                ),
+                                selected = preferences.themeMode,
+                                onSelect = callbacks.onSetThemeMode,
+                                tagPrefix = "settings_theme"
+                            )
+                        }
+
+                        // Visualizador reactivo Zune
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_visualizer_title),
+                            subtitle = stringResource(R.string.settings_visualizer_subtitle),
+                            checked = preferences.reactiveVisualizerEnabled,
+                            onCheckedChange = callbacks.onSetReactiveVisualizer,
+                            testTag = "settings_reactive_visualizer_switch"
+                        )
                     }
+                    SettingsSectionDivider()
                 }
 
-                // 3. Reproducción
+                // 03 · REPRODUCCIÓN
                 item(key = "section_playback", contentType = "settings_playback_section") {
-                    SettingsSectionGroup(title = stringResource(R.string.settings_section_playback)) {
-                        SettingsCardContainer {
-                            Column(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    SettingsSectionGroup(
+                        number = "03",
+                        title = stringResource(R.string.settings_section_playback)
+                    ) {
+                        // Fundido cruzado
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.GraphicEq,
-                                            contentDescription = null,
-                                            tint = zuneColors.mutedMeta,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.settings_crossfade_title),
-                                            fontFamily = ZuneBodyFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 15.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    Text(
-                                        text = stringResource(
-                                            R.string.settings_crossfade_value,
-                                            preferences.crossfadeSeconds
-                                        ),
-                                        fontFamily = ZuneMonoFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.5.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.testTag("settings_crossfade_value")
-                                    )
-                                }
-
-                                CrossfadeGradientSlider(
-                                    seconds = preferences.crossfadeSeconds,
-                                    onSecondsChange = callbacks.onSetCrossfadeSeconds
+                                Text(
+                                    text = stringResource(R.string.settings_crossfade_title),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onBackground
                                 )
-                            }
-
-                            SettingsCardDivider()
-
-                            Column(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.HighQuality,
-                                            contentDescription = null,
-                                            tint = zuneColors.mutedMeta,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.settings_quality_title),
-                                            fontFamily = ZuneBodyFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 15.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    Text(
-                                        text = qualityDescription,
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 12.5.sp,
-                                        color = zuneColors.mutedMeta,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                SettingsThreePillRow(
-                                    options = listOf(
-                                        AudioQualityPreset.LOW to stringResource(R.string.settings_quality_low),
-                                        AudioQualityPreset.NORMAL to stringResource(R.string.settings_quality_normal),
-                                        AudioQualityPreset.HIGH to stringResource(R.string.settings_quality_high)
+                                Text(
+                                    text = stringResource(
+                                        R.string.settings_crossfade_value,
+                                        preferences.crossfadeSeconds
                                     ),
-                                    selected = preferences.audioQuality,
-                                    onSelect = callbacks.onSetAudioQuality,
-                                    tagPrefix = "settings_quality"
+                                    fontFamily = ZuneMonoFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.testTag("settings_crossfade_value")
                                 )
                             }
 
-                            SettingsCardDivider()
-
-                            SettingsSwitchRow(
-                                icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                                title = stringResource(R.string.settings_gapless_title),
-                                subtitle = stringResource(R.string.settings_gapless_subtitle),
-                                checked = preferences.gaplessPlayback,
-                                onCheckedChange = callbacks.onSetGaplessPlayback,
-                                testTag = "settings_gapless_switch"
-                            )
-
-                            SettingsCardDivider()
-
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.Lyrics,
-                                title = stringResource(R.string.settings_synced_lyrics_title),
-                                subtitle = stringResource(R.string.settings_synced_lyrics_subtitle),
-                                checked = preferences.syncedLyricsEnabled,
-                                onCheckedChange = callbacks.onSetSyncedLyrics,
-                                testTag = "settings_synced_lyrics_switch"
-                            )
-
-                            SettingsCardDivider()
-
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.Subtitles,
-                                title = stringResource(R.string.settings_lyrics_floating_title),
-                                subtitle = stringResource(R.string.settings_lyrics_floating_subtitle),
-                                checked = preferences.floatingLyricsEnabled,
-                                onCheckedChange = callbacks.onSetFloatingLyrics,
-                                testTag = "settings_floating_lyrics_switch"
-                            )
-
-                            SettingsCardDivider()
-
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.Movie,
-                                title = stringResource(R.string.settings_lyrics_canvas_title),
-                                subtitle = stringResource(R.string.settings_lyrics_canvas_subtitle),
-                                checked = preferences.canvasVisualsEnabled,
-                                onCheckedChange = callbacks.onSetCanvasVisuals,
-                                testTag = "settings_lyrics_canvas_switch"
+                            CrossfadeGradientSlider(
+                                seconds = preferences.crossfadeSeconds,
+                                onSecondsChange = callbacks.onSetCrossfadeSeconds
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
+                        // Calidad de audio + OPUS / AAC + 3 píldoras (Baja, Normal, Alta)
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_quality_title),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_quality_codec_label),
+                                    fontFamily = ZuneMonoFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 12.sp,
+                                    letterSpacing = 0.4.sp,
+                                    color = zuneColors.mutedMeta
+                                )
+                            }
 
+                            SettingsThreePillRow(
+                                options = listOf(
+                                    AudioQualityPreset.LOW to stringResource(R.string.settings_quality_low),
+                                    AudioQualityPreset.NORMAL to stringResource(R.string.settings_quality_normal),
+                                    AudioQualityPreset.HIGH to stringResource(R.string.settings_quality_high)
+                                ),
+                                selected = preferences.audioQuality,
+                                onSelect = callbacks.onSetAudioQuality,
+                                tagPrefix = "settings_quality"
+                            )
+                        }
+
+                        SettingsSubtleInnerDivider()
+
+                        // Reproducción sin pausas
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_gapless_title),
+                            subtitle = stringResource(R.string.settings_gapless_subtitle),
+                            checked = preferences.gaplessPlayback,
+                            onCheckedChange = callbacks.onSetGaplessPlayback,
+                            testTag = "settings_gapless_switch"
+                        )
+
+                        // Letras sincronizadas
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_synced_lyrics_title),
+                            subtitle = stringResource(R.string.settings_synced_lyrics_subtitle),
+                            checked = preferences.syncedLyricsEnabled,
+                            onCheckedChange = callbacks.onSetSyncedLyrics,
+                            testTag = "settings_synced_lyrics_switch"
+                        )
+
+                        // Letras flotantes
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_lyrics_floating_title),
+                            subtitle = stringResource(R.string.settings_lyrics_floating_subtitle),
+                            checked = preferences.floatingLyricsEnabled,
+                            onCheckedChange = callbacks.onSetFloatingLyrics,
+                            testTag = "settings_floating_lyrics_switch"
+                        )
+
+                        SettingsSubtleInnerDivider()
+
+                        // Animaciones y velocidad de animación (editorial sin tarjetas)
                         SettingsAnimationSpeedSection(
                             animationsEnabled = preferences.animationsEnabled,
                             animationSpeedMultiplier = preferences.animationSpeedMultiplier,
@@ -506,179 +369,183 @@ fun SettingsScreen(
                             onSetAnimationSpeedMultiplier = callbacks.onSetAnimationSpeedMultiplier
                         )
                     }
+                    SettingsSectionDivider()
                 }
 
-                // 4. Diseño del reproductor (Mini-wireframes Barra superior & Barra inferior)
+                // 04 · DISEÑO DEL REPRODUCTOR
                 item(key = "section_player_layout", contentType = "settings_player_layout_section") {
-                    SettingsSectionGroup(title = stringResource(R.string.settings_section_layout)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SettingsCardContainer {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_topbar_title),
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    ZuneSettingsSwitch(
-                                        checked = preferences.showPlayerTopBar,
-                                        onCheckedChange = callbacks.onSetShowPlayerTopBar,
-                                        testTag = "settings_player_topbar_switch"
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_topbar_subtitle),
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.sp,
-                                        lineHeight = 19.sp,
-                                        color = zuneColors.mutedMeta,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    PlayerTopBarWireframe(enabled = preferences.showPlayerTopBar)
-                                }
+                    SettingsSectionGroup(
+                        number = "04",
+                        title = stringResource(R.string.settings_section_layout)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { callbacks.onSetShowPlayerTopBar(!preferences.showPlayerTopBar) },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_topbar_title),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ZuneSettingsSwitch(
+                                    checked = preferences.showPlayerTopBar,
+                                    onCheckedChange = callbacks.onSetShowPlayerTopBar,
+                                    testTag = "settings_player_topbar_switch"
+                                )
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_topbar_subtitle),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 19.sp,
+                                    color = zuneColors.mutedMeta,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                PlayerTopBarWireframe(enabled = preferences.showPlayerTopBar)
+                            }
+                        }
 
-                            SettingsCardContainer {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_bottombar_title),
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    ZuneSettingsSwitch(
-                                        checked = preferences.showPlayerBottomBar,
-                                        onCheckedChange = callbacks.onSetShowPlayerBottomBar,
-                                        testTag = "settings_player_bottombar_switch"
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.settings_bottombar_subtitle),
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.sp,
-                                        lineHeight = 19.sp,
-                                        color = zuneColors.mutedMeta,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    PlayerBottomBarWireframe(enabled = preferences.showPlayerBottomBar)
-                                }
+                        SettingsSubtleInnerDivider()
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { callbacks.onSetShowPlayerBottomBar(!preferences.showPlayerBottomBar) },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_bottombar_title),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ZuneSettingsSwitch(
+                                    checked = preferences.showPlayerBottomBar,
+                                    onCheckedChange = callbacks.onSetShowPlayerBottomBar,
+                                    testTag = "settings_player_bottombar_switch"
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_bottombar_subtitle),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 19.sp,
+                                    color = zuneColors.mutedMeta,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                PlayerBottomBarWireframe(enabled = preferences.showPlayerBottomBar)
                             }
                         }
                     }
+                    SettingsSectionDivider()
                 }
 
-                // 6. Gestos
+                // 05 · GESTOS
                 item(key = "section_gestures", contentType = "settings_gestures_section") {
-                    SettingsSectionGroup(title = stringResource(R.string.settings_section_gestures)) {
-                        SettingsCardContainer {
-                            Column(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                    SettingsSectionGroup(
+                        number = "05",
+                        title = stringResource(R.string.settings_section_gestures)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = stringResource(R.string.settings_swipe_right_title),
                                     fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(
                                     text = stringResource(R.string.settings_swipe_right_subtitle),
                                     fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 13.5.sp,
                                     color = zuneColors.mutedMeta
                                 )
-                                GestureSwipeWireframe(
-                                    isRightSwipe = true,
-                                    action = preferences.swipeRightAction
-                                )
-                                SwipeActionDropdownButton(
-                                    selectedAction = preferences.swipeRightAction,
-                                    onSelectAction = callbacks.onSetSwipeRightAction,
-                                    testTag = "settings_swipe_right_selector"
-                                )
                             }
+                            GestureSwipeWireframe(
+                                isRightSwipe = true,
+                                action = preferences.swipeRightAction
+                            )
+                            SwipeActionDropdownButton(
+                                selectedAction = preferences.swipeRightAction,
+                                onSelectAction = callbacks.onSetSwipeRightAction,
+                                testTag = "settings_swipe_right_selector"
+                            )
+                        }
 
-                            SettingsCardDivider()
+                        SettingsSubtleInnerDivider()
 
-                            Column(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = stringResource(R.string.settings_swipe_left_title),
                                     fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    color = MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(
                                     text = stringResource(R.string.settings_swipe_left_subtitle),
                                     fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 13.5.sp,
                                     color = zuneColors.mutedMeta
                                 )
-                                GestureSwipeWireframe(
-                                    isRightSwipe = false,
-                                    action = preferences.swipeLeftAction
-                                )
-                                SwipeActionDropdownButton(
-                                    selectedAction = preferences.swipeLeftAction,
-                                    onSelectAction = callbacks.onSetSwipeLeftAction,
-                                    testTag = "settings_swipe_left_selector"
-                                )
                             }
-
-                            SettingsCardDivider()
-
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.SwipeDown,
-                                title = stringResource(R.string.settings_swipe_dismiss_title),
-                                subtitle = stringResource(R.string.settings_swipe_dismiss_subtitle),
-                                checked = preferences.swipeDownToDismissPlayer,
-                                onCheckedChange = callbacks.onSetSwipeDownToDismiss,
-                                testTag = "settings_swipe_dismiss_switch"
+                            GestureSwipeWireframe(
+                                isRightSwipe = false,
+                                action = preferences.swipeLeftAction
                             )
-
-                            SettingsCardDivider()
-
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.TouchApp,
-                                title = stringResource(R.string.settings_swipe_open_title),
-                                subtitle = stringResource(R.string.settings_swipe_open_subtitle),
-                                checked = preferences.swipeUpMiniPlayerToOpen,
-                                onCheckedChange = callbacks.onSetSwipeUpToOpen,
-                                testTag = "settings_swipe_open_switch"
+                            SwipeActionDropdownButton(
+                                selectedAction = preferences.swipeLeftAction,
+                                onSelectAction = callbacks.onSetSwipeLeftAction,
+                                testTag = "settings_swipe_left_selector"
                             )
                         }
+
+                        SettingsSubtleInnerDivider()
+
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_swipe_dismiss_title),
+                            subtitle = stringResource(R.string.settings_swipe_dismiss_subtitle),
+                            checked = preferences.swipeDownToDismissPlayer,
+                            onCheckedChange = callbacks.onSetSwipeDownToDismiss,
+                            testTag = "settings_swipe_dismiss_switch"
+                        )
+
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_swipe_open_title),
+                            subtitle = stringResource(R.string.settings_swipe_open_subtitle),
+                            checked = preferences.swipeUpMiniPlayerToOpen,
+                            onCheckedChange = callbacks.onSetSwipeUpToOpen,
+                            testTag = "settings_swipe_open_switch"
+                        )
                     }
                 }
 
@@ -691,7 +558,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun AccountYtMusicCard(
+private fun AccountYtMusicSectionContent(
     preferences: ZuneUserPreferences,
     onSignIn: () -> Unit,
     onSwitchAccount: () -> Unit,
@@ -701,50 +568,16 @@ private fun AccountYtMusicCard(
     val zuneColors = ZuneTheme.colors
     val context = LocalContext.current
     val isSignedIn = preferences.isSignedIn
-    val zuneGradient = remember {
-        Brush.horizontalGradient(
-            colors = listOf(
-                ZunePalette.Magenta,
-                ZunePalette.Coral,
-                ZunePalette.Orange
-            )
-        )
-    }
 
-    val cardColor = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    } else {
-        Color.White
-    }
-    val cardBorderColor = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.outlineVariant
-    } else {
-        Color(0xFFE7E8EC)
-    }
-    val dividerColor = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f)
-    } else {
-        Color(0xFFECEEF2)
-    }
-    val neutralPillFill = if (zuneColors.isDark) {
+    val avatarBackground = if (zuneColors.isDark) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
-        Color(0xFFF3F4F6)
+        Color(0xFFF5F5F7)
     }
-    val signOutPillFill = if (zuneColors.isDark) {
-        ZunePalette.Magenta.copy(alpha = 0.16f)
+    val outlineBorder = if (zuneColors.isDark) {
+        MaterialTheme.colorScheme.outlineVariant
     } else {
-        zuneColors.softPink
-    }
-    val signOutContentColor = if (zuneColors.isDark) {
-        Color(0xFFFF79B8)
-    } else {
-        ZunePalette.DeepMagenta
-    }
-    val switchIconTint = if (zuneColors.isDark) {
-        Color(0xFFFF79B8)
-    } else {
-        ZunePalette.DeepMagenta
+        Color(0xFFE8E2E6)
     }
 
     val displayName = if (isSignedIn) {
@@ -758,268 +591,160 @@ private fun AccountYtMusicCard(
         stringResource(R.string.settings_account_guest_subtitle)
     }
 
-    Surface(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("settings_account_ytmusic_card"),
-        shape = RoundedCornerShape(24.dp),
-        color = cardColor,
-        border = BorderStroke(1.dp, cardBorderColor)
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Franja superior con gradiente Zune siguiendo las esquinas redondeadas
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .background(zuneGradient)
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(avatarBackground),
+                contentAlignment = Alignment.Center
             ) {
-                // Bloque de perfil: avatar circular con aro gradiente Zune + nombre y correo
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Box(
+                ZuneLogoMark(size = 24.dp)
+                if (isSignedIn && preferences.userAvatarUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(preferences.userAvatarUrl)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = displayName,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(58.dp)
+                            .fillMaxSize()
                             .clip(CircleShape)
-                            .background(
-                                if (zuneColors.isDark) {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                } else {
-                                    Color.White
-                                }
-                            )
-                            .border(
-                                width = 2.4.dp,
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        ZunePalette.Magenta,
-                                        ZunePalette.Coral,
-                                        ZunePalette.Orange
-                                    )
-                                ),
-                                shape = CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ZuneLogoMark(size = 30.dp)
-                        if (isSignedIn && preferences.userAvatarUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(preferences.userAvatarUrl)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = displayName,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(3.5.dp)
-                                    .clip(CircleShape)
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = displayName,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
-                            letterSpacing = (-0.3).sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = displaySubtitle,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 14.sp,
-                            color = zuneColors.mutedMeta,
-                            maxLines = if (isSignedIn) 1 else 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Botones de acción tipo píldora
-                if (isSignedIn) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onSwitchAccount)
-                                .testTag("settings_switch_account_button"),
-                            shape = CircleShape,
-                            color = neutralPillFill
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Login,
-                                    contentDescription = null,
-                                    tint = switchIconTint,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_account_switch),
-                                    fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onSignOut)
-                                .testTag("settings_sign_out_button"),
-                            shape = CircleShape,
-                            color = signOutPillFill
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                    contentDescription = null,
-                                    tint = signOutContentColor,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_account_sign_out),
-                                    fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.5.sp,
-                                    color = signOutContentColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onSignIn)
-                            .testTag("settings_sign_in_button"),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Login,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_account_sign_in),
-                                fontFamily = ZuneBodyFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.5.sp,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                // Divisor interno sutil
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = dividerColor
-                )
-
-                // Fila Modo sin conexión integrada en la misma tarjeta
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onSetOfflineMode(!preferences.isOfflineMode) }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WifiOff,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_offline_title),
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_offline_subtitle),
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 13.5.sp,
-                            color = zuneColors.mutedMeta,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    ZuneSettingsSwitch(
-                        checked = preferences.isOfflineMode,
-                        onCheckedChange = onSetOfflineMode,
-                        testTag = "settings_offline_mode_switch"
                     )
                 }
             }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = displayName,
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    letterSpacing = (-0.2).sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = displaySubtitle,
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 13.5.sp,
+                    color = zuneColors.mutedMeta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!isSignedIn) {
+                Surface(
+                    modifier = Modifier
+                        .height(42.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onSignIn)
+                        .testTag("settings_sign_in_button"),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_account_sign_in),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
+
+        if (isSignedIn) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onSwitchAccount)
+                        .testTag("settings_switch_account_button"),
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, outlineBorder)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_account_switch),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onSignOut)
+                        .testTag("settings_sign_out_button"),
+                    shape = CircleShape,
+                    color = zuneColors.softPink
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_account_sign_out),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings_offline_title),
+            subtitle = stringResource(R.string.settings_offline_subtitle),
+            checked = preferences.isOfflineMode,
+            onCheckedChange = onSetOfflineMode,
+            testTag = "settings_offline_mode_switch"
+        )
     }
 }
 
@@ -1029,9 +754,10 @@ private fun SettingsScreenPreview() {
     ZuneTheme {
         SettingsScreen(
             preferences = ZuneUserPreferences(
-                isSignedIn = true,
-                userName = "Mateo Ríos",
-                userEmail = "mateo.rios@zune.fm"
+                isSignedIn = false,
+                crossfadeSeconds = 6,
+                audioQuality = AudioQualityPreset.HIGH,
+                reactiveVisualizerEnabled = true
             ),
             callbacks = SettingsCallbacks(
                 onBack = {},
@@ -1041,7 +767,6 @@ private fun SettingsScreenPreview() {
                 onSetOfflineMode = {},
                 onSetAccentColor = {},
                 onSetThemeMode = {},
-                onSetCoverGradient = {},
                 onSetReactiveVisualizer = {},
                 onSetCrossfadeSeconds = {},
                 onSetAudioQuality = {},
@@ -1050,7 +775,6 @@ private fun SettingsScreenPreview() {
                 onSetAnimationsEnabled = {},
                 onSetAnimationSpeedMultiplier = {},
                 onSetFloatingLyrics = {},
-                onSetCanvasVisuals = {},
                 onSetShowPlayerTopBar = {},
                 onSetShowPlayerBottomBar = {},
                 onSetSwipeRightAction = {},

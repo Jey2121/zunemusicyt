@@ -32,14 +32,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +54,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +85,7 @@ import coil3.compose.AsyncImage
 import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
+import com.example.data.repository.OfflineLibraryEntry
 import com.example.domain.model.Track
 import com.example.ui.components.SwipeableTrackRow
 import com.example.ui.components.executeTrackListSwipeAction
@@ -126,13 +133,30 @@ fun MoodPlaylistDetailScreen(
     onSkipNext: () -> Unit,
     @Suppress("UNUSED_PARAMETER")
     onSkipPrevious: () -> Unit = {},
+    downloadedEntries: List<OfflineLibraryEntry> = emptyList(),
+    onDeletePlaylistDownloads: (playlistTitle: String, trackIds: List<String>) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
+    var showPlaylistOptionsMenu by remember { mutableStateOf(false) }
+    var showDeletePlaylistDownloadsDialog by remember { mutableStateOf(false) }
     val isPlaylistSaved = remember(state.playlist, state.title, playlists) {
         findSavedPlaylistInLibrary(state, playlists) != null
+    }
+    val downloadedById = remember(downloadedEntries) {
+        downloadedEntries.associate { it.track.id to it.track.id }
+    }
+    val downloadedByVideoId = remember(downloadedEntries) {
+        downloadedEntries.mapNotNull { entry ->
+            entry.track.videoId?.let { vid -> vid to entry.track.id }
+        }.toMap()
+    }
+    val downloadedIdsInPlaylist = remember(state.tracks, downloadedById, downloadedByVideoId) {
+        state.tracks.mapNotNull { track ->
+            downloadedById[track.id] ?: track.videoId?.let { downloadedByVideoId[it] }
+        }.distinct()
     }
     val keyedTracks = remember(state.tracks) {
         state.tracks.withOccurrenceKeys("mood_pl_track") { it.id }
@@ -200,6 +224,7 @@ fun MoodPlaylistDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
@@ -218,6 +243,56 @@ fun MoodPlaylistDetailScreen(
                                     contentDescription = stringResource(R.string.content_desc_back),
                                     tint = MaterialTheme.colorScheme.onBackground
                                 )
+                            }
+                        }
+
+                        if (downloadedIdsInPlaylist.isNotEmpty()) {
+                            Box {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                                    border = BorderStroke(1.dp, zuneColors.hairlineDivider)
+                                ) {
+                                    IconButton(
+                                        onClick = { showPlaylistOptionsMenu = true },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("mood_playlist_options_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = stringResource(R.string.content_desc_more_options),
+                                            tint = MaterialTheme.colorScheme.onBackground
+                                        )
+                                    }
+                                }
+
+                                DropdownMenu(
+                                    expanded = showPlaylistOptionsMenu,
+                                    onDismissRequest = { showPlaylistOptionsMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.delete_playlist_downloads_option),
+                                                fontFamily = ZuneBodyFontFamily,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        onClick = {
+                                            showPlaylistOptionsMenu = false
+                                            showDeletePlaylistDownloadsDialog = true
+                                        },
+                                        modifier = Modifier.testTag("mood_playlist_delete_downloads_option")
+                                    )
+                                }
                             }
                         }
                     }
@@ -379,6 +454,53 @@ fun MoodPlaylistDetailScreen(
             onSelectPlaylist = { playlist -> onAddTrackToPlaylist(playlist, targetTrack) },
             onCreateNewPlaylist = { showCreatePlaylistSheet = true },
             onDismiss = { pendingTrackForPlaylist = null }
+        )
+    }
+
+    if (showDeletePlaylistDownloadsDialog && downloadedIdsInPlaylist.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showDeletePlaylistDownloadsDialog = false },
+            modifier = Modifier.testTag("delete_playlist_downloads_confirm_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.delete_playlist_downloads_dialog_title),
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.delete_playlist_downloads_dialog_message),
+                    fontFamily = ZuneBodyFontFamily
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeletePlaylistDownloadsDialog = false
+                        onDeletePlaylistDownloads(state.title, downloadedIdsInPlaylist)
+                    },
+                    modifier = Modifier.testTag("delete_playlist_downloads_confirm_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.dialog_confirm_delete),
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeletePlaylistDownloadsDialog = false },
+                    modifier = Modifier.testTag("delete_playlist_downloads_cancel_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.dialog_cancel),
+                        fontFamily = ZuneBodyFontFamily
+                    )
+                }
+            }
         )
     }
 }

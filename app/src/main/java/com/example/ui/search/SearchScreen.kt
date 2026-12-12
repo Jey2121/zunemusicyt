@@ -1,7 +1,14 @@
 package com.example.ui.search
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,26 +22,29 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -45,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,14 +65,20 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 import com.example.R
 import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.repository.HybridPlaylist
@@ -69,6 +86,7 @@ import com.example.data.repository.MoodPlaylistItem
 import com.example.domain.model.Track
 import com.example.ui.components.SwipeableTrackRow
 import com.example.ui.components.executeTrackListSwipeAction
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
 import com.example.ui.home.CreateHybridPlaylistSheet
@@ -79,6 +97,9 @@ import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
+import com.example.ui.theme.ZuneThemeMode
+import java.util.Locale
+import kotlinx.coroutines.launch
 
 /**
  * Pantalla de Búsqueda Zune (`SearchScreen`) organizada por 4 categorías instantáneas:
@@ -130,8 +151,51 @@ fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
+
+    val voicePrompt = stringResource(R.string.search_voice_prompt)
+    val voiceUnavailableMessage = stringResource(R.string.search_voice_unavailable)
+    val voiceNoMatchMessage = stringResource(R.string.search_voice_no_match)
+
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spokenText = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spokenText.isNullOrEmpty()) {
+                keyboardController?.hide()
+                onQueryChange(spokenText)
+            } else {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(voiceNoMatchMessage)
+                }
+            }
+        }
+    }
+
+    val launchVoiceSearch: () -> Unit = {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, voicePrompt)
+        }
+        try {
+            keyboardController?.hide()
+            voiceSearchLauncher.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar(voiceUnavailableMessage)
+            }
+        }
+    }
 
     val activeTrackId = playback.currentTrack?.id
     val isPlaying = playback.isPlaying
@@ -141,6 +205,12 @@ fun SearchScreen(
         val message = statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         onClearStatusMessage()
+    }
+
+    LaunchedEffect(isOfflineMode) {
+        if (isOfflineMode && selectedFilter == SearchSourceFilter.SONGS) {
+            onSelectFilter(SearchSourceFilter.LOCAL)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -181,22 +251,22 @@ fun SearchScreen(
                     .widthIn(max = 640.dp)
                     .statusBarsPadding()
             ) {
-                // Encabezado + campo de búsqueda + chips categóricos
+                // Encabezado + barra de búsqueda con borde degradado Zune + filtros en píldora
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(top = 12.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             Surface(
                                 modifier = Modifier
@@ -205,13 +275,17 @@ fun SearchScreen(
                                     .clickable(onClick = onBack)
                                     .testTag("search_back_button"),
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                                color = if (zuneColors.isDark) {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                } else {
+                                    Color(0xFFF3F3F6)
+                                }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                         contentDescription = stringResource(R.string.content_desc_back),
-                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        tint = MaterialTheme.colorScheme.onBackground,
                                         modifier = Modifier.size(21.dp)
                                     )
                                 }
@@ -220,73 +294,19 @@ fun SearchScreen(
                             Text(
                                 text = stringResource(R.string.search_screen_title),
                                 fontFamily = ZuneBodyFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 30.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 29.sp,
                                 letterSpacing = (-0.5).sp,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.5.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(ZunePalette.Magenta, ZunePalette.Coral, ZunePalette.Orange)
-                                    )
-                                )
-                        )
-
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = onQueryChange,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester)
-                                .testTag("search_screen_input"),
-                            singleLine = true,
-                            shape = CircleShape,
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.home_search_hint),
-                                    fontFamily = ZuneBodyFontFamily,
-                                    fontSize = 14.sp,
-                                    color = zuneColors.mutedMeta
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            trailingIcon = {
-                                if (query.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { onQueryChange("") },
-                                        modifier = Modifier.testTag("search_clear_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = stringResource(R.string.content_desc_clear_search),
-                                            tint = zuneColors.mutedMeta
-                                        )
-                                    }
-                                }
-                            },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(
-                                onSearch = { keyboardController?.hide() }
-                            ),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                            )
+                        ZuneGradientSearchBar(
+                            query = query,
+                            onQueryChange = onQueryChange,
+                            onSearchSubmit = { keyboardController?.hide() },
+                            onVoiceSearchClick = launchVoiceSearch,
+                            focusRequester = focusRequester
                         )
                     }
 
@@ -304,6 +324,12 @@ fun SearchScreen(
                         }
                     )
                 }
+
+                HorizontalDivider(
+                    modifier = Modifier.fillMaxWidth(),
+                    thickness = 0.75.dp,
+                    color = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.75f else 0.65f)
+                )
 
                 if (query.isBlank()) {
                     SearchEmptySuggestionsPane(
@@ -432,6 +458,129 @@ fun SearchScreen(
     }
 }
 
+@Composable
+private fun ZuneGradientSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit,
+    onVoiceSearchClick: () -> Unit,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier
+) {
+    val zuneColors = ZuneTheme.colors
+    val zuneBorderGradient = remember {
+        Brush.horizontalGradient(
+            listOf(ZunePalette.Magenta, ZunePalette.Coral, ZunePalette.Orange)
+        )
+    }
+    val containerColor = when (zuneColors.themeMode) {
+        ZuneThemeMode.LIGHT -> MaterialTheme.colorScheme.background
+        ZuneThemeMode.SLATE -> MaterialTheme.colorScheme.surfaceContainerLow
+        ZuneThemeMode.AMOLED -> Color(0xFF0E0E12)
+    }
+    val micCircleBg = when (zuneColors.themeMode) {
+        ZuneThemeMode.LIGHT -> Color(0xFF141418)
+        ZuneThemeMode.SLATE -> Color(0xFF1E2029)
+        ZuneThemeMode.AMOLED -> Color(0xFF16161C)
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .border(width = 1.8.dp, brush = zuneBorderGradient, shape = CircleShape)
+            .padding(start = 18.dp, end = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(21.dp)
+        )
+
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (query.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.search_input_placeholder),
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 15.sp,
+                    color = zuneColors.mutedMeta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onBackground
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .testTag("search_screen_input")
+            )
+        }
+
+        if (query.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = { onQueryChange("") })
+                    .testTag("search_clear_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.content_desc_clear_search),
+                    tint = zuneColors.mutedMeta,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // Botón circular de búsqueda por voz con borde degradado Zune
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(micCircleBg)
+                .border(width = 1.5.dp, brush = zuneBorderGradient, shape = CircleShape)
+                .clickable(role = Role.Button, onClick = onVoiceSearchClick)
+                .testTag("search_voice_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Mic,
+                contentDescription = stringResource(R.string.content_desc_voice_search),
+                tint = zuneColors.accentMagenta,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+private data class QuickSuggestionChipItem(
+    val label: String,
+    val avatarUrl: String?
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchEmptySuggestionsPane(
@@ -442,64 +591,153 @@ private fun SearchEmptySuggestionsPane(
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
-    Column(
-        modifier = modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text(
-            text = stringResource(R.string.search_recent_suggestions),
-            fontFamily = ZuneBodyFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 13.sp,
-            letterSpacing = 0.6.sp,
-            color = zuneColors.mutedMeta
-        )
+    val isDark = zuneColors.isDark
 
-        val suggestionLabels = remember(quickSuggestions) {
-            (quickSuggestions.map { it.name } + listOf("Clubz", "Porter", "Lo-Fi", "Synthwave"))
-                .distinct()
-                .take(8)
+    val suggestionItems = remember(quickSuggestions, isOfflineMode) {
+        val fromLibrary = quickSuggestions
+            .filter { it.name.isNotBlank() }
+            .map { artist ->
+                val rawUrl = artist.avatarUrl?.trim().takeUnless { it.isNullOrBlank() }
+                val safeAvatar = if (isOfflineMode && rawUrl != null && rawUrl.startsWith("http", ignoreCase = true)) {
+                    null
+                } else {
+                    rawUrl
+                }
+                QuickSuggestionChipItem(label = artist.name.trim(), avatarUrl = safeAvatar)
+            }
+        val fallbackTerms = if (isOfflineMode) {
+            emptyList()
+        } else {
+            listOf("Clubz", "Porter", "Lo-Fi", "Synthwave")
+                .map { QuickSuggestionChipItem(label = it, avatarUrl = null) }
+        }
+        (fromLibrary + fallbackTerms)
+            .distinctBy { it.label.lowercase() }
+            .take(8)
+    }
+
+    val countLabel = if (suggestionItems.size == 1) {
+        stringResource(R.string.search_suggestions_count_one)
+    } else {
+        stringResource(R.string.search_suggestions_count_many, suggestionItems.size)
+    }
+
+    val chipBackground = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    } else {
+        Color(0xFFF6F6F9)
+    }
+    val chipBorder = if (isDark) {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+    } else {
+        Color(0xFFECEBEF)
+    }
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.search_recent_suggestions),
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 21.sp,
+                letterSpacing = (-0.4).sp,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+
+            if (suggestionItems.isNotEmpty()) {
+                Text(
+                    text = countLabel,
+                    fontFamily = ZuneMonoFontFamily,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 12.5.sp,
+                    color = zuneColors.mutedMeta,
+                    modifier = Modifier.testTag("search_suggestions_count")
+                )
+            }
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            suggestionLabels.forEach { term ->
-                Surface(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { onSelectSuggestion(term) }
-                        .testTag("search_suggestion_$term"),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Text(
-                        text = term,
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                    )
+        if (suggestionItems.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                suggestionItems.forEach { item ->
+                    val hasAvatar = !item.avatarUrl.isNullOrBlank()
+                    Surface(
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = { onSelectSuggestion(item.label) })
+                            .testTag("search_suggestion_${item.label}"),
+                        shape = CircleShape,
+                        color = chipBackground,
+                        border = BorderStroke(1.dp, chipBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                start = if (hasAvatar) 7.dp else 16.dp,
+                                end = 16.dp,
+                                top = if (hasAvatar) 6.dp else 10.dp,
+                                bottom = if (hasAvatar) 6.dp else 10.dp
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            if (hasAvatar) {
+                                AsyncImage(
+                                    model = rememberZuneImageRequest(
+                                        data = item.avatarUrl,
+                                        width = 30.dp
+                                    ),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                )
+                            }
+                            Text(
+                                text = item.label,
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.5.sp,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Text(
-            text = if (isOfflineMode && selectedFilter != SearchSourceFilter.LOCAL) {
-                stringResource(R.string.search_offline_notice)
-            } else {
-                stringResource(R.string.search_empty_prompt)
-            },
-            fontFamily = ZuneBodyFontFamily,
-            fontSize = 13.5.sp,
-            lineHeight = 20.sp,
-            color = zuneColors.mutedMeta
-        )
+        if (isOfflineMode && selectedFilter != SearchSourceFilter.LOCAL) {
+            Text(
+                text = stringResource(R.string.search_offline_notice),
+                fontFamily = ZuneBodyFontFamily,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                color = zuneColors.mutedMeta
+            )
+        } else if (suggestionItems.isEmpty()) {
+            Text(
+                text = stringResource(R.string.search_empty_prompt),
+                fontFamily = ZuneBodyFontFamily,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                color = zuneColors.mutedMeta
+            )
+        }
     }
 }
 

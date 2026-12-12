@@ -1461,23 +1461,17 @@ class HybridMusicRepository @Inject constructor(
                 "Ruta de descarga fuera del directorio offline"
             }
 
-            val requestBuilder = Request.Builder().url(stream.streamUrl)
             val downloadHeaders = stream.requestHeaders.ifEmpty {
                 youTubeMusicClient.buildPlaybackHeadersForUrl(stream.streamUrl, videoId = stream.videoId)
             }
-            downloadHeaders.forEach { (key, value) ->
-                requestBuilder.header(key, value)
-            }
-            val request = requestBuilder.build()
-
-            downloadClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Error HTTP ${response.code} al descargar audio offline")
-                }
-                val bodyStream = response.body.byteStream()
-                FileOutputStream(targetFile).use { output ->
-                    bodyStream.copyTo(output, bufferSize = 16 * 1024)
-                }
+            val downloader = ChunkedFileDownloader(downloadClient)
+            val downloaded = downloader.downloadFileChunked(
+                url = stream.streamUrl,
+                outputFile = targetFile,
+                headers = downloadHeaders
+            )
+            if (!downloaded) {
+                throw IllegalStateException("Error al descargar audio offline por bloques")
             }
 
             val fileSize = targetFile.length()
@@ -1506,6 +1500,21 @@ class HybridMusicRepository @Inject constructor(
             runCatching { File(existing.localFilePath).delete() }
             downloadedTrackDao.deleteById(trackId)
         }
+    }
+
+    /**
+     * Elimina los archivos locales descargados correspondientes a las pistas de una playlist,
+     * manteniendo la playlist en la biblioteca. Devuelve cuántos archivos fueron eliminados.
+     */
+    suspend fun deleteDownloadedTracksForPlaylist(trackIds: List<String>): Int = withContext(Dispatchers.IO) {
+        var deletedCount = 0
+        trackIds.distinct().forEach { trackId ->
+            if (downloadedTrackDao.getById(trackId) != null) {
+                deleteDownloadedTrack(trackId)
+                deletedCount += 1
+            }
+        }
+        deletedCount
     }
 
     /**

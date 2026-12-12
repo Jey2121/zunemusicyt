@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,9 +66,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -97,6 +96,7 @@ import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
+import com.example.ui.theme.ZuneThemeMode
 
 /**
  * Extensión virtualizada de [LazyListScope] para la pestaña 2 — Momentos:
@@ -322,19 +322,15 @@ fun LazyListScope.momentsTabItems(
                     },
                     contentType = { _, _ -> "moments_mood_row" }
                 ) { _, rowPair ->
-                    val isDark = ZuneTheme.colors.isDark
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         rowPair.forEach { mood ->
                             MoodPillCard(
                                 mood = mood,
-                                isDark = isDark,
-                                isLoading = false,
-                                isSelected = false,
                                 onClick = { onMoodClick(mood) },
                                 modifier = Modifier.weight(1f)
                             )
@@ -728,116 +724,107 @@ private fun buildMomentsGroupedSections(
 @Composable
 private fun MoodPillCard(
     mood: MoodMoment,
-    isDark: Boolean,
-    isLoading: Boolean,
-    isSelected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pillColor = Color(if (isDark) mood.pastelDarkHex else mood.pastelLightHex)
-    val shape = RoundedCornerShape(28.dp)
-    val primaryRequest = rememberZuneImageRequest(data = mood.primaryArtworkUri, width = 38.dp)
-    val secondaryRequest = rememberZuneImageRequest(data = mood.secondaryArtworkUri, width = 38.dp)
+    val zuneColors = ZuneTheme.colors
+    val themeMode = zuneColors.themeMode
+    val shape = RoundedCornerShape(16.dp)
+
+    val accentColor = remember(mood.id, mood.stripeColorArgb) {
+        val zuneStop = ((mood.id.hashCode() and 0x7FFFFFFF) % 100) / 99f
+        val zuneAnchor = lerp(ZunePalette.Magenta, ZunePalette.Orange, zuneStop)
+        val rawStripe = mood.stripeColorArgb?.takeIf { it != 0L }
+        if (rawStripe != null) {
+            val categoryColor = Color(0xFF000000L or (rawStripe and 0x00FFFFFFL))
+            lerp(categoryColor, zuneAnchor, 0.28f)
+        } else {
+            zuneAnchor
+        }
+    }
+
+    val accentStripeBrush = remember(accentColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                accentColor,
+                lerp(accentColor, ZunePalette.Orange, 0.35f)
+            )
+        )
+    }
+
+    val baseSurface = when (themeMode) {
+        ZuneThemeMode.LIGHT -> MaterialTheme.colorScheme.surfaceContainerLow
+        ZuneThemeMode.SLATE -> MaterialTheme.colorScheme.surfaceContainer
+        ZuneThemeMode.AMOLED -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val cardFill = remember(baseSurface, accentColor, themeMode) {
+        val tintFraction = when (themeMode) {
+            ZuneThemeMode.LIGHT -> 0.06f
+            ZuneThemeMode.SLATE -> 0.10f
+            ZuneThemeMode.AMOLED -> 0.08f
+        }
+        lerp(baseSurface, accentColor, tintFraction)
+    }
+    val cardBorder = remember(zuneColors.hairlineDivider, accentColor, themeMode) {
+        val borderFraction = when (themeMode) {
+            ZuneThemeMode.LIGHT -> 0.24f
+            ZuneThemeMode.SLATE -> 0.32f
+            ZuneThemeMode.AMOLED -> 0.38f
+        }
+        lerp(zuneColors.hairlineDivider, accentColor, borderFraction)
+    }
+    val ambientWashBrush = remember(accentColor, themeMode) {
+        val washAlpha = when (themeMode) {
+            ZuneThemeMode.LIGHT -> 0.06f
+            ZuneThemeMode.SLATE -> 0.10f
+            ZuneThemeMode.AMOLED -> 0.11f
+        }
+        Brush.horizontalGradient(
+            colors = listOf(
+                accentColor.copy(alpha = washAlpha),
+                Color.Transparent
+            )
+        )
+    }
 
     Surface(
         modifier = modifier
-            .height(72.dp)
+            .height(68.dp)
             .clip(shape)
             .clickable(onClick = onClick)
             .testTag("mood_card_${mood.id}"),
         shape = shape,
-        color = pillColor,
-        border = if (isSelected) {
-            BorderStroke(1.5.dp, ZunePalette.Magenta.copy(alpha = 0.7f))
-        } else {
-            BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-        }
+        color = cardFill,
+        border = BorderStroke(0.85.dp, cardBorder)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 15.dp, end = 10.dp),
+                .background(ambientWashBrush)
+                .padding(start = 12.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(32.dp)
+                    .clip(CircleShape)
+                    .background(accentStripeBrush)
+            )
+
             Text(
                 text = mood.title,
                 fontFamily = ZuneBodyFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.5.sp,
+                lineHeight = 18.sp,
+                letterSpacing = (-0.2).sp,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 6.dp)
+                modifier = Modifier.weight(1f)
             )
-
-            Box(
-                modifier = Modifier.size(width = 62.dp, height = 50.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset(x = 0.dp, y = 2.dp)
-                        .size(38.dp)
-                        .shadow(2.dp, CircleShape, clip = false)
-                        .clip(CircleShape)
-                ) {
-                    EditorialArtworkCanvas(
-                        styleIndex = mood.primaryStyleIndex,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    if (primaryRequest != null) {
-                        AsyncImage(
-                            model = primaryRequest,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = 0.dp, y = (-2).dp)
-                        .size(38.dp)
-                        .shadow(4.dp, CircleShape, clip = false)
-                        .clip(CircleShape)
-                        .border(1.5.dp, pillColor, CircleShape)
-                ) {
-                    EditorialArtworkCanvas(
-                        styleIndex = mood.secondaryStyleIndex,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    if (secondaryRequest != null) {
-                        AsyncImage(
-                            model = secondaryRequest,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-
-                if (isLoading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .background(pillColor.copy(alpha = 0.72f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = ZunePalette.Magenta
-                        )
-                    }
-                }
-            }
         }
     }
 }

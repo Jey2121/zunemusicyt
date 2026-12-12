@@ -79,8 +79,10 @@
     <string name="home_menu_download_offline">Descargar offline</string>
     <string name="home_menu_delete_download">Eliminar descarga</string>
     <string name="home_menu_favorite">Favorita</string>
+    <string name="home_header_search">Buscar</string>
+    <string name="home_header_config">Config</string>
     <string name="content_desc_search">Buscar música</string>
-    <string name="content_desc_settings">Ajustes</string>
+    <string name="content_desc_settings">Configuración</string>
     <string name="content_desc_play">Reproducir</string>
     <string name="content_desc_pause">Pausar</string>
     <string name="content_desc_next">Siguiente pista</string>
@@ -212,11 +214,12 @@
     <string name="lyrics_close_hint">Toca para volver a la carátula</string>
 
     <!-- Paso 6: Pantalla de Ajustes (SettingsScreen) -->
-    <string name="settings_title">Settings</string>
+    <string name="settings_title">Configuración</string>
+    <string name="settings_back_library">Biblioteca</string>
     <string name="content_desc_back">Volver</string>
     <string name="settings_section_account">Cuenta YTMusic</string>
     <string name="settings_account_guest_name">Invitado</string>
-    <string name="settings_account_guest_subtitle">Inicia sesión para sincronizar YouTube Music</string>
+    <string name="settings_account_guest_subtitle">Sincronizar con YT Music</string>
     <string name="settings_account_signed_in_fallback">Usuario YTMusic</string>
     <string name="settings_account_ytmusic_connected">Cuenta de YouTube Music conectada</string>
     <string name="settings_account_sign_in">Iniciar sesión</string>
@@ -225,7 +228,7 @@
     <string name="settings_offline_title">Modo sin conexión</string>
     <string name="settings_offline_subtitle">Solo álbumes descargados</string>
 
-    <string name="settings_section_appearance">Personalización y Apariencia</string>
+    <string name="settings_section_appearance">Apariencia</string>
     <string name="settings_accent_title">Color de acento</string>
     <string name="settings_accent_magenta">Magenta Zune</string>
     <string name="settings_accent_coral">Coral Zune</string>
@@ -235,8 +238,6 @@
     <string name="settings_theme_light_desc">Blanco nítido</string>
     <string name="settings_theme_slate_desc">Pizarra nocturna</string>
     <string name="settings_theme_amoled_desc">Negro absoluto</string>
-    <string name="settings_cover_gradient_title">Degradado de portada</string>
-    <string name="settings_cover_gradient_subtitle">Mezclar 70% de portada en reproductor</string>
     <string name="settings_visualizer_title">Visualizador reactivo Zune</string>
     <string name="settings_visualizer_subtitle">Ondas difuminadas al ritmo de graves y medios</string>
 
@@ -244,6 +245,7 @@
     <string name="settings_crossfade_title">Fundido cruzado</string>
     <string name="settings_crossfade_value">%1$d s</string>
     <string name="settings_quality_title">Calidad de audio</string>
+    <string name="settings_quality_codec_label">OPUS / AAC</string>
     <string name="settings_quality_low">Baja</string>
     <string name="settings_quality_normal">Normal</string>
     <string name="settings_quality_high">Alta</string>
@@ -256,8 +258,6 @@
     <string name="settings_synced_lyrics_subtitle">Letras en tiempo real</string>
     <string name="settings_lyrics_floating_title">Letras flotantes</string>
     <string name="settings_lyrics_floating_subtitle">Fondo suave en la línea activa</string>
-    <string name="settings_lyrics_canvas_title">Canvas</string>
-    <string name="settings_lyrics_canvas_subtitle">Visuales y video en movimiento</string>
     <string name="settings_animations_title">Animaciones</string>
     <string name="settings_animations_subtitle">Sigue la velocidad de animación de tu teléfono</string>
     <string name="settings_animations_off">Off</string>
@@ -291,11 +291,18 @@
 
     <!-- Paso 6: Buscador (SearchScreen y ArtistDetailScreen) -->
     <string name="search_screen_title">Buscar</string>
+    <string name="search_input_placeholder">Canciones, artistas o biblioteca local…</string>
+    <string name="content_desc_voice_search">Buscar por voz</string>
+    <string name="search_voice_prompt">Di una canción o artista…</string>
+    <string name="search_voice_unavailable">El reconocimiento de voz no está disponible en este dispositivo.</string>
+    <string name="search_voice_no_match">No se reconoció ninguna búsqueda de voz.</string>
     <string name="search_filter_songs">Canciones</string>
     <string name="search_filter_playlists">Playlists</string>
     <string name="search_filter_artists">Artistas</string>
     <string name="search_filter_local">Local</string>
     <string name="search_recent_suggestions">Explora rápido</string>
+    <string name="search_suggestions_count_one">1 sugerencia</string>
+    <string name="search_suggestions_count_many">%1$d sugerencias</string>
     <string name="search_empty_prompt">Busca canciones oficiales, playlists, artistas o música guardada en tu dispositivo.</string>
     <string name="search_offline_notice">Modo sin conexión activo. Desactívalo en Ajustes para buscar en YouTube Music o cambia a Local.</string>
     <string name="search_view_local_results">Ver resultados locales</string>
@@ -338,5 +345,38 @@
     <string name="track_options_view_artist">Ver artista</string>
     <string name="track_options_start_radio">Iniciar radio</string>
     <string name="track_options_add_to_queue">Añadir a la cola</string>
+    <string name="track_options_delete_download">Eliminar descarga</string>
     <string name="track_options_share_chooser">Compartir canción</string>
+    <string name="delete_download_dialog_title">Eliminar descarga</string>
+    <string name="delete_download_dialog_message">¿Eliminar archivo descargado del dispositivo?</string>
+    <string name="delete_playlist_downloads_option">Eliminar descargas de la playlist</string>
+    <string name="delete_playlist_downloads_dialog_title">Eliminar descargas de la playlist</string>
+    <string name="delete_playlist_downloads_dialog_message">¿Eliminar los archivos descargados de esta playlist del dispositivo? La playlist se mantendrá en tu biblioteca.</string>
+    <string name="dialog_confirm_delete">Eliminar</string>
+    <string name="dialog_cancel">Cancelar</string>
+
+    <!-- Panel unificado de Compartir -->
+    <string name="share_sheet_title">Compartir</string>
+    <string name="share_close">Cerrar</string>
+    <string name="share_tab_music_only">Solo música</string>
+    <string name="share_tab_lyrics">Letras</string>
+    <string name="share_tab_copy_link">Copiar enlace</string>
+    <string name="share_style_artwork">Carátula</string>
+    <string name="share_style_obsidian">Nocturno</string>
+    <string name="share_style_paper">Editorial</string>
+    <string name="share_style_zune">Zune</string>
+    <string name="share_lyrics_picker_title">Selecciona líneas (%1$d/%2$d)</string>
+    <string name="share_lyrics_badge_synced">LRC</string>
+    <string name="share_lyrics_badge_static">ESTÁTICA</string>
+    <string name="share_lyrics_loading">Cargando letras…</string>
+    <string name="share_lyrics_empty_local">Esta pista local no tiene un archivo .lrc ni letras embebidas.</string>
+    <string name="share_lyrics_empty_online">No hay letras disponibles para esta canción en este momento.</string>
+    <string name="share_link_local_unavailable_hint">Pista local · sin enlace online de YouTube Music</string>
+    <string name="share_link_copied">Enlace copiado</string>
+    <string name="share_link_copied_banner">Enlace copiado al portapapeles</string>
+    <string name="share_primary_button">Compartir tarjeta</string>
+    <string name="share_exporting_card">Preparando tarjeta…</string>
+    <string name="share_export_error">No se pudo generar la tarjeta para compartir.</string>
+    <string name="share_untitled_track">Sin título</string>
+    <string name="share_unknown_artist">Artista desconocido</string>
 </resources>

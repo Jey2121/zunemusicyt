@@ -781,22 +781,17 @@ fun NowPlayingScreen(
                         }
                     }
 
-                    // Degradado suave hacia el color de fondo (70% de portada o transición sutil)
+                    // Degradado suave hacia el color de fondo (70% de portada siempre activo)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(
-                                if (preferences.coverGradientEnabled) heroArtworkSize * 0.62f
-                                else heroArtworkSize * 0.24f
-                            )
+                            .height(heroArtworkSize * 0.62f)
                             .align(Alignment.BottomCenter)
                             .background(
                                 Brush.verticalGradient(
                                     colorStops = arrayOf(
                                         0.0f to Color.Transparent,
-                                        0.38f to backgroundColor.copy(
-                                            alpha = if (preferences.coverGradientEnabled) 0.34f else 0.15f
-                                        ),
+                                        0.38f to backgroundColor.copy(alpha = 0.34f),
                                         0.74f to backgroundColor.copy(alpha = 0.85f),
                                         1.0f to backgroundColor
                                     )

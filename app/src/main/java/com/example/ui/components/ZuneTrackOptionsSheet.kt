@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,9 +42,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +101,7 @@ fun ZuneTrackOptionsSheet(
     isDownloading: Boolean,
     onToggleFavorite: () -> Unit,
     onDownloadClick: () -> Unit,
+    onDeleteDownload: () -> Unit = {},
     onPlayNext: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onShare: () -> Unit,
@@ -104,6 +111,7 @@ fun ZuneTrackOptionsSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showDeleteDownloadDialog by remember(track.id) { mutableStateOf(false) }
     val zuneColors = ZuneTheme.colors
     val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 56.dp)
     val sheetContainerColor = if (zuneColors.isDark) {
@@ -265,8 +273,12 @@ fun ZuneTrackOptionsSheet(
                     },
                     isBusy = isDownloading,
                     onClick = {
-                        onDownloadClick()
-                        onDismiss()
+                        if (isDownloaded && !isDownloading) {
+                            showDeleteDownloadDialog = true
+                        } else {
+                            onDownloadClick()
+                            onDismiss()
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -350,8 +362,67 @@ fun ZuneTrackOptionsSheet(
                     },
                     testTag = "track_options_add_to_queue"
                 )
+                if (isDownloaded && !isDownloading) {
+                    TrackOptionActionRow(
+                        label = stringResource(R.string.track_options_delete_download),
+                        icon = Icons.Rounded.DeleteOutline,
+                        containerColor = itemCardColor,
+                        borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
+                        contentColor = MaterialTheme.colorScheme.error,
+                        onClick = { showDeleteDownloadDialog = true },
+                        testTag = "track_options_delete_download"
+                    )
+                }
             }
         }
+    }
+
+    if (showDeleteDownloadDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDownloadDialog = false },
+            modifier = Modifier.testTag("delete_download_confirm_dialog"),
+            title = {
+                Text(
+                    text = stringResource(R.string.delete_download_dialog_title),
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.delete_download_dialog_message),
+                    fontFamily = ZuneBodyFontFamily
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteDownloadDialog = false
+                        onDeleteDownload()
+                        onDismiss()
+                    },
+                    modifier = Modifier.testTag("delete_download_confirm_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.dialog_confirm_delete),
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteDownloadDialog = false },
+                    modifier = Modifier.testTag("delete_download_cancel_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.dialog_cancel),
+                        fontFamily = ZuneBodyFontFamily
+                    )
+                }
+            }
+        )
     }
 }
 
@@ -418,7 +489,8 @@ private fun TrackOptionActionRow(
     containerColor: Color,
     borderColor: Color,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
     val shape = RoundedCornerShape(16.dp)
     Surface(
@@ -442,7 +514,7 @@ private fun TrackOptionActionRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                tint = contentColor.copy(alpha = 0.9f),
                 modifier = Modifier.size(22.dp)
             )
             Text(
@@ -450,7 +522,7 @@ private fun TrackOptionActionRow(
                 fontFamily = ZuneBodyFontFamily,
                 fontWeight = FontWeight.Medium,
                 fontSize = 15.sp,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)

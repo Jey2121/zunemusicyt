@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,9 +56,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,63 +74,68 @@ import com.example.data.local.preferences.TrackSwipeAction
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneBodyFontFamily
-import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 import kotlin.math.roundToInt
 
+/**
+ * Sección editorial numerada sin tarjeta contenedora (`01 · CUENTA YTMUSIC`, `02 · APARIENCIA`, etc.).
+ */
 @Composable
 internal fun SettingsSectionGroup(
+    number: String,
     title: String,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         Text(
-            text = title.uppercase(),
+            text = "$number · ${title.uppercase()}",
             fontFamily = ZuneBodyFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
-            letterSpacing = 0.9.sp,
-            color = ZuneTheme.colors.mutedMeta,
-            modifier = Modifier.padding(horizontal = 4.dp)
+            fontWeight = FontWeight.Medium,
+            fontSize = 11.5.sp,
+            letterSpacing = 1.4.sp,
+            color = ZuneTheme.colors.mutedMeta
         )
         content()
     }
 }
 
+/**
+ * Divisor horizontal fino de ancho completo entre secciones principales de Configuración.
+ */
 @Composable
-internal fun SettingsCardContainer(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    val cardColor = if (ZuneTheme.colors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    } else {
-        Color(0xFFF6F7F9)
-    }
-    Surface(
+internal fun SettingsSectionDivider(modifier: Modifier = Modifier) {
+    val zuneColors = ZuneTheme.colors
+    HorizontalDivider(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = cardColor
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            content = content
-        )
-    }
+        thickness = 0.75.dp,
+        color = if (zuneColors.isDark) {
+            zuneColors.hairlineDivider.copy(alpha = 0.85f)
+        } else {
+            zuneColors.hairlineDivider.copy(alpha = 0.7f)
+        }
+    )
 }
 
+/**
+ * Divisor interno ultra sutil para agrupar bloques secundarios dentro de una misma sección.
+ */
 @Composable
-internal fun SettingsCardDivider() {
+internal fun SettingsSubtleInnerDivider(modifier: Modifier = Modifier) {
+    val zuneColors = ZuneTheme.colors
     HorizontalDivider(
-        modifier = Modifier.padding(vertical = 8.dp),
-        thickness = 1.dp,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+        modifier = modifier.fillMaxWidth(),
+        thickness = 0.75.dp,
+        color = if (zuneColors.isDark) {
+            zuneColors.hairlineDivider.copy(alpha = 0.5f)
+        } else {
+            zuneColors.hairlineDivider.copy(alpha = 0.55f)
+        }
     )
 }
 
@@ -143,43 +147,47 @@ internal fun ZuneSettingsSwitch(
     modifier: Modifier = Modifier
 ) {
     val animConfig = LocalAnimationConfig.current
+    val isDark = ZuneTheme.colors.isDark
+    val uncheckedTrackColor = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    } else {
+        Color(0xFFE9E9EE)
+    }
+    val uncheckedThumbColor = if (isDark) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        Color(0xFF4F3E46)
+    }
+
     val trackColorState = animateColorAsState(
-        targetValue = if (checked) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest
-        },
+        targetValue = if (checked) MaterialTheme.colorScheme.primary else uncheckedTrackColor,
         animationSpec = animConfig.scaledTween(baseMs = 160),
         label = "zune_switch_track"
     )
     val thumbColorState = animateColorAsState(
-        targetValue = if (checked) {
-            Color.White
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
+        targetValue = if (checked) Color.White else uncheckedThumbColor,
         animationSpec = animConfig.scaledTween(baseMs = 160),
         label = "zune_switch_thumb"
     )
     val thumbOffsetState = animateDpAsState(
-        targetValue = if (checked) 18.dp else 0.dp,
+        targetValue = if (checked) 20.dp else 0.dp,
         animationSpec = animConfig.scaledSpring(stiffness = Spring.StiffnessMedium),
         label = "zune_switch_offset"
     )
 
     Box(
         modifier = modifier
-            .size(width = 48.dp, height = 40.dp)
+            .size(width = 50.dp, height = 48.dp)
             .clickable(
                 role = Role.Switch,
                 onClick = { onCheckedChange(!checked) }
             )
             .testTag(testTag),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.CenterEnd
     ) {
         Box(
             modifier = Modifier
-                .size(width = 44.dp, height = 26.dp)
+                .size(width = 46.dp, height = 26.dp)
                 .clip(CircleShape)
                 .drawBehind {
                     drawRect(color = trackColorState.value)
@@ -202,27 +210,21 @@ internal fun ZuneSettingsSwitch(
 
 @Composable
 internal fun SettingsSwitchRow(
-    icon: ImageVector,
     title: String,
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    testTag: String
+    testTag: String,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 4.dp),
+            .heightIn(min = 48.dp)
+            .clickable { onCheckedChange(!checked) },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = ZuneTheme.colors.mutedMeta,
-            modifier = Modifier.size(22.dp)
-        )
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -230,15 +232,16 @@ internal fun SettingsSwitchRow(
             Text(
                 text = title,
                 fontFamily = ZuneBodyFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.5.sp,
-                color = MaterialTheme.colorScheme.onSurface
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onBackground
             )
             Text(
                 text = subtitle,
                 fontFamily = ZuneBodyFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 13.sp,
+                fontWeight = FontWeight.Normal,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
                 color = ZuneTheme.colors.mutedMeta
             )
         }
@@ -257,6 +260,13 @@ internal fun <T> SettingsThreePillRow(
     onSelect: (T) -> Unit,
     tagPrefix: String
 ) {
+    val zuneColors = ZuneTheme.colors
+    val inactiveBorder = if (zuneColors.isDark) {
+        MaterialTheme.colorScheme.outlineVariant
+    } else {
+        Color(0xFFE8E2E6)
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -266,7 +276,7 @@ internal fun <T> SettingsThreePillRow(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(38.dp)
+                    .height(42.dp)
                     .clip(CircleShape)
                     .clickable { onSelect(value) }
                     .testTag("${tagPrefix}_$value"),
@@ -274,16 +284,25 @@ internal fun <T> SettingsThreePillRow(
                 color = if (isSelected) {
                     MaterialTheme.colorScheme.primary
                 } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
+                    Color.Transparent
+                },
+                border = if (isSelected) {
+                    null
+                } else {
+                    BorderStroke(1.dp, inactiveBorder)
                 }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
                         text = label,
                         fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.5.sp,
-                        color = if (isSelected) Color.White else ZuneTheme.colors.mutedMeta,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        fontSize = 13.5.sp,
+                        color = if (isSelected) {
+                            Color.White
+                        } else {
+                            MaterialTheme.colorScheme.onBackground
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -298,41 +317,47 @@ internal fun AccentSwatchSelector(
     selected: ZuneAccentColor,
     onSelect: (ZuneAccentColor) -> Unit
 ) {
-    val cardBg = if (ZuneTheme.colors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    } else {
-        Color(0xFFF6F7F9)
-    }
+    val ringColor = MaterialTheme.colorScheme.onBackground
+    val gapColor = MaterialTheme.colorScheme.background
+
     Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ZuneAccentColor.entries.forEach { accent ->
             val isSelected = accent == selected
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .clickable { onSelect(accent) }
                     .testTag("settings_accent_${accent.name.lowercase()}"),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(if (isSelected) 30.dp else 24.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (isSelected) {
-                                Modifier
-                                    .border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                    .padding(3.dp)
-                                    .border(1.5.dp, cardBg, CircleShape)
-                            } else {
-                                Modifier
-                            }
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .border(1.8.dp, ringColor, CircleShape)
+                            .padding(3.5.dp)
+                            .background(gapColor, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(25.dp)
+                                .clip(CircleShape)
+                                .background(accent.primaryColor)
                         )
-                        .background(accent.primaryColor, CircleShape)
-                )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(27.dp)
+                            .clip(CircleShape)
+                            .background(accent.primaryColor)
+                    )
+                }
             }
         }
     }
@@ -348,14 +373,19 @@ internal fun CrossfadeGradientSlider(
     var widthPx by remember { mutableFloatStateOf(1f) }
     val latestSecondsState = rememberUpdatedState(seconds)
     val latestOnSecondsChange by rememberUpdatedState(onSecondsChange)
-    val inactiveColor = MaterialTheme.colorScheme.surfaceContainerHighest
-    val thumbBg = MaterialTheme.colorScheme.surface
-    val accentPrimary = ZuneTheme.colors.accentMagenta
+    val isDark = ZuneTheme.colors.isDark
+    val inactiveColor = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    } else {
+        Color(0xFFECEBEF)
+    }
+    val activeAccent = MaterialTheme.colorScheme.primary
+    val activeTrackColor = activeAccent.copy(alpha = if (isDark) 0.38f else 0.24f)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(36.dp)
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
@@ -384,18 +414,12 @@ internal fun CrossfadeGradientSlider(
         Spacer(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(20.dp)
+                .height(22.dp)
                 .drawWithCache {
-                    val trackH = 6.dp.toPx()
+                    val trackH = 4.dp.toPx()
                     val cy = size.height / 2f
-                    val thumbR = 7.dp.toPx()
+                    val thumbR = 7.5.dp.toPx()
                     val corner = CornerRadius(trackH / 2f, trackH / 2f)
-                    val thumbStroke = Stroke(width = 2.4.dp.toPx())
-                    val activeBrush = Brush.horizontalGradient(
-                        colors = listOf(ZunePalette.Magenta, ZunePalette.Coral, ZunePalette.Orange),
-                        startX = 0f,
-                        endX = size.width.coerceAtLeast(1f)
-                    )
 
                     onDrawBehind {
                         val fraction = (latestSecondsState.value / maxSeconds).coerceIn(0f, 1f)
@@ -408,18 +432,16 @@ internal fun CrossfadeGradientSlider(
                         )
                         if (thumbX > 0f) {
                             drawRoundRect(
-                                brush = activeBrush,
+                                color = activeTrackColor,
                                 topLeft = Offset(0f, cy - trackH / 2f),
                                 size = Size(thumbX, trackH),
                                 cornerRadius = corner
                             )
                         }
-                        drawCircle(color = thumbBg, radius = thumbR, center = Offset(thumbX, cy))
                         drawCircle(
-                            color = accentPrimary,
+                            color = activeAccent,
                             radius = thumbR,
-                            center = Offset(thumbX, cy),
-                            style = thumbStroke
+                            center = Offset(thumbX, cy)
                         )
                     }
                 }
@@ -439,10 +461,10 @@ internal fun PlayerTopBarWireframe(enabled: Boolean) {
         label = "topbar_wireframe_alpha"
     )
     Surface(
-        modifier = Modifier.width(128.dp),
+        modifier = Modifier.width(124.dp),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceContainerHigh)
+        border = BorderStroke(1.dp, ZuneTheme.colors.hairlineDivider)
     ) {
         Column(
             modifier = Modifier.padding(6.dp),
@@ -476,7 +498,7 @@ internal fun PlayerTopBarWireframe(enabled: Boolean) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(52.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             )
@@ -517,16 +539,16 @@ internal fun PlayerBottomBarWireframe(enabled: Boolean) {
         label = "bottombar_wireframe_bg"
     )
     Surface(
-        modifier = Modifier.width(128.dp),
+        modifier = Modifier.width(124.dp),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceContainerHigh)
+        border = BorderStroke(1.dp, ZuneTheme.colors.hairlineDivider)
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(74.dp)
+                    .height(72.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             )
             Row(
@@ -594,13 +616,13 @@ private fun SwipeActionPillPreview(
         modifier = modifier
             .height(40.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            .background(ZuneTheme.colors.softPink),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(18.dp)
         )
     }
@@ -612,7 +634,8 @@ private fun SwipeTrackSkeleton(modifier: Modifier = Modifier) {
         modifier = modifier
             .height(40.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, ZuneTheme.colors.hairlineDivider, RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -652,6 +675,12 @@ internal fun SwipeActionDropdownButton(
     testTag: String
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val zuneColors = ZuneTheme.colors
+    val outlineBorder = if (zuneColors.isDark) {
+        MaterialTheme.colorScheme.outlineVariant
+    } else {
+        Color(0xFFE8E2E6)
+    }
 
     Box(modifier = Modifier.fillMaxWidth()) {
         Surface(
@@ -662,7 +691,8 @@ internal fun SwipeActionDropdownButton(
                 .clickable { expanded = true }
                 .testTag(testTag),
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, outlineBorder)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp),
@@ -678,7 +708,7 @@ internal fun SwipeActionDropdownButton(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(CircleShape)
-                            .background(ZuneTheme.colors.softPink),
+                            .background(zuneColors.softPink),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -691,9 +721,9 @@ internal fun SwipeActionDropdownButton(
                     Text(
                         text = swipeActionLabel(selectedAction),
                         fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 13.5.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -702,7 +732,7 @@ internal fun SwipeActionDropdownButton(
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
                     contentDescription = null,
-                    tint = ZuneTheme.colors.mutedMeta,
+                    tint = zuneColors.mutedMeta,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -727,7 +757,7 @@ internal fun SwipeActionDropdownButton(
                             tint = if (option == selectedAction) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                ZuneTheme.colors.mutedMeta
+                                zuneColors.mutedMeta
                             },
                             modifier = Modifier.size(18.dp)
                         )

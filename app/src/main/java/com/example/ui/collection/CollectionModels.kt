@@ -115,11 +115,232 @@ private val COLLECTION_ACCENT_HEXES = longArrayOf(
 )
 
 /**
+ * Origen exclusivo de una playlist persistida en Room para mantener separación estricta
+ * entre **Modo Online** y **Modo Offline** sin modificar el esquema de `ZuneDatabase`.
+ */
+enum class PlaylistOrigin {
+    ONLINE,
+    OFFLINE
+}
+
+/**
+ * Tokens estables usados en `online_playlist_ids` y `offline_playlist_ids` de DataStore.
+ */
+fun buildPlaylistOriginTokens(playlist: HybridPlaylist): Set<String> = buildSet {
+    if (playlist.id > 0L) add(playlist.id.toString())
+    val cleanBrowse = playlist.sourceBrowseId?.trim().orEmpty()
+    if (cleanBrowse.isNotEmpty()) add("browse:$cleanBrowse")
+}
+
+/**
+ * Indica si [playlist] ya cuenta con un origen explícito persistido en DataStore.
+ */
+fun hasExplicitPlaylistOrigin(
+    playlist: HybridPlaylist,
+    onlinePlaylistIds: Set<String>,
+    offlinePlaylistIds: Set<String>
+): Boolean {
+    val tokens = buildPlaylistOriginTokens(playlist)
+    return tokens.any { it in onlinePlaylistIds || it in offlinePlaylistIds }
+}
+
+/**
+ * Determina de forma determinista el origen (**Online** vs. **Offline**) de [playlist]:
+ * 1. Respeta siempre el registro explícito en `onlinePlaylistIds` / `offlinePlaylistIds`.
+ * 2. Para playlists guardadas antes de esta corrección, reclasifica automáticamente como **Online**
+ *    cualquier playlist con indicadores de YouTube Music o pistas online (browseId de YouTube
+ *    `VL`/`PL`/`RDCLAK`/`OLAK`/`MPREb`, portadas `http(s)`, pistas remotas o `accountKey` remoto).
+ */
+fun classifyPlaylistOrigin(
+    playlist: HybridPlaylist,
+    onlinePlaylistIds: Set<String>,
+    offlinePlaylistIds: Set<String>
+): PlaylistOrigin {
+    val tokens = buildPlaylistOriginTokens(playlist)
+    if (tokens.any { it in onlinePlaylistIds }) return PlaylistOrigin.ONLINE
+    if (tokens.any { it in offlinePlaylistIds }) return PlaylistOrigin.OFFLINE
+    return if (hasLegacyOnlinePlaylistIndicators(playlist)) {
+        PlaylistOrigin.ONLINE
+    } else {
+        PlaylistOrigin.OFFLINE
+    }
+}
+
+private fun hasLegacyOnlinePlaylistIndicators(playlist: HybridPlaylist): Boolean {
+    if (playlist.isSyncedWithAccount) return true
+
+    val browseId = playlist.sourceBrowseId?.trim().orEmpty()
+    if (browseId.isNotEmpty() && !browseId.startsWith("local_playlist:", ignoreCase = true)) {
+        val upper = browseId.uppercase(Locale.ROOT)
+        if (
+            upper.startsWith("VL") ||
+            upper.startsWith("PL") ||
+            upper.startsWith("RDCLAK") ||
+            upper.startsWith("OLAK") ||
+            upper.startsWith("MPREB") ||
+            upper.startsWith("FEMUSIC") ||
+            upper.startsWith("UU") ||
+            upper.startsWith("LL") ||
+            browseId.length >= 6
+        ) {
+            return true
+        }
+    }
+
+    val cover = playlist.coverArtworkUri?.trim().orEmpty()
+    if (cover.startsWith("http://", ignoreCase = true) || cover.startsWith("https://", ignoreCase = true)) {
+        return true
+    }
+
+    if (
+        playlist.tracks.any { track ->
+            track.isRemote ||
+                !track.videoId.isNullOrBlank() ||
+                track.mediaUri.startsWith("http://", ignoreCase = true) ||
+                track.mediaUri.startsWith("https://", ignoreCase = true) ||
+                track.artworkUri?.startsWith("http://", ignoreCase = true) == true ||
+                track.artworkUri?.startsWith("https://", ignoreCase = true) == true
+        }
+    ) {
+        return true
+    }
+
+    val account = playlist.accountKey.trim()
+    if (
+        account.isNotEmpty() &&
+        !account.equals("local", ignoreCase = true) &&
+        !account.equals(com.example.data.local.database.ZuneDatabase.SHARED_ACCOUNT_KEY, ignoreCase = true)
+    ) {
+        return true
+    }
+
+    if (playlist.description.contains("YouTube Music", ignoreCase = true)) {
+        return true
+    }
+
+    return false
+}
+
+private fun normalizePlaylistBrowseDedupKey(rawBrowseId: String?): String {
+    val clean = rawBrowseId?.trim().orEmpty()
+    if (clean.isEmpty() || clean.startsWith("local_playlist:", ignoreCase = true)) return ""
+    val normalized = if (clean.startsWith("VL", ignoreCase = true) && clean.length > 2) {
+        clean.substring(2)
+    } else {
+        clean
+    }
+    return normalized.lowercase(Locale.ROOT)
+}
+
+/**
+ * Resuelve exclusivamente las playlists de **Modo Online** (guardadas/creadas por el usuario en
+ * Modo Online combinadas sin duplicados con las listas remotas de YouTube Music).
+ */
+fun resolveOnlineCollectionPlaylists(uiState: HomeUiState): List<HybridPlaylist> {
+    val savedOnline = uiState.playlists
+        .filter { playlist ->
+            classifyPlaylistOrigin(
+                playlist = playlist,
+                onlinePlaylistIds = uiState.onlinePlaylistIds,
+                offlinePlaylistIds = uiState.offlinePlaylistIds
+            ) == PlaylistOrigin.ONLINE
+        }
+        .sortedByDescending { it.updatedAtEpochMs }
+
+    val remoteOnline = if (uiState.hasYouTubeSession) uiState.onlinePlaylists else emptyList()
+    if (remoteOnline.isEmpty()) {
+        return savedOnline.distinctBy { it.id }
+    }
+    if (savedOnline.isEmpty()) {
+        return remoteOnline.distinctBy { it.id }
+    }
+
+    val remoteByBrowseKey = LinkedHashMap<String, HybridPlaylist>()
+    remoteOnline.forEach { remote ->
+        val key = normalizePlaylistBrowseDedupKey(remote.sourceBrowseId)
+        if (key.isNotEmpty() && key !in remoteByBrowseKey) {
+            remoteByBrowseKey[key] = remote
+        }
+    }
+
+    val seenIds = HashSet<Long>(savedOnline.size + remoteOnline.size)
+    val seenBrowseKeys = HashSet<String>(savedOnline.size + remoteOnline.size)
+    val seenSyncedTitles = HashSet<String>()
+    val merged = ArrayList<HybridPlaylist>(savedOnline.size + remoteOnline.size)
+
+    savedOnline.forEach { saved ->
+        val browseKey = normalizePlaylistBrowseDedupKey(saved.sourceBrowseId)
+        val remoteMatch = browseKey.takeIf { it.isNotEmpty() }?.let { remoteByBrowseKey[it] }
+        val enriched = if (saved.tracks.isEmpty() && remoteMatch != null && remoteMatch.tracks.isNotEmpty()) {
+            saved.copy(
+                tracks = remoteMatch.tracks,
+                coverArtworkUri = saved.coverArtworkUri ?: remoteMatch.coverArtworkUri
+            )
+        } else {
+            saved
+        }
+        if (seenIds.add(enriched.id)) {
+            if (browseKey.isNotEmpty()) seenBrowseKeys.add(browseKey)
+            if (enriched.isSyncedWithAccount) {
+                seenSyncedTitles.add(enriched.name.trim().lowercase(Locale.ROOT))
+            }
+            merged.add(enriched)
+        }
+    }
+
+    remoteOnline.forEach { remote ->
+        val browseKey = normalizePlaylistBrowseDedupKey(remote.sourceBrowseId)
+        val normalizedTitle = remote.name.trim().lowercase(Locale.ROOT)
+        val duplicateById = remote.id in seenIds
+        val duplicateByBrowse = browseKey.isNotEmpty() && browseKey in seenBrowseKeys
+        val duplicateBySyncedTitle = normalizedTitle.isNotEmpty() && normalizedTitle in seenSyncedTitles
+        if (!duplicateById && !duplicateByBrowse && !duplicateBySyncedTitle) {
+            seenIds.add(remote.id)
+            if (browseKey.isNotEmpty()) seenBrowseKeys.add(browseKey)
+            merged.add(remote)
+        }
+    }
+
+    return merged
+}
+
+/**
+ * Resuelve exclusivamente las playlists de **Modo Offline** (listas creadas/agregadas en Offline
+ * o puramente locales del dispositivo; nunca incluye playlists de origen Online).
+ */
+fun resolveOfflineCollectionPlaylists(
+    uiState: HomeUiState,
+    localFavoriteIds: Set<String>
+): List<HybridPlaylist> {
+    return uiState.playlists
+        .filter { playlist ->
+            classifyPlaylistOrigin(
+                playlist = playlist,
+                onlinePlaylistIds = uiState.onlinePlaylistIds,
+                offlinePlaylistIds = uiState.offlinePlaylistIds
+            ) == PlaylistOrigin.OFFLINE
+        }
+        .map { playlist ->
+            val localTracksOnly = playlist.tracks
+                .filter { it.isLocal }
+                .map { track ->
+                    if (track.id in localFavoriteIds && !track.isFavorite) {
+                        track.copy(isFavorite = true)
+                    } else {
+                        track
+                    }
+                }
+            playlist.copy(tracks = localTracksOnly)
+        }
+        .sortedByDescending { it.updatedAtEpochMs }
+}
+
+/**
  * Construye los datos y contadores reales de la pestaña "Colección" respetando la separación estricta:
  * - Modo Online (`uiState.isOnline == true`): exclusivamente datos online de la cuenta de YouTube Music
- *   (cero canciones, álbumes, artistas ni playlists locales mezclados).
+ *   y playlists agregadas/guardadas en Modo Online (cero playlists locales/Offline mezcladas).
  * - Modo Offline (`uiState.isOnline == false`): exclusivamente canciones/metadatos locales y descargados
- *   junto con las playlists locales de Room (`accountKey = "shared"`).
+ *   junto con las playlists creadas/agregadas en Modo Offline (cero playlists Online mezcladas).
  */
 fun buildCollectionOverviewData(
     uiState: HomeUiState
@@ -146,13 +367,16 @@ private fun buildOnlineCollectionOverview(uiState: HomeUiState): CollectionOverv
         )
     }
 
+    // Playlists agregadas/guardadas en Modo Online + listas remotas de YouTube Music (deduplicadas)
+    val onlinePlaylists = resolveOnlineCollectionPlaylists(uiState)
+
     if (!hasSession) {
         return CollectionOverviewData(
             isOnline = true,
             hasYouTubeSession = false,
             isLoadingOnline = false,
             allSongs = emptyList(),
-            playlists = emptyList(),
+            playlists = onlinePlaylists,
             albums = emptyList(),
             artists = emptyList(),
             recentlyAdded = emptyList(),
@@ -174,8 +398,6 @@ private fun buildOnlineCollectionOverview(uiState: HomeUiState): CollectionOverv
         .map { track ->
             if (track.id in remoteFavIds && !track.isFavorite) track.copy(isFavorite = true) else track
         }
-
-    val onlinePlaylists = uiState.onlinePlaylists
 
     // Álbumes guardados online en YouTube Music (MPREb...) o, si el endpoint no devolvió ninguno,
     // agrupados estrictamente desde pistas remotas de la cuenta.
@@ -305,15 +527,11 @@ private fun buildOfflineCollectionOverview(uiState: HomeUiState): CollectionOver
         if (track.id in localFavoriteIds && !track.isFavorite) track.copy(isFavorite = true) else track
     }
 
-    // Playlists locales persistidas en Room (filtradas a pistas reproducibles sin conexión)
-    val localPlaylists = uiState.playlists.map { playlist ->
-        val localTracksOnly = playlist.tracks
-            .filter { it.isLocal }
-            .map { track ->
-                if (track.id in localFavoriteIds && !track.isFavorite) track.copy(isFavorite = true) else track
-            }
-        playlist.copy(tracks = localTracksOnly)
-    }
+    // Playlists estrictamente de origen Offline/Local (cero playlists agregadas en Modo Online)
+    val localPlaylists = resolveOfflineCollectionPlaylists(
+        uiState = uiState,
+        localFavoriteIds = localFavoriteIds
+    )
 
     // Álbumes agrupados estrictamente desde metadatos de pistas locales/descargadas
     val localAlbums = allLocalSongs

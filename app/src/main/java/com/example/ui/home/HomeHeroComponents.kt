@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,9 +35,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -64,6 +65,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,6 +75,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -87,10 +93,12 @@ import com.example.ui.components.ZuneWordmark
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.LocalIsObscuredByPlayer
+import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
+import com.example.ui.theme.ZuneThemeMode
 import com.example.ui.theme.rememberIsLifecycleResumed
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -230,7 +238,7 @@ fun HomeHeroCarousel(
             }
         }
 
-        // Encabezado flotante: Logo Zune + "zune" a la izquierda; Búsqueda y Ajustes a la derecha
+        // Encabezado flotante equilibrado: Logo Zune a la izquierda, píldora Buscar al centro y Config → a la derecha
         HeroFloatingHeader(
             onSearchClick = onSearchClick,
             onSettingsClick = onSettingsClick,
@@ -238,7 +246,7 @@ fun HomeHeroCarousel(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .padding(horizontal = 18.dp, vertical = 10.dp)
         )
 
         // Bloque inferior anclado: Slide 1 conserva "Tu música" intacto; Slides 2..11 muestran la sugerencia inmersiva
@@ -293,88 +301,172 @@ private fun HeroFloatingHeader(
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isDark = ZuneTheme.colors.isDark
-    val buttonContainer = if (isDark) {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+    val zuneColors = ZuneTheme.colors
+    val isDark = zuneColors.isDark
+    val searchContentDesc = stringResource(R.string.content_desc_search)
+    val settingsContentDesc = stringResource(R.string.content_desc_settings)
+
+    val brandTextColor = if (isDark) Color.White else Color(0xFF141418)
+    val searchPillBg = when (zuneColors.themeMode) {
+        ZuneThemeMode.LIGHT -> Color(0xFF141416)
+        ZuneThemeMode.SLATE -> Color(0xFF1C1E26)
+        ZuneThemeMode.AMOLED -> Color(0xFF18181C)
+    }
+    val searchPillBorder = if (isDark) {
+        BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
     } else {
-        Color.White.copy(alpha = 0.94f)
+        null
     }
-    val buttonIconTint = if (isDark) Color.White else Color(0xFF1A1A1F)
+    val searchIconTint = zuneColors.accentMagenta
 
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ZuneLogoMark(
-                size = 26.dp
-            )
-            ZuneWordmark(
-                fontSize = 22.sp,
-                color = if (isDark) Color.White else Color(0xFF18181B)
-            )
-        }
+    val configTextColor = if (isDark) Color.White else Color(0xFF141418)
+    val configTextShadow = if (isDark) {
+        Shadow(
+            color = Color.Black.copy(alpha = 0.55f),
+            offset = Offset(0f, 1f),
+            blurRadius = 6f
+        )
+    } else {
+        Shadow(
+            color = Color.White.copy(alpha = 0.78f),
+            offset = Offset(0f, 1f),
+            blurRadius = 6f
+        )
+    }
+    val configArrowTint = when (zuneColors.accentColor) {
+        ZuneAccentColor.MAGENTA -> ZunePalette.Coral
+        ZuneAccentColor.CORAL -> ZunePalette.Orange
+        ZuneAccentColor.ORANGE -> ZunePalette.Orange
+        ZuneAccentColor.GRAY -> ZunePalette.Gray
+    }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FloatingHeaderCircleButton(
-                onClick = onSearchClick,
-                containerColor = buttonContainer,
-                testTag = "home_search_button"
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val isCompactWidth = maxWidth < 340.dp
+        val isUltraNarrow = maxWidth < 296.dp
+        val logoSize = if (isCompactWidth) 22.dp else 25.dp
+        val wordmarkFontSize = if (isCompactWidth) 18.sp else 20.sp
+        val pillHorizontalPadding = if (isCompactWidth) 12.dp else 16.dp
+        val configFontSize = if (isCompactWidth) 14.sp else 15.5.sp
+
+        val brandSlot: @Composable () -> Unit = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isCompactWidth) 6.dp else 7.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = stringResource(R.string.content_desc_search),
-                    tint = buttonIconTint,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-            FloatingHeaderCircleButton(
-                onClick = onSettingsClick,
-                containerColor = buttonContainer,
-                testTag = "home_settings_button"
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = stringResource(R.string.content_desc_settings),
-                    tint = buttonIconTint,
-                    modifier = Modifier.size(20.dp)
+                ZuneLogoMark(size = logoSize)
+                ZuneWordmark(
+                    fontSize = wordmarkFontSize,
+                    color = brandTextColor
                 )
             }
         }
-    }
-}
 
-@Composable
-private fun FloatingHeaderCircleButton(
-    onClick: () -> Unit,
-    containerColor: Color,
-    testTag: String,
-    content: @Composable () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            modifier = Modifier.size(42.dp),
-            shape = CircleShape,
-            color = containerColor,
-            shadowElevation = 4.dp,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                content()
+        val searchPillSlot: @Composable () -> Unit = {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onSearchClick)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = searchContentDesc
+                    }
+                    .testTag("home_search_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    modifier = Modifier.height(40.dp),
+                    shape = CircleShape,
+                    color = searchPillBg,
+                    border = searchPillBorder,
+                    shadowElevation = if (isDark) 4.dp else 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = pillHorizontalPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = searchIconTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.home_header_search),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = if (isCompactWidth) 13.sp else 14.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        val configSlot: @Composable () -> Unit = {
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onSettingsClick)
+                    .padding(horizontal = 6.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = settingsContentDesc
+                    }
+                    .testTag("home_settings_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.home_header_config),
+                    style = TextStyle(
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = configFontSize,
+                        color = configTextColor,
+                        shadow = configTextShadow
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = null,
+                    tint = configArrowTint,
+                    modifier = Modifier.size(if (isCompactWidth) 16.dp else 18.dp)
+                )
+            }
+        }
+
+        if (isUltraNarrow) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                brandSlot()
+                searchPillSlot()
+                configSlot()
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+            ) {
+                Box(modifier = Modifier.align(Alignment.CenterStart)) {
+                    brandSlot()
+                }
+                Box(modifier = Modifier.align(Alignment.Center)) {
+                    searchPillSlot()
+                }
+                Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                    configSlot()
+                }
             }
         }
     }

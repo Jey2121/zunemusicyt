@@ -33,16 +33,19 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -55,6 +58,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -135,6 +139,7 @@ fun CollectionDetailScreen(
     onSkipNext: () -> Unit,
     @Suppress("UNUSED_PARAMETER")
     onSkipPrevious: () -> Unit,
+    onDeletePlaylistDownloads: (playlistTitle: String, trackIds: List<String>) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val overview = remember(
@@ -149,6 +154,8 @@ fun CollectionDetailScreen(
         uiState.onlineSubscribedArtists,
         uiState.allOfflineEntries,
         uiState.playlists,
+        uiState.onlinePlaylistIds,
+        uiState.offlinePlaylistIds,
         uiState.artists,
         uiState.favoriteTracks,
         uiState.listeningHistory,
@@ -384,8 +391,13 @@ fun CollectionDetailScreen(
         )
     }
 
-    val combinedPlaylistCandidates = remember(overview.allSongs, uiState.mostPlayedTracks) {
-        (overview.allSongs + uiState.mostPlayedTracks).distinctBy { it.id }
+    val combinedPlaylistCandidates = remember(overview.isOnline, overview.allSongs, uiState.mostPlayedTracks) {
+        val base = if (overview.isOnline) {
+            overview.allSongs + uiState.mostPlayedTracks.filter { it.isRemote }
+        } else {
+            overview.allSongs.filter { it.isLocal }
+        }
+        base.distinctBy { it.id }
     }
     val keyedDisplayedTracks = remember(displayedTracks) {
         displayedTracks.withOccurrenceKeys("col_track") { it.id }
@@ -434,13 +446,26 @@ fun CollectionDetailScreen(
                     bottom = innerPadding.calculateBottomPadding() + 24.dp
                 )
             ) {
-                // 1. Barra superior: botón circular `<` a la izquierda
+                // 1. Barra superior: botón circular `<` a la izquierda y menú de descargas si la playlist tiene archivos locales
                 item(key = "collection_top_bar", contentType = "top_bar") {
+                    val activePlaylistDownloadedIds = remember(activePlaylist, uiState.downloadedEntries) {
+                        val playlist = activePlaylist ?: return@remember emptyList()
+                        val byId = uiState.downloadedEntries.associate { it.track.id to it.track.id }
+                        val byVideoId = uiState.downloadedEntries.mapNotNull { entry ->
+                            entry.track.videoId?.let { vid -> vid to entry.track.id }
+                        }.toMap()
+                        playlist.tracks.mapNotNull { track ->
+                            byId[track.id] ?: track.videoId?.let { byVideoId[it] }
+                        }.distinct()
+                    }
+                    var playlistMenuExpanded by remember(activePlaylist?.id) { mutableStateOf(false) }
+                    var showConfirmDeleteDownloads by remember(activePlaylist?.id) { mutableStateOf(false) }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.Start,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CollectionTopCircleButton(
@@ -454,6 +479,96 @@ fun CollectionDetailScreen(
                                 modifier = Modifier.size(28.dp)
                             )
                         }
+
+                        if (activePlaylist != null && activePlaylistDownloadedIds.isNotEmpty()) {
+                            Box {
+                                CollectionTopCircleButton(
+                                    onClick = { playlistMenuExpanded = true },
+                                    testTag = "collection_playlist_options_button"
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = stringResource(R.string.content_desc_more_options),
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = playlistMenuExpanded,
+                                    onDismissRequest = { playlistMenuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.delete_playlist_downloads_option),
+                                                fontFamily = ZuneBodyFontFamily,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        onClick = {
+                                            playlistMenuExpanded = false
+                                            showConfirmDeleteDownloads = true
+                                        },
+                                        modifier = Modifier.testTag("collection_playlist_delete_downloads_option")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (showConfirmDeleteDownloads && activePlaylist != null && activePlaylistDownloadedIds.isNotEmpty()) {
+                        AlertDialog(
+                            onDismissRequest = { showConfirmDeleteDownloads = false },
+                            modifier = Modifier.testTag("collection_delete_playlist_downloads_dialog"),
+                            title = {
+                                Text(
+                                    text = stringResource(R.string.delete_playlist_downloads_dialog_title),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.delete_playlist_downloads_dialog_message),
+                                    fontFamily = ZuneBodyFontFamily
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        showConfirmDeleteDownloads = false
+                                        onDeletePlaylistDownloads(activePlaylist.name, activePlaylistDownloadedIds)
+                                    },
+                                    modifier = Modifier.testTag("collection_delete_playlist_downloads_confirm")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.dialog_confirm_delete),
+                                        fontFamily = ZuneBodyFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = { showConfirmDeleteDownloads = false },
+                                    modifier = Modifier.testTag("collection_delete_playlist_downloads_cancel")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.dialog_cancel),
+                                        fontFamily = ZuneBodyFontFamily
+                                    )
+                                }
+                            }
+                        )
                     }
                 }
 
@@ -578,7 +693,7 @@ fun CollectionDetailScreen(
                                 )
                             }
 
-                            if (category == CollectionCategory.PLAYLISTS && drillDown == null && !overview.isOnline) {
+                            if (category == CollectionCategory.PLAYLISTS && drillDown == null) {
                                 CollectionActionCircleButton(
                                     enabled = true,
                                     selected = false,
@@ -756,13 +871,11 @@ fun CollectionDetailScreen(
                                     },
                                     actionLabel = when {
                                         needsSignIn -> stringResource(R.string.collection_online_signin_cta)
-                                        !overview.isOnline -> stringResource(R.string.playlists_new_cta)
-                                        else -> null
+                                        else -> stringResource(R.string.playlists_new_cta)
                                     },
                                     onActionClick = when {
                                         needsSignIn -> onOpenSettings
-                                        !overview.isOnline -> { { showCreatePlaylistSheet = true } }
-                                        else -> null
+                                        else -> { { showCreatePlaylistSheet = true } }
                                     }
                                 )
                             }
@@ -918,7 +1031,7 @@ fun CollectionDetailScreen(
     pendingTrackForPlaylist?.let { targetTrack ->
         AddToPlaylistPickerSheet(
             track = targetTrack,
-            playlists = uiState.playlists,
+            playlists = uiState.activeModeEditablePlaylists,
             onSelectPlaylist = { playlist -> onAddTrackToPlaylist(playlist, targetTrack) },
             onCreateNewPlaylist = { showCreatePlaylistSheet = true },
             onDismiss = { pendingTrackForPlaylist = null }

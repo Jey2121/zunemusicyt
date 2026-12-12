@@ -234,6 +234,8 @@ fun HomeScreen(
         uiState.onlineSubscribedArtists,
         uiState.allOfflineEntries,
         uiState.playlists,
+        uiState.onlinePlaylistIds,
+        uiState.offlinePlaylistIds,
         uiState.artists,
         uiState.favoriteTracks,
         uiState.listeningHistory,
@@ -506,7 +508,7 @@ fun HomeScreen(
     pendingTrackForPlaylist?.let { targetTrack ->
         AddToPlaylistPickerSheet(
             track = targetTrack,
-            playlists = uiState.playlists,
+            playlists = uiState.activeModeEditablePlaylists,
             onSelectPlaylist = { playlist -> onAddTrackToPlaylist(playlist, targetTrack) },
             onCreateNewPlaylist = { showCreatePlaylistSheet = true },
             onDismiss = { pendingTrackForPlaylist = null }

@@ -37,9 +37,14 @@ import com.example.domain.model.Track
 import com.example.playback.ZuneCastManager
 import com.example.playback.ZunePlaybackCache
 import com.example.playback.ZunePlayerController
+import com.example.ui.collection.PlaylistOrigin
+import com.example.ui.collection.buildPlaylistOriginTokens
+import com.example.ui.collection.classifyPlaylistOrigin
+import com.example.ui.collection.hasExplicitPlaylistOrigin
 import com.example.ui.onboarding.CapturedGoogleSession
 import com.example.ui.search.SearchArtistResult
 import com.example.ui.search.SearchSourceFilter
+import com.example.ui.share.ShareSheetUiState
 import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -333,6 +338,8 @@ data class HomeUiState(
     val activeMoodTitle: String? = null,
     val activeMoodTracks: List<Track> = emptyList(),
     val playlists: List<HybridPlaylist> = emptyList(),
+    val onlinePlaylistIds: Set<String> = emptySet(),
+    val offlinePlaylistIds: Set<String> = emptySet(),
     val downloadingTrackIds: Set<String> = emptySet(),
     val isLoadingFeed: Boolean = true,
     val hasAudioPermission: Boolean = false,
@@ -356,6 +363,30 @@ data class HomeUiState(
         localFilter = localFilter
     )
 ) {
+    /** Playlists persistidas en Room cuyo origen exclusivo es Modo Online. */
+    val onlineSavedPlaylists: List<HybridPlaylist>
+        get() = playlists.filter { playlist ->
+            classifyPlaylistOrigin(
+                playlist = playlist,
+                onlinePlaylistIds = onlinePlaylistIds,
+                offlinePlaylistIds = offlinePlaylistIds
+            ) == PlaylistOrigin.ONLINE
+        }
+
+    /** Playlists persistidas en Room cuyo origen exclusivo es Modo Offline/Local. */
+    val offlineSavedPlaylists: List<HybridPlaylist>
+        get() = playlists.filter { playlist ->
+            classifyPlaylistOrigin(
+                playlist = playlist,
+                onlinePlaylistIds = onlinePlaylistIds,
+                offlinePlaylistIds = offlinePlaylistIds
+            ) == PlaylistOrigin.OFFLINE
+        }
+
+    /** Playlists editables visibles para el modo activo (Online vs. Offline sin mezcla). */
+    val activeModeEditablePlaylists: List<HybridPlaylist>
+        get() = if (isOnline) onlineSavedPlaylists else offlineSavedPlaylists
+
     fun withRecomputedOfflineEntries(): HomeUiState {
         val merged = computeAllOfflineEntries(
             localTracks = localTracks,
@@ -504,6 +535,9 @@ class ZuneViewModel @Inject constructor(
     private val _trackOptionsState = MutableStateFlow(TrackOptionsSheetUiState())
     val trackOptionsState: StateFlow<TrackOptionsSheetUiState> = _trackOptionsState.asStateFlow()
 
+    private val _shareSheetState = MutableStateFlow(ShareSheetUiState())
+    val shareSheetState: StateFlow<ShareSheetUiState> = _shareSheetState.asStateFlow()
+
     private val searchQueryFlow = MutableStateFlow("")
     private val roomRecentHistoryFlow = MutableStateFlow<List<Track>>(emptyList())
     private val onlineAccountHistoryFlow = MutableStateFlow<List<Track>>(emptyList())
@@ -518,6 +552,7 @@ class ZuneViewModel @Inject constructor(
     private var moodDetailJob: Job? = null
     private var moodPlaylistJob: Job? = null
     private var artistDetailJob: Job? = null
+    private var shareLyricsJob: Job? = null
     private var songRadioJob: Job? = null
     private val artistDetailBackStack = ArrayDeque<ArtistDetailUiState>()
 
@@ -806,6 +841,8 @@ class ZuneViewModel @Inject constructor(
                 artists = hydratedArtists,
                 followedArtists = followedArtists,
                 playlists = playlists,
+                onlinePlaylistIds = initialPrefs.onlinePlaylistIds,
+                offlinePlaylistIds = initialPrefs.offlinePlaylistIds,
                 isLoadingFeed = hydratedRecent.isEmpty(),
                 hasAudioPermission = hasPermission
             ).withRecomputedOfflineEntries()
@@ -1331,17 +1368,9 @@ class ZuneViewModel @Inject constructor(
             }
             repository.fetchYouTubeMoodCategories().fold(
                 onSuccess = { categories ->
-                    val availableCovers = (
-                        _uiState.value.recentlyPlayed.filter { it.isRemote } +
-                            _uiState.value.mostPlayedTracks.filter { it.isRemote } +
-                            _uiState.value.onlineLibrarySongs
-                        )
-                        .mapNotNull { it.artworkUri }
-                        .distinct()
-                    val enriched = enrichMoodCovers(categories, availableCovers)
                     _uiState.update { state ->
                         state.copy(
-                            moodMoments = enriched,
+                            moodMoments = categories,
                             isLoadingMoodCategories = false,
                             moodCategoriesError = null
                         )
@@ -1388,26 +1417,6 @@ class ZuneViewModel @Inject constructor(
         moodDetailJob = viewModelScope.launch {
             repository.fetchMoodCategoryPlaylists(mood).fold(
                 onSuccess = { content ->
-                    val topCovers = content.sections
-                        .flatMap { it.playlists }
-                        .mapNotNull { it.artworkUri }
-                        .distinct()
-                    if (topCovers.isNotEmpty()) {
-                        _uiState.update { state ->
-                            state.copy(
-                                moodMoments = state.moodMoments.map { item ->
-                                    if (item.id == mood.id) {
-                                        item.copy(
-                                            primaryArtworkUri = topCovers.getOrNull(0) ?: item.primaryArtworkUri,
-                                            secondaryArtworkUri = topCovers.getOrNull(1) ?: item.secondaryArtworkUri
-                                        )
-                                    } else {
-                                        item
-                                    }
-                                }
-                            )
-                        }
-                    }
                     _moodDetailState.value = MoodDetailUiState(
                         mood = mood,
                         title = content.title.ifBlank { mood.title },
@@ -1578,13 +1587,30 @@ class ZuneViewModel @Inject constructor(
                     playlistId = existingMatch.id,
                     sourceBrowseId = sourceIdToDelete
                 )
-                _uiState.update {
-                    it.copy(statusMessage = "Playlist \"$title\" quitada de tu biblioteca")
+                preferencesDataStore.unregisterPlaylistOrigin(
+                    playlistId = existingMatch.id,
+                    sourceBrowseId = sourceIdToDelete
+                )
+                val removedTokens = buildPlaylistOriginTokens(existingMatch) + buildSet {
+                    sourceIdToDelete?.trim()?.takeIf { it.isNotEmpty() }?.let { add("browse:$it") }
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        onlinePlaylistIds = state.onlinePlaylistIds - removedTokens,
+                        offlinePlaylistIds = state.offlinePlaylistIds - removedTokens,
+                        statusMessage = "Playlist \"$title\" quitada de tu biblioteca"
+                    )
                 }
             } else {
+                val prefs = userPreferences.value
                 val sourceBrowseId = currentBrowseId
                     .takeIf { it.isNotEmpty() && !it.startsWith(LOCAL_PLAYLIST_BROWSE_PREFIX) }
                     .orEmpty()
+                val isOnlineOrigin = !prefs.isOfflineMode && (
+                    _uiState.value.isOnline ||
+                        sourceBrowseId.isNotEmpty() ||
+                        detailState.tracks.any { it.isRemote }
+                    )
                 val description = detailState.subtitle.trim().ifBlank {
                     playlistItem?.sectionTitle?.trim().orEmpty().ifBlank { "YouTube Music" }
                 }
@@ -1595,6 +1621,15 @@ class ZuneViewModel @Inject constructor(
                     coverArtworkUri = detailState.artworkUri ?: playlistItem?.artworkUri,
                     tracks = detailState.tracks
                 )
+                preferencesDataStore.registerPlaylistOrigin(
+                    playlistId = savedId,
+                    isOnlineOrigin = isOnlineOrigin,
+                    sourceBrowseId = sourceBrowseId.takeIf { it.isNotEmpty() }
+                )
+                val addedTokens = buildSet {
+                    if (savedId > 0L) add(savedId.toString())
+                    if (sourceBrowseId.isNotEmpty()) add("browse:$sourceBrowseId")
+                }
                 if (currentBrowseId.startsWith(LOCAL_PLAYLIST_BROWSE_PREFIX)) {
                     _moodPlaylistDetailState.update { current ->
                         current.copy(
@@ -1604,8 +1639,20 @@ class ZuneViewModel @Inject constructor(
                         )
                     }
                 }
-                _uiState.update {
-                    it.copy(statusMessage = "Playlist \"$title\" guardada en tu biblioteca")
+                _uiState.update { state ->
+                    state.copy(
+                        onlinePlaylistIds = if (isOnlineOrigin) {
+                            state.onlinePlaylistIds + addedTokens
+                        } else {
+                            state.onlinePlaylistIds - addedTokens
+                        },
+                        offlinePlaylistIds = if (isOnlineOrigin) {
+                            state.offlinePlaylistIds - addedTokens
+                        } else {
+                            state.offlinePlaylistIds + addedTokens
+                        },
+                        statusMessage = "Playlist \"$title\" guardada en tu biblioteca"
+                    )
                 }
             }
         }
@@ -2185,16 +2232,33 @@ class ZuneViewModel @Inject constructor(
 
         viewModelScope.launch {
             val prefs = userPreferences.value
-            val accountKey = resolveAccountKey(prefs)
-            repository.createHybridPlaylist(
+            val isOnlineOrigin = !isLocalOnlyMode(prefs)
+            val createdId = repository.createHybridPlaylist(
                 name = cleanName,
                 description = description,
-                accountKey = accountKey,
-                isSignedInAccount = prefs.isSignedIn,
+                accountKey = com.example.data.local.database.ZuneDatabase.SHARED_ACCOUNT_KEY,
+                isSignedInAccount = false,
                 initialTracks = selectedTracks
             )
-            _uiState.update {
-                it.copy(statusMessage = "Playlist \"$cleanName\" guardada en Room")
+            preferencesDataStore.registerPlaylistOrigin(
+                playlistId = createdId,
+                isOnlineOrigin = isOnlineOrigin
+            )
+            val token = createdId.toString()
+            _uiState.update { state ->
+                state.copy(
+                    onlinePlaylistIds = if (isOnlineOrigin) {
+                        state.onlinePlaylistIds + token
+                    } else {
+                        state.onlinePlaylistIds - token
+                    },
+                    offlinePlaylistIds = if (isOnlineOrigin) {
+                        state.offlinePlaylistIds - token
+                    } else {
+                        state.offlinePlaylistIds + token
+                    },
+                    statusMessage = "Playlist \"$cleanName\" guardada en tu colección"
+                )
             }
         }
     }
@@ -2202,6 +2266,22 @@ class ZuneViewModel @Inject constructor(
     fun addTrackToPlaylist(playlist: HybridPlaylist, track: Track) {
         viewModelScope.launch {
             repository.addTrackToPlaylist(playlist.id, track)
+            val currentState = _uiState.value
+            if (
+                playlist.id > 0L &&
+                !hasExplicitPlaylistOrigin(
+                    playlist = playlist,
+                    onlinePlaylistIds = currentState.onlinePlaylistIds,
+                    offlinePlaylistIds = currentState.offlinePlaylistIds
+                )
+            ) {
+                val isOnlineOrigin = !isLocalOnlyMode() || track.isRemote
+                preferencesDataStore.registerPlaylistOrigin(
+                    playlistId = playlist.id,
+                    isOnlineOrigin = isOnlineOrigin,
+                    sourceBrowseId = playlist.sourceBrowseId
+                )
+            }
             _uiState.update {
                 it.copy(statusMessage = "Añadida a \"${playlist.name}\"")
             }
@@ -2220,8 +2300,17 @@ class ZuneViewModel @Inject constructor(
     fun deletePlaylist(playlist: HybridPlaylist) {
         viewModelScope.launch {
             repository.deletePlaylist(playlist.id)
-            _uiState.update {
-                it.copy(statusMessage = "Playlist \"${playlist.name}\" eliminada")
+            preferencesDataStore.unregisterPlaylistOrigin(
+                playlistId = playlist.id,
+                sourceBrowseId = playlist.sourceBrowseId
+            )
+            val removedTokens = buildPlaylistOriginTokens(playlist)
+            _uiState.update { state ->
+                state.copy(
+                    onlinePlaylistIds = state.onlinePlaylistIds - removedTokens,
+                    offlinePlaylistIds = state.offlinePlaylistIds - removedTokens,
+                    statusMessage = "Playlist \"${playlist.name}\" eliminada"
+                )
             }
         }
     }
@@ -2265,8 +2354,38 @@ class ZuneViewModel @Inject constructor(
     fun deleteDownloadedTrack(track: Track) {
         viewModelScope.launch {
             repository.deleteDownloadedTrack(track.id)
-            _uiState.update {
-                it.copy(statusMessage = "Descarga eliminada: ${track.title}")
+            _uiState.update { state ->
+                state.copy(
+                    downloadedEntries = state.downloadedEntries.filterNot { it.track.id == track.id },
+                    statusMessage = "Descarga eliminada · Espacio liberado (${track.title})"
+                )
+            }
+        }
+    }
+
+    fun deleteDownloadedTracksForPlaylist(
+        playlistTitle: String,
+        trackIds: List<String>
+    ) {
+        if (trackIds.isEmpty()) return
+        viewModelScope.launch {
+            val deletedCount = repository.deleteDownloadedTracksForPlaylist(trackIds)
+            val idSet = trackIds.toSet()
+            _uiState.update { state ->
+                val message = if (deletedCount > 0) {
+                    val countLabel = if (deletedCount == 1) {
+                        "1 archivo eliminado"
+                    } else {
+                        "$deletedCount archivos eliminados"
+                    }
+                    "Descargas eliminadas de \"$playlistTitle\" ($countLabel · Espacio liberado)"
+                } else {
+                    "No había archivos descargados en \"$playlistTitle\""
+                }
+                state.copy(
+                    downloadedEntries = state.downloadedEntries.filterNot { it.track.id in idSet },
+                    statusMessage = message
+                )
             }
         }
     }
@@ -2301,6 +2420,125 @@ class ZuneViewModel @Inject constructor(
         _trackOptionsState.update { state ->
             state.copy(pendingPlaylistTrack = null)
         }
+    }
+
+    /**
+     * Abre el panel unificado de **Compartir** (`ZuneShareSheet`) para [track], reutilizando las
+     * letras ya cargadas si coinciden o resolviéndolas con 0 llamadas de red para pistas locales
+     * o cuando la app está en modo Offline.
+     */
+    fun openShareSheet(track: Track) {
+        shareLyricsJob?.cancel()
+        _trackOptionsState.update { it.copy(optionsTrack = null) }
+
+        val prefs = userPreferences.value
+        val localOnly = isLocalOnlyMode(prefs)
+        val isOnlineTrack = track.isRemote && !track.videoId.isNullOrBlank()
+        val allowNetwork = !track.isLocal && !localOnly
+
+        val playback = playerController.playbackState.value
+        val isCurrentTrack = playback.currentTrack?.id == track.id
+        val currentPositionMs = if (isCurrentTrack) {
+            playerController.playbackPositionMs.value.coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        val warmLyrics = _lyricsState.value
+            .takeIf { it.trackId == track.id && !it.isLoading && it.lines.isNotEmpty() }
+
+        if (warmLyrics != null) {
+            _shareSheetState.value = ShareSheetUiState(
+                track = track,
+                isOnlineTrack = isOnlineTrack,
+                allowNetworkForAssets = allowNetwork,
+                lyrics = warmLyrics.lines,
+                isLyricsSynced = warmLyrics.isSynced,
+                isLoadingLyrics = false,
+                selectedLyricIndices = computeDefaultSelectedLyricIndices(
+                    lines = warmLyrics.lines,
+                    isSynced = warmLyrics.isSynced,
+                    positionMs = currentPositionMs
+                )
+            )
+            return
+        }
+
+        _shareSheetState.value = ShareSheetUiState(
+            track = track,
+            isOnlineTrack = isOnlineTrack,
+            allowNetworkForAssets = allowNetwork,
+            isLoadingLyrics = true
+        )
+
+        shareLyricsJob = viewModelScope.launch {
+            val resolved = runCatching {
+                lyricsRepository.resolveLyricsForTrack(
+                    track = track,
+                    allowNetwork = allowNetwork
+                )
+            }.getOrNull()
+
+            _shareSheetState.update { current ->
+                if (current.track?.id != track.id) return@update current
+                val lines = resolved?.lines.orEmpty()
+                val synced = resolved?.isSynced ?: false
+                current.copy(
+                    lyrics = lines,
+                    isLyricsSynced = synced,
+                    isLoadingLyrics = false,
+                    selectedLyricIndices = computeDefaultSelectedLyricIndices(
+                        lines = lines,
+                        isSynced = synced,
+                        positionMs = currentPositionMs
+                    )
+                )
+            }
+        }
+    }
+
+    fun dismissShareSheet() {
+        shareLyricsJob?.cancel()
+        shareLyricsJob = null
+        _shareSheetState.value = ShareSheetUiState()
+    }
+
+    fun toggleShareLyricLine(index: Int) {
+        _shareSheetState.update { current ->
+            if (index !in current.lyrics.indices) return@update current
+            val existing = current.selectedLyricIndices
+            val updated = if (index in existing) {
+                existing.filterNot { it == index }
+            } else if (existing.size < ShareSheetUiState.MAX_SELECTED_LYRIC_LINES) {
+                (existing + index).sorted()
+            } else {
+                // Mantiene siempre un máximo de 4 líneas reemplazando la más antigua
+                (existing.drop(1) + index).sorted()
+            }
+            current.copy(selectedLyricIndices = updated, exportError = null)
+        }
+    }
+
+    fun setShareExportState(isExporting: Boolean, error: String? = null) {
+        _shareSheetState.update { current ->
+            if (current.track == null) return@update current
+            current.copy(isExporting = isExporting, exportError = error)
+        }
+    }
+
+    private fun computeDefaultSelectedLyricIndices(
+        lines: List<LyricLine>,
+        isSynced: Boolean,
+        positionMs: Long
+    ): List<Int> {
+        val validIndices = lines.indices.filter { lines[it].text.isNotBlank() }
+        if (validIndices.isEmpty()) return emptyList()
+        if (isSynced && positionMs > 0L) {
+            val anchorPos = validIndices.indexOfLast { lines[it].timestampMs <= positionMs }
+                .takeIf { it >= 0 } ?: 0
+            return validIndices.drop(anchorPos).take(3)
+        }
+        return validIndices.take(3)
     }
 
     /**
@@ -2751,10 +2989,6 @@ class ZuneViewModel @Inject constructor(
         viewModelScope.launch { preferencesDataStore.setAccentColor(accent) }
     }
 
-    fun setCoverGradientEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferencesDataStore.setCoverGradientEnabled(enabled) }
-    }
-
     fun setReactiveVisualizerEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesDataStore.setReactiveVisualizerEnabled(enabled) }
     }
@@ -2785,10 +3019,6 @@ class ZuneViewModel @Inject constructor(
 
     fun setFloatingLyricsEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesDataStore.setFloatingLyricsEnabled(enabled) }
-    }
-
-    fun setCanvasVisualsEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferencesDataStore.setCanvasVisualsEnabled(enabled) }
     }
 
     fun setShowPlayerTopBar(enabled: Boolean) {
@@ -2907,15 +3137,60 @@ class ZuneViewModel @Inject constructor(
 
     private fun observeRoomPlaylists() {
         viewModelScope.launch {
-            preferencesDataStore.preferencesFlow
+            val playlistsFlow = preferencesDataStore.preferencesFlow
                 .map { resolveAccountKey(it) }
                 .distinctUntilChanged()
                 .flatMapLatest { accountKey ->
                     repository.observePlaylists(accountKey)
                 }
-                .collectLatest { playlists ->
-                    _uiState.update { it.copy(playlists = playlists) }
+
+            val originsFlow = preferencesDataStore.preferencesFlow
+                .map { it.onlinePlaylistIds to it.offlinePlaylistIds }
+                .distinctUntilChanged()
+
+            combine(playlistsFlow, originsFlow) { playlists, (onlineIds, offlineIds) ->
+                Triple(playlists, onlineIds, offlineIds)
+            }.collectLatest { (playlists, onlineIds, offlineIds) ->
+                // Reclasificación automática y persistente de playlists previas sin origen registrado
+                val newOnlineTokens = LinkedHashSet<String>()
+                val newOfflineTokens = LinkedHashSet<String>()
+                playlists.forEach { playlist ->
+                    if (
+                        playlist.id > 0L &&
+                        !hasExplicitPlaylistOrigin(playlist, onlineIds, offlineIds)
+                    ) {
+                        val origin = classifyPlaylistOrigin(
+                            playlist = playlist,
+                            onlinePlaylistIds = onlineIds,
+                            offlinePlaylistIds = offlineIds
+                        )
+                        val tokens = buildPlaylistOriginTokens(playlist)
+                        if (origin == PlaylistOrigin.ONLINE) {
+                            newOnlineTokens.addAll(tokens)
+                        } else {
+                            newOfflineTokens.addAll(tokens)
+                        }
+                    }
                 }
+
+                val effectiveOnlineIds = if (newOnlineTokens.isEmpty()) onlineIds else onlineIds + newOnlineTokens
+                val effectiveOfflineIds = if (newOfflineTokens.isEmpty()) offlineIds else offlineIds + newOfflineTokens
+
+                _uiState.update { state ->
+                    state.copy(
+                        playlists = playlists,
+                        onlinePlaylistIds = effectiveOnlineIds,
+                        offlinePlaylistIds = effectiveOfflineIds
+                    )
+                }
+
+                if (newOnlineTokens.isNotEmpty() || newOfflineTokens.isNotEmpty()) {
+                    preferencesDataStore.registerPlaylistOriginsBatch(
+                        onlineTokens = newOnlineTokens,
+                        offlineTokens = newOfflineTokens
+                    )
+                }
+            }
         }
     }
 
@@ -3387,8 +3662,6 @@ class ZuneViewModel @Inject constructor(
             buildCoverWallUris(cleanRecent, localTracks, artists)
         }
         _uiState.update { state ->
-            val updatedMoods = enrichMoodCovers(state.moodMoments, availableCovers)
-
             state.copy(
                 isOnline = isOnlineMode,
                 localTracks = localTracks,
@@ -3397,7 +3670,6 @@ class ZuneViewModel @Inject constructor(
                 isLoadingMostPlayed = false,
                 heroSlides = slides,
                 artists = artists,
-                moodMoments = updatedMoods,
                 isLoadingFeed = false
             ).withRecomputedOfflineEntries()
         }
@@ -3464,7 +3736,7 @@ class ZuneViewModel @Inject constructor(
     }
 
     private fun filterLocalPlaylistsForQuery(query: String): List<HybridPlaylist> {
-        return _uiState.value.playlists.filter { playlist ->
+        return _uiState.value.activeModeEditablePlaylists.filter { playlist ->
             playlist.name.contains(query, ignoreCase = true) ||
                 playlist.description.contains(query, ignoreCase = true) ||
                 playlist.tracks.any { track ->
@@ -3763,20 +4035,6 @@ class ZuneViewModel @Inject constructor(
         }
 
         return listOf(coverWall) + suggestions.take(10)
-    }
-
-    private fun enrichMoodCovers(
-        moods: List<MoodMoment>,
-        availableCovers: List<String>
-    ): List<MoodMoment> {
-        if (availableCovers.isEmpty()) return moods
-        return moods.mapIndexed { idx, mood ->
-            mood.copy(
-                primaryArtworkUri = mood.primaryArtworkUri ?: availableCovers[idx % availableCovers.size],
-                secondaryArtworkUri = mood.secondaryArtworkUri
-                    ?: availableCovers[(idx + 3) % availableCovers.size]
-            )
-        }
     }
 
     private fun buildInterleavedTracks(groups: List<Pair<String, List<Track>>>): List<Track> {

@@ -104,12 +104,19 @@ private fun SearchCategoryPillChip(
     onClick: () -> Unit,
     testTag: String
 ) {
-    val activeBrush = remember {
-        Brush.horizontalGradient(
-            listOf(ZunePalette.Magenta, ZunePalette.Coral, ZunePalette.Orange)
-        )
+    val isDark = ZuneTheme.colors.isDark
+    val activeBg = if (isDark) Color.White else Color(0xFF0E0E11)
+    val activeText = if (isDark) Color(0xFF0E0E11) else Color.White
+    val inactiveBg = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    } else {
+        Color(0xFFF5F5F8)
     }
-    val inactiveColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val inactiveBorder = if (isDark) {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+    } else {
+        Color(0xFFECEBEF)
+    }
 
     Surface(
         modifier = Modifier
@@ -118,27 +125,19 @@ private fun SearchCategoryPillChip(
             .clickable(onClick = onClick)
             .testTag(testTag),
         shape = CircleShape,
-        color = Color.Transparent,
-        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = if (selected) activeBg else inactiveBg,
+        border = if (selected) null else BorderStroke(1.dp, inactiveBorder)
     ) {
         Box(
-            modifier = Modifier
-                .then(
-                    if (selected) {
-                        Modifier.background(activeBrush)
-                    } else {
-                        Modifier.background(inactiveColor)
-                    }
-                )
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 17.dp, vertical = 9.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = label,
                 fontFamily = ZuneBodyFontFamily,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                fontSize = 13.sp,
-                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 13.5.sp,
+                color = if (selected) activeText else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

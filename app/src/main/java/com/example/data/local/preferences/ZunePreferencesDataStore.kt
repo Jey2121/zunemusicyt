@@ -101,11 +101,12 @@ data class ZuneUserPreferences(
     val favoriteArtists: List<FavoriteArtistPreference> = emptyList(),
     val favoriteArtistNames: Set<String> = emptySet(),
     val favoriteGenres: Set<String> = emptySet(),
+    val onlinePlaylistIds: Set<String> = emptySet(),
+    val offlinePlaylistIds: Set<String> = emptySet(),
     // Personalización y apariencia
     val themeMode: ZuneThemeMode = ZuneThemeMode.LIGHT,
     val accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
     val initialHomeTab: String = "MUSIC",
-    val coverGradientEnabled: Boolean = true,
     val reactiveVisualizerEnabled: Boolean = true,
     // Reproducción
     val preferOpusAudio: Boolean = true,
@@ -115,7 +116,6 @@ data class ZuneUserPreferences(
     val gaplessPlayback: Boolean = true,
     val syncedLyricsEnabled: Boolean = true,
     val floatingLyricsEnabled: Boolean = true,
-    val canvasVisualsEnabled: Boolean = true,
     val animationsEnabled: Boolean = true,
     val animationSpeedMultiplier: Float = 1.0f,
     // Diseño del reproductor
@@ -307,10 +307,11 @@ class ZunePreferencesDataStore @Inject constructor(
                 favoriteArtists = parsedArtists,
                 favoriteArtistNames = prefs[Keys.FAVORITE_ARTIST_NAMES] ?: emptySet(),
                 favoriteGenres = prefs[Keys.FAVORITE_GENRES] ?: emptySet(),
+                onlinePlaylistIds = prefs[Keys.ONLINE_PLAYLIST_IDS] ?: emptySet(),
+                offlinePlaylistIds = prefs[Keys.OFFLINE_PLAYLIST_IDS] ?: emptySet(),
                 themeMode = themeMode,
                 accentColor = accentColor,
                 initialHomeTab = prefs[Keys.INITIAL_HOME_TAB].orEmpty().ifBlank { "MUSIC" },
-                coverGradientEnabled = prefs[Keys.COVER_GRADIENT_ENABLED] ?: true,
                 reactiveVisualizerEnabled = prefs[Keys.REACTIVE_VISUALIZER_ENABLED] ?: true,
                 preferOpusAudio = prefs[Keys.PREFER_OPUS_AUDIO] ?: true,
                 skipSponsorSegments = prefs[Keys.SKIP_SPONSOR_SEGMENTS] ?: true,
@@ -319,7 +320,6 @@ class ZunePreferencesDataStore @Inject constructor(
                 gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
                 syncedLyricsEnabled = prefs[Keys.SYNCED_LYRICS_ENABLED] ?: true,
                 floatingLyricsEnabled = prefs[Keys.FLOATING_LYRICS_ENABLED] ?: true,
-                canvasVisualsEnabled = prefs[Keys.CANVAS_VISUALS_ENABLED] ?: true,
                 animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
                 animationSpeedMultiplier = (prefs[Keys.ANIMATION_SPEED_MULTIPLIER] ?: 1.0f).coerceIn(0.5f, 2.0f),
                 showPlayerTopBar = prefs[Keys.SHOW_PLAYER_TOP_BAR] ?: true,
@@ -483,10 +483,6 @@ class ZunePreferencesDataStore @Inject constructor(
         dataStore.edit { it[Keys.INITIAL_HOME_TAB] = clean }
     }
 
-    suspend fun setCoverGradientEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.COVER_GRADIENT_ENABLED] = enabled }
-    }
-
     suspend fun setReactiveVisualizerEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.REACTIVE_VISUALIZER_ENABLED] = enabled }
     }
@@ -530,10 +526,6 @@ class ZunePreferencesDataStore @Inject constructor(
         dataStore.edit { it[Keys.FLOATING_LYRICS_ENABLED] = enabled }
     }
 
-    suspend fun setCanvasVisualsEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.CANVAS_VISUALS_ENABLED] = enabled }
-    }
-
     suspend fun setShowPlayerTopBar(enabled: Boolean) {
         dataStore.edit { it[Keys.SHOW_PLAYER_TOP_BAR] = enabled }
     }
@@ -560,6 +552,89 @@ class ZunePreferencesDataStore @Inject constructor(
 
     suspend fun setMiniPlayerSwipeGesturesEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.MINI_PLAYER_SWIPE_GESTURES] = enabled }
+    }
+
+    /**
+     * Registra de forma persistente el origen exclusivo (**Online** vs. **Offline**) de una
+     * playlist almacenada en Room sin alterar el esquema de `ZuneDatabase`.
+     */
+    suspend fun registerPlaylistOrigin(
+        playlistId: Long,
+        isOnlineOrigin: Boolean,
+        sourceBrowseId: String? = null
+    ) {
+        if (playlistId <= 0L) return
+        val tokens = buildPlaylistOriginTokens(playlistId, sourceBrowseId)
+        dataStore.edit { prefs ->
+            val currentOnline = (prefs[Keys.ONLINE_PLAYLIST_IDS] ?: emptySet()).toMutableSet()
+            val currentOffline = (prefs[Keys.OFFLINE_PLAYLIST_IDS] ?: emptySet()).toMutableSet()
+            if (isOnlineOrigin) {
+                currentOnline.addAll(tokens)
+                currentOffline.removeAll(tokens)
+            } else {
+                currentOffline.addAll(tokens)
+                currentOnline.removeAll(tokens)
+            }
+            prefs[Keys.ONLINE_PLAYLIST_IDS] = currentOnline
+            prefs[Keys.OFFLINE_PLAYLIST_IDS] = currentOffline
+        }
+    }
+
+    /**
+     * Persiste en lote la reclasificación automática de playlists ya existentes en Room
+     * que todavía no tenían origen explícito registrado.
+     */
+    suspend fun registerPlaylistOriginsBatch(
+        onlineTokens: Set<String>,
+        offlineTokens: Set<String>
+    ) {
+        if (onlineTokens.isEmpty() && offlineTokens.isEmpty()) return
+        dataStore.edit { prefs ->
+            val currentOnline = (prefs[Keys.ONLINE_PLAYLIST_IDS] ?: emptySet()).toMutableSet()
+            val currentOffline = (prefs[Keys.OFFLINE_PLAYLIST_IDS] ?: emptySet()).toMutableSet()
+            onlineTokens.forEach { token ->
+                if (token !in currentOffline) currentOnline.add(token)
+            }
+            offlineTokens.forEach { token ->
+                if (token !in currentOnline) currentOffline.add(token)
+            }
+            prefs[Keys.ONLINE_PLAYLIST_IDS] = currentOnline
+            prefs[Keys.OFFLINE_PLAYLIST_IDS] = currentOffline
+        }
+    }
+
+    /**
+     * Elimina los identificadores de una playlist borrada de ambos registros de origen.
+     */
+    suspend fun unregisterPlaylistOrigin(
+        playlistId: Long?,
+        sourceBrowseId: String? = null
+    ) {
+        val tokens = buildSet {
+            if (playlistId != null && playlistId > 0L) add(playlistId.toString())
+            val cleanBrowse = sourceBrowseId?.trim().orEmpty()
+            if (cleanBrowse.isNotEmpty()) add("browse:$cleanBrowse")
+        }
+        if (tokens.isEmpty()) return
+        dataStore.edit { prefs ->
+            val currentOnline = prefs[Keys.ONLINE_PLAYLIST_IDS] ?: emptySet()
+            val currentOffline = prefs[Keys.OFFLINE_PLAYLIST_IDS] ?: emptySet()
+            if (tokens.any { it in currentOnline }) {
+                prefs[Keys.ONLINE_PLAYLIST_IDS] = currentOnline - tokens
+            }
+            if (tokens.any { it in currentOffline }) {
+                prefs[Keys.OFFLINE_PLAYLIST_IDS] = currentOffline - tokens
+            }
+        }
+    }
+
+    private fun buildPlaylistOriginTokens(
+        playlistId: Long,
+        sourceBrowseId: String?
+    ): Set<String> = buildSet {
+        if (playlistId > 0L) add(playlistId.toString())
+        val cleanBrowse = sourceBrowseId?.trim().orEmpty()
+        if (cleanBrowse.isNotEmpty()) add("browse:$cleanBrowse")
     }
 
     suspend fun clearSession() {
@@ -607,10 +682,11 @@ class ZunePreferencesDataStore @Inject constructor(
         val FAVORITE_ARTISTS_JSON = stringPreferencesKey("favorite_artists_json")
         val FAVORITE_ARTIST_NAMES = stringSetPreferencesKey("favorite_artist_names")
         val FAVORITE_GENRES = stringSetPreferencesKey("favorite_genres")
+        val ONLINE_PLAYLIST_IDS = stringSetPreferencesKey("online_playlist_ids")
+        val OFFLINE_PLAYLIST_IDS = stringSetPreferencesKey("offline_playlist_ids")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val INITIAL_HOME_TAB = stringPreferencesKey("initial_home_tab")
-        val COVER_GRADIENT_ENABLED = booleanPreferencesKey("cover_gradient_enabled")
         val REACTIVE_VISUALIZER_ENABLED = booleanPreferencesKey("reactive_visualizer_enabled")
         val PREFER_OPUS_AUDIO = booleanPreferencesKey("prefer_opus_audio")
         val SKIP_SPONSOR_SEGMENTS = booleanPreferencesKey("skip_sponsor_segments")
@@ -621,7 +697,6 @@ class ZunePreferencesDataStore @Inject constructor(
         val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
         val ANIMATION_SPEED_MULTIPLIER = floatPreferencesKey("animation_speed_multiplier")
         val FLOATING_LYRICS_ENABLED = booleanPreferencesKey("floating_lyrics_enabled")
-        val CANVAS_VISUALS_ENABLED = booleanPreferencesKey("canvas_visuals_enabled")
         val SHOW_PLAYER_TOP_BAR = booleanPreferencesKey("show_player_top_bar")
         val SHOW_PLAYER_BOTTOM_BAR = booleanPreferencesKey("show_player_bottom_bar")
         val SWIPE_RIGHT_ACTION = stringPreferencesKey("swipe_right_action")
