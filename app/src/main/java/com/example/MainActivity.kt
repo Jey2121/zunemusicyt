@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -57,6 +58,10 @@ import com.example.playback.LocalPlaybackPositionFlow
 import com.example.playback.LocalSpectrumFlow
 import com.example.ui.collection.CollectionCategory
 import com.example.ui.collection.CollectionDetailScreen
+import com.example.ui.components.LocalTrackOptionsOpener
+import com.example.ui.components.ZuneTrackOptionsSheet
+import com.example.ui.home.AddToPlaylistPickerSheet
+import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.PlaybackUiState
 import com.example.ui.home.ZuneViewModel
@@ -203,7 +208,8 @@ private fun ZuneAppRoot(
         // Proveemos las referencias estables de los StateFlows de alta frecuencia sin colectarlos aquí.
         CompositionLocalProvider(
             LocalPlaybackPositionFlow provides zuneViewModel.playbackPositionMs,
-            LocalSpectrumFlow provides zuneViewModel.spectrumState
+            LocalSpectrumFlow provides zuneViewModel.spectrumState,
+            LocalTrackOptionsOpener provides zuneViewModel::openTrackOptions
         ) {
             val navController = rememberNavController()
             val animConfig = LocalAnimationConfig.current
@@ -312,12 +318,6 @@ private fun ZuneAppRoot(
                             onRetryMoodCategories = { zuneViewModel.loadMoodCategories(forceRefresh = true) },
                             onOpenCollectionCategory = { category ->
                                 navController.navigate(CollectionDetailRoute(category)) {
-                                    launchSingleTop = true
-                                }
-                            },
-                            onFollowedArtistClick = { followed ->
-                                zuneViewModel.openFollowedArtistDetail(followed)
-                                navController.navigate(ArtistDetailRoute) {
                                     launchSingleTop = true
                                 }
                             }
@@ -429,21 +429,31 @@ private fun ZuneAppRoot(
                         composable<ArtistDetailRoute> {
                             val uiState by zuneViewModel.uiState.collectAsStateWithLifecycle()
                             val artistState by zuneViewModel.artistDetailState.collectAsStateWithLifecycle()
-                            val followedArtists by zuneViewModel.followedArtists.collectAsStateWithLifecycle()
                             val homePrefs by zuneViewModel.userPreferences.collectAsStateWithLifecycle()
                             var isNowPlayingOpen by rememberSaveable { mutableStateOf(false) }
                             var nowPlayingOpenRequestId by rememberSaveable { mutableIntStateOf(0) }
 
                             val activeArtistBrowseId = artistState.artist?.browseId?.trim()?.takeIf { it.isNotBlank() }
+                            val activeChannelId = artistState.channelId?.trim()?.removePrefix("MPLA")?.takeIf { it.isNotBlank() }
+                                ?: activeArtistBrowseId?.removePrefix("MPLA")
                             val activeArtistName = artistState.name.trim()
-                            val activeArtistId = activeArtistBrowseId
+                            val activeArtistId = activeChannelId
+                                ?: activeArtistBrowseId
                                 ?: "artist_${activeArtistName.lowercase()}"
-                            val isCurrentArtistFollowed = remember(followedArtists, activeArtistId, activeArtistBrowseId, activeArtistName) {
-                                activeArtistName.isNotEmpty() && followedArtists.any { entry ->
-                                    entry.artistId == activeArtistId ||
-                                        (activeArtistBrowseId != null && entry.browseId == activeArtistBrowseId) ||
-                                        entry.name.trim().equals(activeArtistName, ignoreCase = true)
-                                }
+                            val isCurrentArtistFollowed = remember(
+                                uiState.isOnline,
+                                uiState.onlineSubscribedArtists,
+                                artistState.isSubscribed,
+                                activeChannelId,
+                                activeArtistName
+                            ) {
+                                uiState.isOnline && activeArtistName.isNotEmpty() && (
+                                    artistState.isSubscribed == true ||
+                                        uiState.onlineSubscribedArtists.any { entry ->
+                                            (activeChannelId != null && entry.id.removePrefix("MPLA").equals(activeChannelId, ignoreCase = true)) ||
+                                                entry.name.trim().equals(activeArtistName, ignoreCase = true)
+                                        }
+                                    )
                             }
 
                             val isNowPlayingVisible = isNowPlayingOpen && uiState.playback.currentTrack != null
@@ -472,7 +482,7 @@ private fun ZuneAppRoot(
                                     artistId = activeArtistId,
                                     name = activeArtistName,
                                     thumbnailUrl = artistState.avatarUrl ?: artistState.heroBannerUrl,
-                                    browseId = activeArtistBrowseId
+                                    browseId = activeChannelId ?: activeArtistBrowseId
                                 )
                             },
                             onNavigateBack = {
@@ -747,9 +757,22 @@ private fun ZuneAppRoot(
                                     launchSingleTop = true
                                 }
                             },
-                            onFollowedArtistClick = { followed ->
-                                zuneViewModel.openFollowedArtistDetail(followed)
-                                navController.navigate(ArtistDetailRoute) {
+                            onOpenOnlineAlbum = { album ->
+                                val browseId = album.browseId
+                                if (!browseId.isNullOrBlank()) {
+                                    zuneViewModel.openOnlineAlbum(
+                                        browseId = browseId,
+                                        title = album.title,
+                                        artistName = album.artist,
+                                        artworkUri = album.artworkUri
+                                    )
+                                    navController.navigate(MoodPlaylistDetailRoute) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onOpenSettings = {
+                                navController.navigate(SettingsRoute) {
                                     launchSingleTop = true
                                 }
                             },
@@ -787,8 +810,102 @@ private fun ZuneAppRoot(
                     }
                 }
                 }
+                ZuneTrackOptionsHost(
+                    zuneViewModel = zuneViewModel,
+                    onNavigateToArtist = { navController.navigate(ArtistDetailRoute) }
+                )
             }
         }
+    }
+}
+
+/**
+ * Host centralizado del `ModalBottomSheet` contextual de pistas (`ZuneTrackOptionsSheet`)
+ * y del selector de playlists.
+ * Observa exclusivamente [ZuneViewModel.trackOptionsState] para evitar recomposiciones en `NavHost`.
+ */
+@Composable
+private fun ZuneTrackOptionsHost(
+    zuneViewModel: ZuneViewModel,
+    onNavigateToArtist: () -> Unit
+) {
+    val context = LocalContext.current
+    val sheetState by zuneViewModel.trackOptionsState.collectAsStateWithLifecycle()
+    val hasActiveOverlay = sheetState.optionsTrack != null ||
+        sheetState.pendingPlaylistTrack != null
+    if (!hasActiveOverlay) return
+
+    val uiState by zuneViewModel.uiState.collectAsStateWithLifecycle()
+    var showCreatePlaylistSheet by remember { mutableStateOf(false) }
+
+    sheetState.optionsTrack?.let { track ->
+        val isDownloaded = uiState.downloadedEntries.any { it.track.id == track.id }
+        val isDownloading = track.id in uiState.downloadingTrackIds
+        ZuneTrackOptionsSheet(
+            track = track,
+            isDownloaded = isDownloaded,
+            isDownloading = isDownloading,
+            onToggleFavorite = { zuneViewModel.toggleFavorite(track.id) },
+            onDownloadClick = {
+                if (track.isRemote && !isDownloaded && !isDownloading) {
+                    zuneViewModel.downloadTrackOffline(track)
+                }
+            },
+            onPlayNext = { zuneViewModel.playNextTrack(track) },
+            onAddToPlaylist = { zuneViewModel.openPlaylistPickerForTrack(track) },
+            onShare = {
+                val shareBody = buildString {
+                    append(track.title)
+                    if (track.artist.isNotBlank()) {
+                        append(" — ")
+                        append(track.artist)
+                    }
+                    val vid = track.videoId?.takeIf { it.isNotBlank() }
+                    if (track.isRemote && vid != null) {
+                        append("\nhttps://music.youtube.com/watch?v=")
+                        append(vid)
+                    }
+                }
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, track.title)
+                    putExtra(Intent.EXTRA_TEXT, shareBody)
+                }
+                val chooser = Intent.createChooser(
+                    sendIntent,
+                    context.getString(R.string.track_options_share_chooser)
+                )
+                runCatching { context.startActivity(chooser) }
+            },
+            onViewArtist = {
+                zuneViewModel.openArtistFromTrack(track)
+                onNavigateToArtist()
+            },
+            onStartRadio = { zuneViewModel.startTrackRadio(track) },
+            onAddToQueue = { zuneViewModel.enqueueTrack(track) },
+            onDismiss = zuneViewModel::dismissTrackOptions
+        )
+    }
+
+    sheetState.pendingPlaylistTrack?.let { targetTrack ->
+        AddToPlaylistPickerSheet(
+            track = targetTrack,
+            playlists = uiState.playlists,
+            onSelectPlaylist = { playlist -> zuneViewModel.addTrackToPlaylist(playlist, targetTrack) },
+            onCreateNewPlaylist = { showCreatePlaylistSheet = true },
+            onDismiss = zuneViewModel::dismissPlaylistPickerForTrack
+        )
+    }
+
+    if (showCreatePlaylistSheet) {
+        val availableTracks = remember(uiState.recentlyPlayed, uiState.localTracks, uiState.onlineLibrarySongs) {
+            (uiState.recentlyPlayed + uiState.localTracks + uiState.onlineLibrarySongs).distinctBy { it.id }
+        }
+        CreateHybridPlaylistSheet(
+            availableTracks = availableTracks,
+            onCreate = zuneViewModel::createHybridPlaylist,
+            onDismiss = { showCreatePlaylistSheet = false }
+        )
     }
 }
 

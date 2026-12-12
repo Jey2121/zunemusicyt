@@ -18,9 +18,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -54,10 +56,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -65,8 +65,6 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -114,7 +112,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import com.example.R
-import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
@@ -125,6 +122,7 @@ import com.example.playback.LocalPlaybackPositionFlow
 import com.example.ui.collection.CollectionCategory
 import com.example.ui.collection.buildCollectionOverviewData
 import com.example.ui.collection.collectionTabItems
+import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.LocalIsObscuredByPlayer
@@ -184,7 +182,6 @@ fun HomeScreen(
     onRetryMostPlayed: () -> Unit = {},
     onRetryMoodCategories: () -> Unit = {},
     onOpenCollectionCategory: (CollectionCategory) -> Unit = {},
-    onFollowedArtistClick: (FollowedArtistEntity) -> Unit = {},
     isObscuredByPlayer: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -198,17 +195,7 @@ fun HomeScreen(
         onClearStatusMessage()
     }
 
-    LaunchedEffect(preferences.isOfflineMode, uiState.selectedTab) {
-        if (preferences.isOfflineMode && uiState.selectedTab == HomeTab.MOMENTOS) {
-            onSelectTab(HomeTab.MUSIC)
-        }
-    }
-
-    val activeTab = if (preferences.isOfflineMode && uiState.selectedTab == HomeTab.MOMENTOS) {
-        HomeTab.MUSIC
-    } else {
-        uiState.selectedTab
-    }
+    val activeTab = uiState.selectedTab
 
     val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -222,21 +209,37 @@ fun HomeScreen(
     )
 
     val combinedPlaylistCandidates = remember(
+        uiState.isOnline,
         uiState.allOfflineEntries,
         uiState.recentlyPlayed,
-        uiState.mostPlayedTracks,
-        uiState.activeMoodTracks
+        uiState.mostPlayedTracks
     ) {
-        (uiState.allOfflineEntries.map { it.track } +
-            uiState.recentlyPlayed +
-            uiState.mostPlayedTracks +
-            uiState.activeMoodTracks).distinctBy { it.id }
+        if (uiState.isOnline) {
+            (uiState.recentlyPlayed + uiState.mostPlayedTracks)
+                .filter { it.isRemote }
+                .distinctBy { it.id }
+        } else {
+            uiState.allOfflineEntries.map { it.track }.filter { it.isLocal }.distinctBy { it.id }
+        }
     }
-    val collectionOverview = remember(uiState, preferences.isOfflineMode) {
-        buildCollectionOverviewData(
-            uiState = uiState,
-            isOfflineMode = preferences.isOfflineMode
-        )
+    val collectionOverview = remember(
+        uiState.isOnline,
+        uiState.hasYouTubeSession,
+        uiState.isLoadingOnlineLibrary,
+        uiState.onlinePlaylists,
+        uiState.onlineLibrarySongs,
+        uiState.onlineLikedSongs,
+        uiState.onlineHistoryTracks,
+        uiState.onlineSavedAlbums,
+        uiState.onlineSubscribedArtists,
+        uiState.allOfflineEntries,
+        uiState.playlists,
+        uiState.artists,
+        uiState.favoriteTracks,
+        uiState.listeningHistory,
+        uiState.moodMoments
+    ) {
+        buildCollectionOverviewData(uiState = uiState)
     }
     val localEntriesQueue = remember(uiState.filteredOfflineEntries) {
         uiState.filteredOfflineEntries.map { it.track }
@@ -292,7 +295,6 @@ fun HomeScreen(
                         tabChipsOverlay = {
                             HomeTabChipsRow(
                                 selectedTab = activeTab,
-                                isOfflineMode = preferences.isOfflineMode,
                                 onSelectTab = onSelectTab
                             )
                         }
@@ -312,19 +314,30 @@ fun HomeScreen(
                     HomeTab.MUSIC -> {
                         item(key = "recently_played_section", contentType = "recent_carousel") {
                             val effectiveRecentTracks = remember(
+                                uiState.isOnline,
                                 uiState.recentlyPlayed,
                                 uiState.allOfflineEntries
                             ) {
-                                uiState.recentlyPlayed
-                                    .ifEmpty { uiState.allOfflineEntries.map { it.track }.take(15) }
-                                    .filter(::isIndividualRecentTrack)
+                                if (uiState.isOnline) {
+                                    uiState.recentlyPlayed
+                                        .filter { it.isRemote && isIndividualRecentTrack(it) }
+                                } else {
+                                    uiState.recentlyPlayed
+                                        .filter { it.isLocal && isIndividualRecentTrack(it) }
+                                        .ifEmpty {
+                                            uiState.allOfflineEntries
+                                                .map { it.track }
+                                                .filter { it.isLocal && isIndividualRecentTrack(it) }
+                                                .take(15)
+                                        }
+                                }
                             }
                             RecentlyPlayedSection(
                                 tracks = effectiveRecentTracks,
                                 activeTrackId = uiState.playback.currentTrack?.id,
                                 isPlaying = uiState.playback.isPlaying,
                                 isLoading = uiState.isLoadingFeed && effectiveRecentTracks.isEmpty(),
-                                isLocalOnlyMode = preferences.isOfflineMode,
+                                isLocalOnlyMode = !uiState.isOnline,
                                 hasAudioPermission = uiState.hasAudioPermission,
                                 onTrackClick = { track -> onPlayTrack(track, effectiveRecentTracks) },
                                 onEnqueueTrack = onEnqueueTrack,
@@ -343,26 +356,28 @@ fun HomeScreen(
 
                         item(key = "most_played_section", contentType = "most_played_columns") {
                             val effectiveMostPlayed = remember(
+                                uiState.isOnline,
                                 uiState.mostPlayedTracks,
                                 uiState.allOfflineEntries,
-                                uiState.recentlyPlayed,
-                                preferences.isOfflineMode
+                                uiState.recentlyPlayed
                             ) {
-                                val primary = uiState.mostPlayedTracks.filter(::isIndividualRecentTrack)
-                                when {
-                                    primary.isNotEmpty() -> primary
-                                    preferences.isOfflineMode -> uiState.allOfflineEntries
-                                        .map { it.track }
-                                        .filter(::isIndividualRecentTrack)
-                                        .take(18)
-                                    else -> uiState.recentlyPlayed
-                                        .filter(::isIndividualRecentTrack)
+                                if (uiState.isOnline) {
+                                    uiState.mostPlayedTracks
+                                        .filter { it.isRemote && isIndividualRecentTrack(it) }
+                                        .ifEmpty {
+                                            uiState.recentlyPlayed
+                                                .filter { it.isRemote && isIndividualRecentTrack(it) }
+                                                .take(18)
+                                        }
+                                } else {
+                                    uiState.mostPlayedTracks
+                                        .filter { it.isLocal && isIndividualRecentTrack(it) }
                                         .ifEmpty {
                                             uiState.allOfflineEntries
                                                 .map { it.track }
-                                                .filter(::isIndividualRecentTrack)
+                                                .filter { it.isLocal && isIndividualRecentTrack(it) }
+                                                .take(18)
                                         }
-                                        .take(18)
                                 }
                             }
                             MostPlayedRegionalSection(
@@ -370,7 +385,7 @@ fun HomeScreen(
                                 activeTrackId = uiState.playback.currentTrack?.id,
                                 isPlaying = uiState.playback.isPlaying,
                                 isLoading = uiState.isLoadingMostPlayed && effectiveMostPlayed.isEmpty(),
-                                isOfflineMode = preferences.isOfflineMode,
+                                isOfflineMode = !uiState.isOnline,
                                 onTrackClick = { track -> onPlayTrack(track, effectiveMostPlayed) },
                                 onEnqueueTrack = onEnqueueTrack,
                                 onPlayNextTrack = onPlayNextTrack,
@@ -386,23 +401,60 @@ fun HomeScreen(
                         }
 
                         item(key = "artists_section", contentType = "artists_carousel") {
-                            val displayedArtists = remember(uiState.artists) {
-                                uiState.artists.ifEmpty { DEFAULT_FALLBACK_HOME_ARTISTS }
+                            val displayedArtists = remember(
+                                uiState.isOnline,
+                                uiState.onlineSubscribedArtists,
+                                uiState.artists
+                            ) {
+                                if (uiState.isOnline) {
+                                    uiState.onlineSubscribedArtists
+                                } else {
+                                    uiState.artists
+                                }
                             }
                             HomeArtistsSection(
                                 artists = displayedArtists,
-                                onArtistClick = onArtistClick
+                                isOnline = uiState.isOnline,
+                                hasYouTubeSession = uiState.hasYouTubeSession,
+                                isLoading = uiState.isOnline && uiState.isLoadingOnlineLibrary,
+                                onHeaderClick = { onOpenCollectionCategory(CollectionCategory.ARTISTS) },
+                                onArtistClick = onArtistClick,
+                                onOpenSettings = onOpenSettings
                             )
                         }
                     }
 
                     HomeTab.MOMENTOS -> {
+                        val offlineRecent = uiState.recentlyPlayed
+                            .filter { it.isLocal && isIndividualRecentTrack(it) }
+                            .ifEmpty {
+                                uiState.allOfflineEntries
+                                    .map { it.track }
+                                    .filter { it.isLocal && isIndividualRecentTrack(it) }
+                                    .take(15)
+                            }
+                        val offlineMostPlayed = uiState.mostPlayedTracks
+                            .filter { it.isLocal && isIndividualRecentTrack(it) }
+                            .ifEmpty {
+                                uiState.allOfflineEntries
+                                    .map { it.track }
+                                    .filter { it.isLocal && isIndividualRecentTrack(it) }
+                                    .take(12)
+                            }
                         momentsTabItems(
+                            isOnline = uiState.isOnline,
                             moods = uiState.moodMoments,
                             isLoadingCategories = uiState.isLoadingMoodCategories,
                             categoriesError = uiState.moodCategoriesError,
+                            offlineRecentTracks = offlineRecent,
+                            offlineMostPlayedTracks = offlineMostPlayed,
+                            offlineArtists = if (uiState.isOnline) emptyList() else uiState.artists,
+                            activeTrackId = uiState.playback.currentTrack?.id,
+                            isPlaying = uiState.playback.isPlaying,
                             onMoodClick = onMoodClick,
-                            onRetryCategories = onRetryMoodCategories
+                            onRetryCategories = onRetryMoodCategories,
+                            onPlayTrack = onPlayTrack,
+                            onArtistClick = onArtistClick
                         )
                     }
 
@@ -410,7 +462,7 @@ fun HomeScreen(
                         collectionTabItems(
                             overview = collectionOverview,
                             onOpenCategory = onOpenCollectionCategory,
-                            onFollowedArtistClick = onFollowedArtistClick
+                            onOpenSettings = onOpenSettings
                         )
                     }
 
@@ -492,7 +544,6 @@ private fun EditorialCoverWallHeader() {
 @Composable
 private fun HomeTabChipsRow(
     selectedTab: HomeTab,
-    isOfflineMode: Boolean,
     onSelectTab: (HomeTab) -> Unit
 ) {
     Row(
@@ -509,14 +560,12 @@ private fun HomeTabChipsRow(
             onClick = { onSelectTab(HomeTab.MUSIC) },
             testTag = "home_tab_music"
         )
-        if (!isOfflineMode) {
-            HomePillChip(
-                label = stringResource(R.string.home_tab_moments),
-                selected = selectedTab == HomeTab.MOMENTOS,
-                onClick = { onSelectTab(HomeTab.MOMENTOS) },
-                testTag = "home_tab_momentos"
-            )
-        }
+        HomePillChip(
+            label = stringResource(R.string.home_tab_moments),
+            selected = selectedTab == HomeTab.MOMENTOS,
+            onClick = { onSelectTab(HomeTab.MOMENTOS) },
+            testTag = "home_tab_momentos"
+        )
         HomePillChip(
             label = stringResource(R.string.home_tab_playlists),
             selected = selectedTab == HomeTab.PLAYLISTS,
@@ -785,7 +834,8 @@ private fun RecentTrackCarouselCard(
     onToggleFavorite: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val openTrackOptions = LocalTrackOptionsOpener.current
     val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 156.dp)
 
     val cardShape = RoundedCornerShape(36.dp)
@@ -800,11 +850,18 @@ private fun RecentTrackCarouselCard(
         MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (zuneColors.isDark) 0.45f else 0.7f)
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     Column(
         modifier = Modifier
             .width(156.dp)
             .clip(RoundedCornerShape(24.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openTrackOptions(track)
+                }
+            )
             .testTag("recent_track_card_${track.id}"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -828,41 +885,6 @@ private fun RecentTrackCarouselCard(
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            // Botón sutil de opciones en esquina superior derecha
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-            ) {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .testTag("recent_card_menu_${track.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = stringResource(R.string.content_desc_more_options),
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                TrackOptionsDropdownMenu(
-                    expanded = menuExpanded,
-                    track = track,
-                    onDismiss = { menuExpanded = false },
-                    onPlayNow = onClick,
-                    onEnqueue = onEnqueue,
-                    onPlayNext = onPlayNext,
-                    onAddToPlaylist = onAddToPlaylist,
-                    onDownloadOffline = onDownloadOffline,
-                    onToggleFavorite = onToggleFavorite
                 )
             }
 
@@ -1214,7 +1236,8 @@ private fun MostPlayedRankedTrackRow(
     onToggleFavorite: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val openTrackOptions = LocalTrackOptionsOpener.current
     val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 52.dp)
 
     val rowBackground = if (isActive) zuneColors.softPink else Color.Transparent
@@ -1229,13 +1252,20 @@ private fun MostPlayedRankedTrackRow(
         Color(0xFFECEEF2)
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = MOST_PLAYED_ROW_MIN_HEIGHT)
             .clip(RoundedCornerShape(16.dp))
             .background(rowBackground)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openTrackOptions(track)
+                }
+            )
             .padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 6.dp)
             .testTag("most_played_track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -1298,40 +1328,26 @@ private fun MostPlayedRankedTrackRow(
             AnimatedZuneEqualizer(isPlaying = isPlaying)
         }
 
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
+        IconButton(
+            onClick = { openTrackOptions(track) },
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("most_played_menu_${track.id}")
+        ) {
+            Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .testTag("most_played_menu_${track.id}")
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(optionsCircleFill),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(optionsCircleFill),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = stringResource(R.string.content_desc_more_options),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = stringResource(R.string.content_desc_more_options),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
             }
-
-            TrackOptionsDropdownMenu(
-                expanded = menuExpanded,
-                track = track,
-                onDismiss = { menuExpanded = false },
-                onPlayNow = onClick,
-                onEnqueue = onEnqueue,
-                onPlayNext = onPlayNext,
-                onAddToPlaylist = onAddToPlaylist,
-                onDownloadOffline = onDownloadOffline,
-                onToggleFavorite = onToggleFavorite
-            )
         }
     }
 }
@@ -1418,91 +1434,30 @@ private fun MostPlayedSkeletonColumns() {
 }
 
 @Composable
-private fun TrackOptionsDropdownMenu(
-    expanded: Boolean,
-    track: Track,
-    onDismiss: () -> Unit,
-    onPlayNow: () -> Unit,
-    onEnqueue: () -> Unit,
-    onPlayNext: () -> Unit,
-    onAddToPlaylist: () -> Unit,
-    onDownloadOffline: (() -> Unit)?,
-    onToggleFavorite: () -> Unit
-) {
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismiss
-    ) {
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.home_menu_play_now)) },
-            onClick = {
-                onDismiss()
-                onPlayNow()
-            }
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.home_menu_add_queue)) },
-            onClick = {
-                onDismiss()
-                onEnqueue()
-            }
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.settings_swipe_action_play_next)) },
-            onClick = {
-                onDismiss()
-                onPlayNext()
-            }
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.home_menu_add_to_playlist)) },
-            leadingIcon = {
-                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null)
-            },
-            onClick = {
-                onDismiss()
-                onAddToPlaylist()
-            }
-        )
-        if (onDownloadOffline != null) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.home_menu_download_offline)) },
-                onClick = {
-                    onDismiss()
-                    onDownloadOffline()
-                }
-            )
-        }
-        DropdownMenuItem(
-            text = {
-                Text(
-                    if (track.isFavorite) "★ ${stringResource(R.string.home_menu_favorite)}"
-                    else stringResource(R.string.home_menu_favorite)
-                )
-            },
-            onClick = {
-                onDismiss()
-                onToggleFavorite()
-            }
-        )
-    }
-}
-
-@Composable
 private fun HomeArtistsSection(
     artists: List<HomeArtistItem>,
-    onArtistClick: (HomeArtistItem) -> Unit
+    isOnline: Boolean,
+    hasYouTubeSession: Boolean,
+    isLoading: Boolean,
+    onHeaderClick: () -> Unit,
+    onArtistClick: (HomeArtistItem) -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("home_artists_section"),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onHeaderClick)
+                .defaultMinSize(minHeight = 48.dp)
+                .padding(horizontal = 4.dp)
+                .testTag("home_artists_header_button"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1522,92 +1477,159 @@ private fun HomeArtistsSection(
             )
         }
 
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            itemsIndexed(
-                items = artists,
-                key = { _, artist -> artist.id },
-                contentType = { _, _ -> "home_artist_card" }
-            ) { _, artist ->
-                val initials = remember(artist.name) {
-                    artist.name
-                        .split(" ")
-                        .filter { it.isNotBlank() }
-                        .take(2)
-                        .joinToString("") { it.first().uppercaseChar().toString() }
-                        .ifEmpty { "Z" }
-                }
-                val fallbackBrush = remember(artist.accentHex) {
-                    Brush.linearGradient(
-                        listOf(
-                            Color(0xFF1D1423),
-                            Color(artist.accentHex).copy(alpha = 0.80f),
-                            Color(0xFF120B16)
-                        )
+        when {
+            isLoading && artists.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(26.dp),
+                        strokeWidth = 2.5.dp,
+                        color = ZuneTheme.colors.accentMagenta
                     )
                 }
+            }
 
-                Column(
+            artists.isEmpty() -> {
+                val emptyText = when {
+                    isOnline && !hasYouTubeSession -> stringResource(R.string.home_artists_online_signin_empty)
+                    isOnline -> stringResource(R.string.home_artists_online_empty)
+                    else -> stringResource(R.string.home_artists_offline_empty)
+                }
+                Surface(
                     modifier = Modifier
-                        .width(104.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onArtistClick(artist) }
-                        .padding(vertical = 2.dp)
-                        .testTag("home_artist_item_${artist.id}"),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .testTag("home_artists_empty_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .size(96.dp)
-                            .clip(CircleShape)
-                            .background(fallbackBrush),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = initials,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 26.sp,
-                            color = Color.White.copy(alpha = 0.92f)
+                            text = emptyText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ZuneTheme.colors.mutedMeta
                         )
-                        val avatarRequest = rememberZuneImageRequest(
-                            data = artist.avatarUrl,
-                            width = 96.dp
-                        )
-                        if (avatarRequest != null) {
-                            AsyncImage(
-                                model = avatarRequest,
-                                contentDescription = artist.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                        if (isOnline && !hasYouTubeSession) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(ZuneTheme.colors.accentHorizontalGradient)
+                                    .clickable(onClick = onOpenSettings)
+                                    .padding(horizontal = 16.dp, vertical = 9.dp)
+                                    .testTag("home_artists_signin_cta")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.collection_online_signin_cta),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    itemsIndexed(
+                        items = artists,
+                        key = { _, artist -> artist.id },
+                        contentType = { _, _ -> "home_artist_card" }
+                    ) { _, artist ->
+                        val initials = remember(artist.name) {
+                            artist.name
+                                .split(" ")
+                                .filter { it.isNotBlank() }
+                                .take(2)
+                                .joinToString("") { it.first().uppercaseChar().toString() }
+                                .ifEmpty { "Z" }
+                        }
+                        val fallbackBrush = remember(artist.accentHex) {
+                            Brush.linearGradient(
+                                listOf(
+                                    Color(0xFF1D1423),
+                                    Color(artist.accentHex).copy(alpha = 0.80f),
+                                    Color(0xFF120B16)
+                                )
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .width(104.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onArtistClick(artist) }
+                                .padding(vertical = 2.dp)
+                                .testTag("home_artist_item_${artist.id}"),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .clip(CircleShape)
+                                    .background(fallbackBrush),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initials,
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 26.sp,
+                                    color = Color.White.copy(alpha = 0.92f)
+                                )
+                                val avatarRequest = rememberZuneImageRequest(
+                                    data = artist.avatarUrl,
+                                    width = 96.dp
+                                )
+                                if (avatarRequest != null) {
+                                    AsyncImage(
+                                        model = avatarRequest,
+                                        contentDescription = artist.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Text(
+                                text = artist.name,
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = artist.genre,
+                                fontFamily = ZuneBodyFontFamily,
+                                fontSize = 12.sp,
+                                color = ZuneTheme.colors.mutedMeta,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = artist.name,
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = artist.genre,
-                        fontFamily = ZuneBodyFontFamily,
-                        fontSize = 12.sp,
-                        color = ZuneTheme.colors.mutedMeta,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }

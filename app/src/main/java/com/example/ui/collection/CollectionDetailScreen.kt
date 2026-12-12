@@ -71,7 +71,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -79,14 +78,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
-import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
 import com.example.domain.model.Track
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
 import com.example.ui.home.CreateHybridPlaylistSheet
@@ -129,7 +126,8 @@ fun CollectionDetailScreen(
     onDownloadTrackOffline: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onArtistClick: (HomeArtistItem) -> Unit,
-    onFollowedArtistClick: (FollowedArtistEntity) -> Unit = {},
+    onOpenOnlineAlbum: (CollectionAlbumItem) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onMoodClick: (MoodMoment) -> Unit,
     onClearStatusMessage: () -> Unit,
     onOpenNowPlaying: () -> Unit,
@@ -140,18 +138,23 @@ fun CollectionDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val overview = remember(
-        uiState.localTracks,
-        uiState.downloadedEntries,
+        uiState.isOnline,
+        uiState.hasYouTubeSession,
+        uiState.isLoadingOnlineLibrary,
+        uiState.onlinePlaylists,
+        uiState.onlineLibrarySongs,
+        uiState.onlineLikedSongs,
+        uiState.onlineHistoryTracks,
+        uiState.onlineSavedAlbums,
+        uiState.onlineSubscribedArtists,
+        uiState.allOfflineEntries,
         uiState.playlists,
         uiState.artists,
-        uiState.followedArtists,
         uiState.favoriteTracks,
         uiState.listeningHistory,
-        uiState.recentlyPlayed,
-        uiState.moodMoments,
-        preferences.isOfflineMode
+        uiState.moodMoments
     ) {
-        buildCollectionOverviewData(uiState = uiState, isOfflineMode = preferences.isOfflineMode)
+        buildCollectionOverviewData(uiState = uiState)
     }
 
     var drillDown by remember { mutableStateOf<CollectionDrillDown?>(null) }
@@ -215,8 +218,8 @@ fun CollectionDetailScreen(
             CollectionCategory.HISTORY -> overview.historyTracks
             CollectionCategory.PLAYLISTS -> overview.playlists.flatMap { it.tracks }.distinctBy { it.id }
             CollectionCategory.ALBUMS -> overview.albums.flatMap { it.tracks }.distinctBy { it.id }
-            CollectionCategory.ARTISTS -> overview.artists.flatMap { it.tracks }.distinctBy { it.id }
-            CollectionCategory.FOLLOWED_ARTISTS -> emptyList()
+            CollectionCategory.ARTISTS,
+            CollectionCategory.FOLLOWED_ARTISTS -> overview.artists.flatMap { it.tracks }.distinctBy { it.id }
             CollectionCategory.GENRES -> overview.genres.flatMap { it.tracks }.distinctBy { it.id }
         }
     }
@@ -279,18 +282,6 @@ fun CollectionDetailScreen(
         }
     }
 
-    val displayedFollowedArtists = remember(overview.followedArtists, sortOption, normalizedQuery) {
-        val filtered = if (normalizedQuery.isEmpty()) overview.followedArtists else overview.followedArtists.filter {
-            it.name.lowercase(Locale.ROOT).contains(normalizedQuery)
-        }
-        when (sortOption) {
-            CollectionSortOption.TITLE, CollectionSortOption.ARTIST ->
-                filtered.sortedBy { it.name.lowercase(Locale.ROOT) }
-            CollectionSortOption.DATE_ADDED, CollectionSortOption.DURATION ->
-                filtered.sortedByDescending { it.followedAt }
-        }
-    }
-
     val displayedGenres = remember(overview.genres, sortOption, normalizedQuery) {
         val filtered = if (normalizedQuery.isEmpty()) overview.genres else overview.genres.filter {
             it.title.lowercase(Locale.ROOT).contains(normalizedQuery)
@@ -339,13 +330,9 @@ fun CollectionDetailScreen(
                 }
             }
         }
-        category == CollectionCategory.ARTISTS -> {
+        category == CollectionCategory.ARTISTS || category == CollectionCategory.FOLLOWED_ARTISTS -> {
             val count = overview.artists.size
             "$count ${if (count == 1) "artista" else "artistas"}"
-        }
-        category == CollectionCategory.FOLLOWED_ARTISTS -> {
-            val count = overview.followedArtists.size
-            "$count ${if (count == 1) "artista seguido" else "artistas seguidos"}"
         }
         else -> {
             val count = overview.genres.size
@@ -591,7 +578,7 @@ fun CollectionDetailScreen(
                                 )
                             }
 
-                            if (category == CollectionCategory.PLAYLISTS && drillDown == null) {
+                            if (category == CollectionCategory.PLAYLISTS && drillDown == null && !overview.isOnline) {
                                 CollectionActionCircleButton(
                                     enabled = true,
                                     selected = false,
@@ -714,12 +701,18 @@ fun CollectionDetailScreen(
                     isTrackListingMode -> {
                         if (displayedTracks.isEmpty()) {
                             item(key = "collection_tracks_empty", contentType = "collection_empty_state") {
+                                val needsSignIn = overview.isOnline && !overview.hasYouTubeSession && normalizedQuery.isEmpty()
                                 CollectionEmptyStateCard(
-                                    message = if (normalizedQuery.isNotEmpty()) {
-                                        stringResource(R.string.search_no_results, searchQuery)
-                                    } else {
-                                        categoryEmptyMessage(category)
-                                    }
+                                    message = when {
+                                        normalizedQuery.isNotEmpty() ->
+                                            stringResource(R.string.search_no_results, searchQuery)
+                                        needsSignIn ->
+                                            stringResource(R.string.collection_online_signin_subtitle)
+                                        else ->
+                                            categoryEmptyMessage(category, isOnline = overview.isOnline)
+                                    },
+                                    actionLabel = if (needsSignIn) stringResource(R.string.collection_online_signin_cta) else null,
+                                    onActionClick = if (needsSignIn) onOpenSettings else null
                                 )
                             }
                         } else {
@@ -743,7 +736,7 @@ fun CollectionDetailScreen(
                                         { onDownloadTrackOffline(track) }
                                     } else null,
                                     onToggleFavorite = { onToggleFavorite(track.id) },
-                                    onRemoveFromPlaylist = activePlaylist?.let { playlist ->
+                                    onRemoveFromPlaylist = activePlaylist?.takeIf { it.id > 0L }?.let { playlist ->
                                         { onRemoveTrackFromPlaylist(playlist.id, track.id) }
                                     }
                                 )
@@ -754,10 +747,23 @@ fun CollectionDetailScreen(
                     category == CollectionCategory.PLAYLISTS -> {
                         if (displayedPlaylists.isEmpty()) {
                             item(key = "collection_playlists_empty", contentType = "collection_empty_state") {
+                                val needsSignIn = overview.isOnline && !overview.hasYouTubeSession
                                 CollectionEmptyStateCard(
-                                    message = stringResource(R.string.playlists_empty_subtitle),
-                                    actionLabel = stringResource(R.string.playlists_new_cta),
-                                    onActionClick = { showCreatePlaylistSheet = true }
+                                    message = when {
+                                        needsSignIn -> stringResource(R.string.collection_online_signin_subtitle)
+                                        overview.isOnline -> stringResource(R.string.collection_online_playlists_empty)
+                                        else -> stringResource(R.string.playlists_empty_subtitle)
+                                    },
+                                    actionLabel = when {
+                                        needsSignIn -> stringResource(R.string.collection_online_signin_cta)
+                                        !overview.isOnline -> stringResource(R.string.playlists_new_cta)
+                                        else -> null
+                                    },
+                                    onActionClick = when {
+                                        needsSignIn -> onOpenSettings
+                                        !overview.isOnline -> { { showCreatePlaylistSheet = true } }
+                                        else -> null
+                                    }
                                 )
                             }
                         } else {
@@ -775,7 +781,11 @@ fun CollectionDetailScreen(
                                         drillDown = CollectionDrillDown.Playlist(playlist.id)
                                     },
                                     onPlay = { onPlayPlaylist(playlist) },
-                                    onDelete = { onDeletePlaylist(playlist) }
+                                    onDelete = if (playlist.id > 0L) {
+                                        { onDeletePlaylist(playlist) }
+                                    } else {
+                                        null
+                                    }
                                 )
                             }
                         }
@@ -784,8 +794,15 @@ fun CollectionDetailScreen(
                     category == CollectionCategory.ALBUMS -> {
                         if (displayedAlbums.isEmpty()) {
                             item(key = "collection_albums_empty", contentType = "collection_empty_state") {
+                                val needsSignIn = overview.isOnline && !overview.hasYouTubeSession
                                 CollectionEmptyStateCard(
-                                    message = stringResource(R.string.collection_albums_empty)
+                                    message = when {
+                                        needsSignIn -> stringResource(R.string.collection_online_signin_subtitle)
+                                        overview.isOnline -> stringResource(R.string.collection_online_albums_empty)
+                                        else -> stringResource(R.string.collection_offline_albums_empty)
+                                    },
+                                    actionLabel = if (needsSignIn) stringResource(R.string.collection_online_signin_cta) else null,
+                                    onActionClick = if (needsSignIn) onOpenSettings else null
                                 )
                             }
                         } else {
@@ -798,9 +815,13 @@ fun CollectionDetailScreen(
                                     album = album,
                                     fallbackStyleIndex = index,
                                     onOpen = {
-                                        searchQuery = ""
-                                        searchVisible = false
-                                        drillDown = CollectionDrillDown.Album(album.id)
+                                        if (album.tracks.isEmpty() && !album.browseId.isNullOrBlank()) {
+                                            onOpenOnlineAlbum(album)
+                                        } else {
+                                            searchQuery = ""
+                                            searchVisible = false
+                                            drillDown = CollectionDrillDown.Album(album.id)
+                                        }
                                     },
                                     onPlay = {
                                         album.tracks.firstOrNull()?.let { onPlayTrack(it, album.tracks) }
@@ -811,11 +832,23 @@ fun CollectionDetailScreen(
                         }
                     }
 
-                    category == CollectionCategory.ARTISTS -> {
+                    category == CollectionCategory.ARTISTS || category == CollectionCategory.FOLLOWED_ARTISTS -> {
                         if (displayedArtists.isEmpty()) {
                             item(key = "collection_artists_empty", contentType = "collection_empty_state") {
+                                val needsSignIn = overview.isOnline && !overview.hasYouTubeSession && normalizedQuery.isEmpty()
                                 CollectionEmptyStateCard(
-                                    message = stringResource(R.string.collection_artists_empty)
+                                    message = when {
+                                        normalizedQuery.isNotEmpty() ->
+                                            stringResource(R.string.search_no_artists, searchQuery)
+                                        needsSignIn ->
+                                            stringResource(R.string.collection_online_signin_subtitle)
+                                        overview.isOnline ->
+                                            stringResource(R.string.collection_online_artists_empty)
+                                        else ->
+                                            stringResource(R.string.collection_offline_artists_empty)
+                                    },
+                                    actionLabel = if (needsSignIn) stringResource(R.string.collection_online_signin_cta) else null,
+                                    onActionClick = if (needsSignIn) onOpenSettings else null
                                 )
                             }
                         } else {
@@ -827,41 +860,15 @@ fun CollectionDetailScreen(
                                 CollectionArtistRow(
                                     artist = artist,
                                     onOpen = {
-                                        when {
-                                            artist.followedArtist != null -> onFollowedArtistClick(artist.followedArtist)
-                                            artist.tracks.isNotEmpty() -> {
-                                                searchQuery = ""
-                                                searchVisible = false
-                                                drillDown = CollectionDrillDown.Artist(artist.id)
-                                            }
-                                            else -> artist.homeArtist?.let(onArtistClick)
-                                        }
+                                        val targetArtist = artist.homeArtist ?: HomeArtistItem(
+                                            id = artist.id,
+                                            name = artist.name,
+                                            genre = artist.genre,
+                                            avatarUrl = artist.avatarUrl,
+                                            accentHex = artist.accentHex
+                                        )
+                                        onArtistClick(targetArtist)
                                     }
-                                )
-                            }
-                        }
-                    }
-
-                    category == CollectionCategory.FOLLOWED_ARTISTS -> {
-                        if (displayedFollowedArtists.isEmpty()) {
-                            item(key = "collection_followed_artists_empty", contentType = "collection_empty_state") {
-                                CollectionEmptyStateCard(
-                                    message = if (normalizedQuery.isNotEmpty()) {
-                                        stringResource(R.string.search_no_artists, searchQuery)
-                                    } else {
-                                        stringResource(R.string.collection_followed_artists_empty_subtitle)
-                                    }
-                                )
-                            }
-                        } else {
-                            itemsIndexed(
-                                items = displayedFollowedArtists,
-                                key = { _, artist -> "col_followed_${artist.artistId}" },
-                                contentType = { _, _ -> "collection_followed_artist_row" }
-                            ) { _, artist ->
-                                CollectionFollowedArtistRow(
-                                    artist = artist,
-                                    onOpen = { onFollowedArtistClick(artist) }
                                 )
                             }
                         }
@@ -992,10 +999,10 @@ private fun CollectionDetailHeroGraphic(
     isCircularArtwork: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
+    val heroRequest = rememberZuneImageRequest(data = artworkUri, width = 136.dp)
 
-    if (!artworkUri.isNullOrBlank()) {
+    if (heroRequest != null) {
         val shape = if (isCircularArtwork) CircleShape else RoundedCornerShape(26.dp)
         val borderColor = if (zuneColors.isDark) {
             Color.White.copy(alpha = 0.14f)
@@ -1011,10 +1018,7 @@ private fun CollectionDetailHeroGraphic(
             contentAlignment = Alignment.Center
         ) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(artworkUri)
-                    .crossfade(true)
-                    .build(),
+                model = heroRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1058,8 +1062,8 @@ private fun categoryTitle(category: CollectionCategory): String = when (category
     CollectionCategory.SONGS -> stringResource(R.string.collection_songs)
     CollectionCategory.PLAYLISTS -> stringResource(R.string.collection_playlists)
     CollectionCategory.ALBUMS -> stringResource(R.string.collection_albums)
-    CollectionCategory.ARTISTS -> stringResource(R.string.collection_artists)
-    CollectionCategory.FOLLOWED_ARTISTS -> stringResource(R.string.collection_followed_artists)
+    CollectionCategory.ARTISTS,
+    CollectionCategory.FOLLOWED_ARTISTS -> stringResource(R.string.collection_artists)
     CollectionCategory.RECENTLY_ADDED -> stringResource(R.string.collection_recently_added)
     CollectionCategory.LIKED_SONGS -> stringResource(R.string.collection_liked_songs)
     CollectionCategory.HISTORY -> stringResource(R.string.collection_filter_history)
@@ -1075,9 +1079,26 @@ private fun sortOptionLabel(option: CollectionSortOption): String = when (option
 }
 
 @Composable
-private fun categoryEmptyMessage(category: CollectionCategory): String = when (category) {
-    CollectionCategory.LIKED_SONGS -> stringResource(R.string.collection_liked_empty)
-    CollectionCategory.HISTORY -> stringResource(R.string.collection_history_empty)
-    CollectionCategory.FOLLOWED_ARTISTS -> stringResource(R.string.collection_followed_artists_empty_subtitle)
-    else -> stringResource(R.string.collection_songs_empty)
+private fun categoryEmptyMessage(category: CollectionCategory, isOnline: Boolean): String = when (category) {
+    CollectionCategory.LIKED_SONGS -> if (isOnline) {
+        stringResource(R.string.collection_online_liked_empty)
+    } else {
+        stringResource(R.string.collection_offline_liked_empty)
+    }
+    CollectionCategory.HISTORY -> if (isOnline) {
+        stringResource(R.string.collection_online_history_empty)
+    } else {
+        stringResource(R.string.collection_offline_history_empty)
+    }
+    CollectionCategory.ARTISTS,
+    CollectionCategory.FOLLOWED_ARTISTS -> if (isOnline) {
+        stringResource(R.string.collection_online_artists_empty)
+    } else {
+        stringResource(R.string.collection_offline_artists_empty)
+    }
+    else -> if (isOnline) {
+        stringResource(R.string.collection_online_songs_empty)
+    } else {
+        stringResource(R.string.collection_offline_songs_empty)
+    }
 }

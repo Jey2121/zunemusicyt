@@ -55,6 +55,9 @@
     <string name="home_most_played_empty">No se pudieron cargar los éxitos populares de tu región.</string>
     <string name="home_tracks_count">%1$d pistas</string>
     <string name="home_artists_section">Artistas</string>
+    <string name="home_artists_online_signin_empty">Inicia sesión con YouTube Music en Ajustes para ver tus artistas seguidos.</string>
+    <string name="home_artists_online_empty">Aún no sigues artistas en tu cuenta de YouTube Music.</string>
+    <string name="home_artists_offline_empty">No se encontraron artistas en tu música local o descargada.</string>
     <string name="home_hero_playlist_type">Playlist</string>
     <string name="home_hero_song_type">Canción</string>
     <string name="home_hero_tracks_rotation">Playlist · %1$d pistas en rotación</string>
@@ -89,6 +92,13 @@
     <string name="moments_loading_categories">Cargando estados de ánimo de YouTube Music…</string>
     <string name="moments_error_title">No se pudieron cargar los momentos</string>
     <string name="moments_retry_cta">Reintentar</string>
+    <string name="moments_offline_header">Momentos sin conexión</string>
+    <string name="moments_offline_subtitle">Basado exclusivamente en tu música local y descargada</string>
+    <string name="moments_offline_recent_title">Escuchado recientemente</string>
+    <string name="moments_offline_most_played_title">Más escuchadas sin conexión</string>
+    <string name="moments_offline_artists_title">Artistas en tu dispositivo</string>
+    <string name="moments_offline_empty_title">Sin música disponible sin conexión</string>
+    <string name="moments_offline_empty_subtitle">Añade audio al dispositivo o descarga canciones para generar tus momentos sin conexión.</string>
     <string name="mood_detail_eyebrow">YOUTUBE MUSIC · MOMENTO</string>
     <string name="mood_detail_playlists_count">%1$d playlists curadas</string>
     <string name="mood_detail_loading">Buscando playlists de %1$s…</string>
@@ -155,6 +165,20 @@
     <string name="collection_genres_empty">Aún no hay géneros disponibles en tu colección.</string>
     <string name="collection_genre_ytm_subtitle">YouTube Music · Playlists curadas</string>
     <string name="collection_genre_explore_subtitle">Explorar pistas de este género</string>
+    <string name="collection_online_signin_title">Conecta tu cuenta de YouTube Music</string>
+    <string name="collection_online_signin_subtitle">En modo online, Colección muestra exclusivamente las canciones, listas, álbumes y artistas seguidos de tu cuenta de YouTube Music.</string>
+    <string name="collection_online_signin_cta">Ir a Ajustes</string>
+    <string name="collection_online_songs_empty">Tu biblioteca online de YouTube Music aún no tiene canciones guardadas.</string>
+    <string name="collection_offline_songs_empty">No se encontraron canciones locales ni descargadas en este dispositivo.</string>
+    <string name="collection_online_playlists_empty">No se encontraron listas de reproducción en tu cuenta de YouTube Music.</string>
+    <string name="collection_online_albums_empty">No se encontraron álbumes guardados en tu cuenta de YouTube Music.</string>
+    <string name="collection_offline_albums_empty">No se encontraron álbumes en tu música local o descargada.</string>
+    <string name="collection_online_artists_empty">Aún no sigues artistas en tu cuenta de YouTube Music. Abre cualquier artista y pulsa Seguir.</string>
+    <string name="collection_offline_artists_empty">No se encontraron artistas en los metadatos de tu música local o descargada.</string>
+    <string name="collection_online_liked_empty">Aún no hay canciones en Tus \"me gusta\" de tu cuenta de YouTube Music.</string>
+    <string name="collection_offline_liked_empty">Marca canciones locales con el ícono de corazón para verlas aquí sin conexión.</string>
+    <string name="collection_online_history_empty">Tu historial online de YouTube Music aparecerá aquí conforme reproduzcas canciones.</string>
+    <string name="collection_offline_history_empty">Tu historial sin conexión aparecerá aquí conforme reproduzcas música local.</string>
 
     <!-- Paso 5: Pantalla de Reproducción (Now Playing) -->
     <string name="now_playing_queue_title">Cola de reproducción</string>
@@ -302,4 +326,17 @@
     <string name="artist_detail_show_all_songs">Ver todas (%1$d)</string>
     <string name="artist_detail_show_less_songs">Mostrar menos</string>
     <string name="artist_detail_retry">Reintentar</string>
+
+    <!-- Menú contextual unificado por pulsación larga -->
+    <string name="track_options_download">Descargar</string>
+    <string name="track_options_downloaded">Descargada</string>
+    <string name="track_options_downloading">Descargando…</string>
+    <string name="track_options_local_saved">En dispositivo</string>
+    <string name="track_options_play_next">Reproducir siguiente</string>
+    <string name="track_options_add_to_playlist">Agregar a la lista</string>
+    <string name="track_options_share">Compartir</string>
+    <string name="track_options_view_artist">Ver artista</string>
+    <string name="track_options_start_radio">Iniciar radio</string>
+    <string name="track_options_add_to_queue">Añadir a la cola</string>
+    <string name="track_options_share_chooser">Compartir canción</string>
 </resources>

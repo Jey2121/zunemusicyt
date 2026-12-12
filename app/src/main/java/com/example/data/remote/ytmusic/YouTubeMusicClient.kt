@@ -305,6 +305,66 @@ class YouTubeMusicClient @Inject constructor(
         }
 
     /**
+     * Obtiene los artistas suscritos/seguidos online de la cuenta autenticada de YouTube Music.
+     */
+    suspend fun fetchAuthenticatedSubscribedArtists(limit: Int = 80): Result<List<RemoteSearchArtist>> =
+        withContext(ioDispatcher) {
+            refreshAuthSnapshotIfEmpty()
+            innerTubeXStreamEngine.fetchAuthenticatedSubscribedArtists(limit = limit).also {
+                persistActiveVisitorDataIfNeeded()
+            }
+        }
+
+    /**
+     * Suscribe o deja de seguir un artista directamente en la cuenta autenticada de YouTube Music.
+     */
+    suspend fun setArtistSubscription(
+        channelId: String,
+        subscribe: Boolean
+    ): Result<Boolean> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.setArtistSubscription(
+            channelId = channelId,
+            subscribe = subscribe
+        ).also {
+            persistActiveVisitorDataIfNeeded()
+        }
+    }
+
+    /**
+     * Obtiene exclusivamente las canciones con "Me gusta" online de la cuenta de YouTube Music.
+     */
+    suspend fun fetchAuthenticatedLikedSongs(limit: Int = 100): Result<List<Track>> =
+        withContext(ioDispatcher) {
+            refreshAuthSnapshotIfEmpty()
+            innerTubeXStreamEngine.fetchAuthenticatedLikedSongs(limit = limit).also {
+                persistActiveVisitorDataIfNeeded()
+            }
+        }
+
+    /**
+     * Obtiene exclusivamente el historial de reproducción online de la cuenta de YouTube Music.
+     */
+    suspend fun fetchAuthenticatedHistoryTracks(limit: Int = 60): Result<List<Track>> =
+        withContext(ioDispatcher) {
+            refreshAuthSnapshotIfEmpty()
+            innerTubeXStreamEngine.fetchAuthenticatedHistoryTracks(limit = limit).also {
+                persistActiveVisitorDataIfNeeded()
+            }
+        }
+
+    /**
+     * Obtiene exclusivamente los álbumes guardados en la biblioteca online de YouTube Music.
+     */
+    suspend fun fetchAuthenticatedLikedAlbums(limit: Int = 60): Result<List<RemoteArtistAlbum>> =
+        withContext(ioDispatcher) {
+            refreshAuthSnapshotIfEmpty()
+            innerTubeXStreamEngine.fetchAuthenticatedLikedAlbums(limit = limit).also {
+                persistActiveVisitorDataIfNeeded()
+            }
+        }
+
+    /**
      * Obtiene las categorías reales de "Estados de ánimo y géneros" desde YouTube Music
      * (`FEmusic_moods_and_genres`) junto con sus parámetros de navegación (`browseId`, `params`).
      */
@@ -658,6 +718,20 @@ class YouTubeMusicClient @Inject constructor(
             val hex = digest.joinToString("") { "%02x".format(it) }
             "SAPISIDHASH ${timestamp}_$hex"
         }.getOrNull()
+    }
+
+    /**
+     * Obtiene la lista de pistas de radio relacionadas (`RDAMVM<videoId>`) en YouTube Music.
+     */
+    suspend fun fetchSongRadioTracks(
+        videoId: String,
+        limit: Int = 25
+    ): Result<List<Track>> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.fetchSongRadioTracks(
+            videoId = videoId,
+            limit = limit
+        )
     }
 
     /**

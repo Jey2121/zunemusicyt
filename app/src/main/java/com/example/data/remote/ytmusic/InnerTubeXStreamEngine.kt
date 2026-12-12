@@ -338,6 +338,195 @@ class InnerTubeXStreamEngine @Inject constructor(
         }
 
     /**
+     * Obtiene los artistas suscritos/seguidos directamente desde la cuenta autenticada de
+     * YouTube Music (`FEmusic_library_corpus_artists` con respaldo en `FEmusic_library_corpus_track_artists`).
+     */
+    suspend fun fetchAuthenticatedSubscribedArtists(limit: Int = 80): Result<List<RemoteSearchArtist>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!hasAuthenticatedSession()) return@runCatching emptyList()
+                ensureVisitorData()
+
+                val collected = LinkedHashMap<String, RemoteSearchArtist>()
+                val endpoints = listOf(BROWSE_SUBSCRIBED_ARTISTS, BROWSE_LIBRARY_TRACK_ARTISTS)
+                for (browseId in endpoints) {
+                    if (collected.size >= limit) break
+                    val rawJson = runCatching {
+                        executeWebRemixBrowse(
+                            browseId = browseId,
+                            params = null,
+                            authenticated = true
+                        )
+                    }.getOrNull() ?: runCatching {
+                        val resp = innerTube.browse(
+                            client = YouTubeClient.WEB_REMIX,
+                            browseId = browseId,
+                            setLogin = true
+                        )
+                        if (resp.status.isSuccess()) resp.bodyAsText() else null
+                    }.getOrNull()
+
+                    if (!rawJson.isNullOrBlank()) {
+                        val parsed = InnerTubeLibraryParser.parseSubscribedArtistsResponse(
+                            rawJson = rawJson,
+                            limit = limit
+                        )
+                        parsed.forEach { artist ->
+                            val key = artist.browseId.ifBlank { artist.name.lowercase(Locale.ROOT) }
+                            collected.putIfAbsent(key, artist)
+                        }
+                    }
+                    // Si la pestaña oficial de suscripciones devolvió artistas, no mezclar corpus secundario
+                    if (browseId == BROWSE_SUBSCRIBED_ARTISTS && collected.isNotEmpty()) {
+                        break
+                    }
+                }
+                collected.values.take(limit)
+            }
+        }
+
+    /**
+     * Suscribe o cancela la suscripción de un artista en la cuenta autenticada de YouTube Music
+     * mediante `subscription/subscribe` o `subscription/unsubscribe`.
+     */
+    suspend fun setArtistSubscription(
+        channelId: String,
+        subscribe: Boolean
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!hasAuthenticatedSession()) {
+                error("Inicia sesión con tu cuenta de YouTube Music para seguir artistas.")
+            }
+            ensureVisitorData()
+            val cleanChannelId = channelId.trim().removePrefix("MPLA")
+            require(cleanChannelId.startsWith("UC")) {
+                "ID de canal de YouTube Music inválido para suscripción: $channelId"
+            }
+            val (hl, gl) = resolveWebRemixLocale()
+            val payloadJson = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", WEB_REMIX_CLIENT_NAME)
+                        put("clientVersion", WEB_REMIX_CLIENT_VERSION)
+                        put("hl", hl)
+                        put("gl", gl)
+                        val visitor = syncedVisitorData.trim()
+                        if (visitor.isNotBlank()) {
+                            put("visitorData", visitor)
+                        }
+                    }
+                }
+                put(
+                    "channelIds",
+                    kotlinx.serialization.json.buildJsonArray {
+                        add(kotlinx.serialization.json.JsonPrimitive(cleanChannelId))
+                    }
+                )
+            }.toString()
+
+            executeWebRemixPost(
+                url = if (subscribe) YT_MUSIC_SUBSCRIBE_URL else YT_MUSIC_UNSUBSCRIBE_URL,
+                payloadJson = payloadJson,
+                hl = hl,
+                gl = gl,
+                authenticated = true,
+                operationName = if (subscribe) "subscribe($cleanChannelId)" else "unsubscribe($cleanChannelId)"
+            )
+            subscribe
+        }
+    }
+
+    /**
+     * Obtiene exclusivamente las canciones marcadas con "Me gusta" online de la cuenta autenticada
+     * (`FEmusic_liked_videos` y respaldo `VLLM`).
+     */
+    suspend fun fetchAuthenticatedLikedSongs(limit: Int = 100): Result<List<Track>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!hasAuthenticatedSession()) return@runCatching emptyList()
+                ensureVisitorData()
+                val collected = LinkedHashMap<String, Track>()
+                val endpoints = listOf(BROWSE_LIKED_SONGS, BROWSE_LIKED_MUSIC_PLAYLIST)
+                for (browseId in endpoints) {
+                    if (collected.size >= limit) break
+                    val rawJson = runCatching {
+                        executeWebRemixBrowse(browseId = browseId, params = null, authenticated = true)
+                    }.getOrNull() ?: runCatching {
+                        val resp = innerTube.browse(
+                            client = YouTubeClient.WEB_REMIX,
+                            browseId = browseId,
+                            setLogin = true
+                        )
+                        if (resp.status.isSuccess()) resp.bodyAsText() else null
+                    }.getOrNull()
+                    if (!rawJson.isNullOrBlank()) {
+                        InnerTubeLibraryParser.parseTracksFromBrowseResponse(
+                            rawJson = rawJson,
+                            fallbackAlbum = "Tus \"me gusta\""
+                        ).forEach { track ->
+                            if (collected.size < limit && isValidIndividualTrack(track)) {
+                                collected.putIfAbsent(track.id, track.copy(isFavorite = true))
+                            }
+                        }
+                    }
+                    if (collected.isNotEmpty()) break
+                }
+                collected.values.take(limit)
+            }
+        }
+
+    /**
+     * Obtiene exclusivamente el historial de reproducción online de la cuenta autenticada
+     * (`FEmusic_history`).
+     */
+    suspend fun fetchAuthenticatedHistoryTracks(limit: Int = 60): Result<List<Track>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!hasAuthenticatedSession()) return@runCatching emptyList()
+                ensureVisitorData()
+                val rawJson = runCatching {
+                    executeWebRemixBrowse(browseId = BROWSE_HISTORY, params = null, authenticated = true)
+                }.getOrNull() ?: runCatching {
+                    val resp = innerTube.browse(
+                        client = YouTubeClient.WEB_REMIX,
+                        browseId = BROWSE_HISTORY,
+                        setLogin = true
+                    )
+                    if (resp.status.isSuccess()) resp.bodyAsText() else null
+                }.getOrNull() ?: return@runCatching emptyList()
+
+                InnerTubeLibraryParser.parseTracksFromBrowseResponse(
+                    rawJson = rawJson,
+                    fallbackAlbum = "Historial YouTube Music"
+                ).filter(::isValidIndividualTrack).distinctBy { it.id }.take(limit)
+            }
+        }
+
+    /**
+     * Obtiene exclusivamente los álbumes guardados en la biblioteca online de la cuenta autenticada
+     * (`FEmusic_liked_albums`).
+     */
+    suspend fun fetchAuthenticatedLikedAlbums(limit: Int = 60): Result<List<RemoteArtistAlbum>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!hasAuthenticatedSession()) return@runCatching emptyList()
+                ensureVisitorData()
+                val rawJson = runCatching {
+                    executeWebRemixBrowse(browseId = BROWSE_LIKED_ALBUMS, params = null, authenticated = true)
+                }.getOrNull() ?: runCatching {
+                    val resp = innerTube.browse(
+                        client = YouTubeClient.WEB_REMIX,
+                        browseId = BROWSE_LIKED_ALBUMS,
+                        setLogin = true
+                    )
+                    if (resp.status.isSuccess()) resp.bodyAsText() else null
+                }.getOrNull() ?: return@runCatching emptyList()
+
+                InnerTubeLibraryParser.parseSavedAlbumsResponse(rawJson = rawJson, limit = limit)
+            }
+        }
+
+    /**
      * Obtiene nombre, correo y avatar reales desde `account_menu` para completar el perfil
      * si el WebView capturó las cookies antes de terminar de hidratar el DOM.
      */
@@ -1057,6 +1246,51 @@ class InnerTubeXStreamEngine @Inject constructor(
         )
     }
 
+    /**
+     * Obtiene una cola de radio relacionada (`RDAMVM<videoId>`) desde InnerTube `/next`
+     * para la acción contextual **Iniciar radio** en modo Online.
+     */
+    suspend fun fetchSongRadioTracks(
+        videoId: String,
+        limit: Int = 25
+    ): Result<List<Track>> = withContext(Dispatchers.IO) {
+        val cleanId = videoId.trim()
+        if (cleanId.isBlank()) return@withContext Result.success(emptyList())
+        runCatching {
+            val hasAuth = syncedCookie.isNotBlank()
+            val (hl, gl) = resolveWebRemixLocale()
+            val payloadJson = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", WEB_REMIX_CLIENT_NAME)
+                        put("clientVersion", WEB_REMIX_CLIENT_VERSION)
+                        put("hl", hl)
+                        put("gl", gl)
+                        val visitor = syncedVisitorData.trim()
+                        if (visitor.isNotBlank()) {
+                            put("visitorData", visitor)
+                        }
+                    }
+                }
+                put("videoId", cleanId)
+                put("playlistId", "RDAMVM$cleanId")
+                put("isAudioOnly", true)
+            }.toString()
+
+            val rawNext = executeWebRemixPost(
+                url = YT_MUSIC_NEXT_URL,
+                payloadJson = payloadJson,
+                hl = hl,
+                gl = gl,
+                authenticated = hasAuth,
+                operationName = "radio($cleanId)"
+            )
+            InnerTubeLibraryParser.parseTracksFromBrowseResponse(rawNext)
+                .distinctBy { it.id }
+                .take(limit)
+        }
+    }
+
     private fun executeWebRemixPost(
         url: String,
         payloadJson: String,
@@ -1604,6 +1838,8 @@ class InnerTubeXStreamEngine @Inject constructor(
         private const val YT_MUSIC_BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
         private const val YT_MUSIC_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
         private const val YT_MUSIC_NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
+        private const val YT_MUSIC_SUBSCRIBE_URL = "https://music.youtube.com/youtubei/v1/subscription/subscribe?prettyPrint=false"
+        private const val YT_MUSIC_UNSUBSCRIBE_URL = "https://music.youtube.com/youtubei/v1/subscription/unsubscribe?prettyPrint=false"
         private const val SEARCH_PARAMS_SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
         private const val SEARCH_PARAMS_SONGS_ALT = "EgWKAQIIAQ=="
         private const val SEARCH_PARAMS_PLAYLISTS = "EgWKAQIoAWoKEAkQBRAKEAMQBA=="
@@ -1619,6 +1855,9 @@ class InnerTubeXStreamEngine @Inject constructor(
         private const val BROWSE_LIKED_PLAYLISTS = "FEmusic_liked_playlists"
         private const val BROWSE_LIKED_MUSIC_PLAYLIST = "VLLM"
         private const val BROWSE_LIKED_SONGS = "FEmusic_liked_videos"
+        private const val BROWSE_LIKED_ALBUMS = "FEmusic_liked_albums"
+        private const val BROWSE_SUBSCRIBED_ARTISTS = "FEmusic_library_corpus_artists"
+        private const val BROWSE_LIBRARY_TRACK_ARTISTS = "FEmusic_library_corpus_track_artists"
         private const val BROWSE_HISTORY = "FEmusic_history"
         private const val BROWSE_MOODS_AND_GENRES = "FEmusic_moods_and_genres"
         private const val BROWSE_EXPLORE = "FEmusic_explore"

@@ -2,9 +2,11 @@ package com.example.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -65,18 +68,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.local.preferences.ZuneUserPreferences
@@ -85,26 +89,49 @@ import com.example.data.repository.MoodMoment
 import com.example.data.repository.OfflineLibraryEntry
 import com.example.data.repository.OfflineTrackOrigin
 import com.example.domain.model.Track
+import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.SwipeableTrackRow
 import com.example.ui.components.executeTrackListSwipeAction
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 
 /**
- * Extensión virtualizada de [LazyListScope] para la pestaña 2 — Momentos
- * (respaldada 100% por el endpoint oficial `FEmusic_moods_and_genres` de YouTube Music):
- * emite cada encabezado de sección y cada fila de 2 tarjetas como ítems independientes con `key`
- * estable y `contentType`, evitando componer categorías fuera del viewport.
+ * Extensión virtualizada de [LazyListScope] para la pestaña 2 — Momentos:
+ * - Modo Online: respaldada 100% por el endpoint oficial `FEmusic_moods_and_genres` de YouTube Music.
+ * - Modo Offline: reemplaza automáticamente el contenido por Momentos sin conexión generados
+ *   exclusivamente desde pistas y metadatos locales/descargados (recientes, más escuchadas y artistas locales).
  */
 fun LazyListScope.momentsTabItems(
+    isOnline: Boolean,
     moods: List<MoodMoment>,
     isLoadingCategories: Boolean,
     categoriesError: String?,
+    offlineRecentTracks: List<Track>,
+    offlineMostPlayedTracks: List<Track>,
+    offlineArtists: List<HomeArtistItem>,
+    activeTrackId: String?,
+    isPlaying: Boolean,
     onMoodClick: (MoodMoment) -> Unit,
-    onRetryCategories: () -> Unit
+    onRetryCategories: () -> Unit,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onArtistClick: (HomeArtistItem) -> Unit
 ) {
+    if (!isOnline) {
+        offlineMomentsTabItems(
+            recentTracks = offlineRecentTracks,
+            mostPlayedTracks = offlineMostPlayedTracks,
+            localArtists = offlineArtists,
+            activeTrackId = activeTrackId,
+            isPlaying = isPlaying,
+            onPlayTrack = onPlayTrack,
+            onArtistClick = onArtistClick
+        )
+        return
+    }
+
     when {
         isLoadingCategories && moods.isEmpty() -> {
             item(
@@ -322,6 +349,370 @@ fun LazyListScope.momentsTabItems(
     }
 }
 
+private fun LazyListScope.offlineMomentsTabItems(
+    recentTracks: List<Track>,
+    mostPlayedTracks: List<Track>,
+    localArtists: List<HomeArtistItem>,
+    activeTrackId: String?,
+    isPlaying: Boolean,
+    onPlayTrack: (Track, List<Track>) -> Unit,
+    onArtistClick: (HomeArtistItem) -> Unit
+) {
+    item(
+        key = "moments_offline_header",
+        contentType = "moments_section_header"
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .testTag("home_moments_tab_content"),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.moments_offline_header),
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 21.sp,
+                letterSpacing = (-0.4).sp,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = stringResource(R.string.moments_offline_subtitle),
+                fontFamily = ZuneBodyFontFamily,
+                fontSize = 13.sp,
+                color = ZuneTheme.colors.mutedMeta
+            )
+        }
+    }
+
+    if (recentTracks.isEmpty() && mostPlayedTracks.isEmpty() && localArtists.isEmpty()) {
+        item(
+            key = "moments_offline_empty",
+            contentType = "moments_status_card"
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(0.75.dp, ZuneTheme.colors.hairlineDivider),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp)
+                    .testTag("moments_offline_empty_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.moments_offline_empty_title),
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.5.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.moments_offline_empty_subtitle),
+                        fontFamily = ZuneBodyFontFamily,
+                        fontSize = 13.5.sp,
+                        color = ZuneTheme.colors.mutedMeta
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    // 1. Escuchado recientemente (exclusivamente local/descargado)
+    if (recentTracks.isNotEmpty()) {
+        item(
+            key = "moments_offline_recent_header",
+            contentType = "moments_section_header"
+        ) {
+            Text(
+                text = stringResource(R.string.moments_offline_recent_title),
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp,
+                letterSpacing = (-0.3).sp,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp)
+            )
+        }
+        item(
+            key = "moments_offline_recent_carousel",
+            contentType = "moments_offline_recent_row"
+        ) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("moments_offline_recent_carousel")
+            ) {
+                itemsIndexed(
+                    items = recentTracks.take(15),
+                    key = { idx, track -> "moments_off_rec_${idx}_${track.id}" },
+                    contentType = { _, _ -> "moments_offline_recent_card" }
+                ) { index, track ->
+                    val isCurrent = track.id == activeTrackId
+                    val haptic = LocalHapticFeedback.current
+                    val openTrackOptions = LocalTrackOptionsOpener.current
+                    val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 132.dp)
+                    @OptIn(ExperimentalFoundationApi::class)
+                    Column(
+                        modifier = Modifier
+                            .width(132.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .combinedClickable(
+                                onClick = { onPlayTrack(track, recentTracks) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    openTrackOptions(track)
+                                }
+                            )
+                            .testTag("moments_offline_recent_${track.id}"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(132.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .border(
+                                    width = if (isCurrent) 2.dp else 0.75.dp,
+                                    color = if (isCurrent) ZunePalette.Magenta else ZuneTheme.colors.hairlineDivider,
+                                    shape = RoundedCornerShape(24.dp)
+                                )
+                        ) {
+                            EditorialArtworkCanvas(
+                                styleIndex = index,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (artworkRequest != null) {
+                                AsyncImage(
+                                    model = artworkRequest,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        Text(
+                            text = track.title,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp,
+                            color = if (isCurrent) ZunePalette.Magenta else MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        )
+                        Text(
+                            text = track.artist,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontSize = 12.sp,
+                            color = ZuneTheme.colors.mutedMeta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Más escuchadas sin conexión (exclusivamente local/descargado)
+    if (mostPlayedTracks.isNotEmpty()) {
+        item(
+            key = "moments_offline_most_played_header",
+            contentType = "moments_section_header"
+        ) {
+            Text(
+                text = stringResource(R.string.moments_offline_most_played_title),
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp,
+                letterSpacing = (-0.3).sp,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 6.dp)
+            )
+        }
+        itemsIndexed(
+            items = mostPlayedTracks.take(10),
+            key = { idx, track -> "moments_off_top_${idx}_${track.id}" },
+            contentType = { _, _ -> "moments_offline_track_row" }
+        ) { index, track ->
+            val isCurrent = track.id == activeTrackId
+            val haptic = LocalHapticFeedback.current
+            val openTrackOptions = LocalTrackOptionsOpener.current
+            val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 50.dp)
+            @OptIn(ExperimentalFoundationApi::class)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = { onPlayTrack(track, mostPlayedTracks) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            openTrackOptions(track)
+                        }
+                    )
+                    .background(if (isCurrent) ZuneTheme.colors.softPink else Color.Transparent)
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .testTag("moments_offline_top_${track.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                ) {
+                    EditorialArtworkCanvas(
+                        styleIndex = index + 2,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (artworkRequest != null) {
+                        AsyncImage(
+                            model = artworkRequest,
+                            contentDescription = track.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = track.title,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = if (isCurrent) ZunePalette.Magenta else MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = track.artist,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontSize = 13.sp,
+                        color = ZuneTheme.colors.mutedMeta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isCurrent) {
+                    AnimatedZuneEqualizer(isPlaying = isPlaying)
+                }
+            }
+        }
+    }
+
+    // 3. Artistas en tu dispositivo (metadatos locales/descargados)
+    if (localArtists.isNotEmpty()) {
+        item(
+            key = "moments_offline_artists_header",
+            contentType = "moments_section_header"
+        ) {
+            Text(
+                text = stringResource(R.string.moments_offline_artists_title),
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 18.sp,
+                letterSpacing = (-0.3).sp,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 10.dp)
+            )
+        }
+        item(
+            key = "moments_offline_artists_carousel",
+            contentType = "moments_offline_artists_row"
+        ) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("moments_offline_artists_carousel")
+            ) {
+                itemsIndexed(
+                    items = localArtists.take(16),
+                    key = { _, artist -> "moments_off_art_${artist.id}" },
+                    contentType = { _, _ -> "moments_offline_artist_tile" }
+                ) { _, artist ->
+                    val avatarRequest = rememberZuneImageRequest(data = artist.avatarUrl, width = 80.dp)
+                    val initials = remember(artist.name) {
+                        artist.name
+                            .split(" ")
+                            .filter { it.isNotBlank() }
+                            .take(2)
+                            .joinToString("") { it.first().uppercaseChar().toString() }
+                            .ifEmpty { "Z" }
+                    }
+                    val fallbackBrush = remember(artist.accentHex) {
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFF1D1423),
+                                Color(artist.accentHex).copy(alpha = 0.80f),
+                                Color(0xFF120B16)
+                            )
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .width(88.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onArtistClick(artist) }
+                            .padding(vertical = 2.dp)
+                            .testTag("moments_offline_artist_${artist.id}"),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(80.dp)
+                                .clip(CircleShape)
+                                .background(fallbackBrush),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = initials,
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 22.sp,
+                                color = Color.White.copy(alpha = 0.92f)
+                            )
+                            if (avatarRequest != null) {
+                                AsyncImage(
+                                    model = avatarRequest,
+                                    contentDescription = artist.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = artist.name,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun buildMomentsGroupedSections(
     moods: List<MoodMoment>
 ): List<Pair<String, List<MoodMoment>>> {
@@ -343,9 +734,10 @@ private fun MoodPillCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val pillColor = Color(if (isDark) mood.pastelDarkHex else mood.pastelLightHex)
     val shape = RoundedCornerShape(28.dp)
+    val primaryRequest = rememberZuneImageRequest(data = mood.primaryArtworkUri, width = 38.dp)
+    val secondaryRequest = rememberZuneImageRequest(data = mood.secondaryArtworkUri, width = 38.dp)
 
     Surface(
         modifier = modifier
@@ -381,12 +773,10 @@ private fun MoodPillCard(
                     .padding(end = 6.dp)
             )
 
-            // Dos carátulas circulares superpuestas en diagonal (fiel a la imagen adjunta)
             Box(
                 modifier = Modifier.size(width = 62.dp, height = 50.dp),
                 contentAlignment = Alignment.Center
             ) {
-                // Carátula trasera superior izquierda
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -399,12 +789,9 @@ private fun MoodPillCard(
                         styleIndex = mood.primaryStyleIndex,
                         modifier = Modifier.fillMaxSize()
                     )
-                    if (!mood.primaryArtworkUri.isNullOrBlank()) {
+                    if (primaryRequest != null) {
                         AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(mood.primaryArtworkUri)
-                                .crossfade(true)
-                                .build(),
+                            model = primaryRequest,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -412,7 +799,6 @@ private fun MoodPillCard(
                     }
                 }
 
-                // Carátula delantera inferior derecha superpuesta
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -426,12 +812,9 @@ private fun MoodPillCard(
                         styleIndex = mood.secondaryStyleIndex,
                         modifier = Modifier.fillMaxSize()
                     )
-                    if (!mood.secondaryArtworkUri.isNullOrBlank()) {
+                    if (secondaryRequest != null) {
                         AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(mood.secondaryArtworkUri)
-                                .crossfade(true)
-                                .build(),
+                            model = secondaryRequest,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -644,8 +1027,8 @@ private fun HybridPlaylistCard(
     onRemoveTrack: (String) -> Unit,
     onDeleteClick: () -> Unit
 ) {
-    val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
+    val coverRequest = rememberZuneImageRequest(data = playlist.coverUris.firstOrNull(), width = 54.dp)
 
     val badgeText = when {
         playlist.isHybrid -> stringResource(R.string.playlists_badge_hybrid)
@@ -670,7 +1053,6 @@ private fun HybridPlaylistCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Carátula de playlist (mosaico o portada líder)
                 Box(
                     modifier = Modifier
                         .size(54.dp)
@@ -680,12 +1062,9 @@ private fun HybridPlaylistCard(
                         styleIndex = fallbackStyleIndex,
                         modifier = Modifier.fillMaxSize()
                     )
-                    playlist.coverUris.firstOrNull()?.let { uri ->
+                    if (coverRequest != null) {
                         AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(uri)
-                                .crossfade(true)
-                                .build(),
+                            model = coverRequest,
                             contentDescription = playlist.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -1124,9 +1503,9 @@ internal fun CompactHybridTrackRow(
     onDeleteDownload: (() -> Unit)?,
     onToggleFavorite: () -> Unit
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val openTrackOptions = LocalTrackOptionsOpener.current
 
     val rowBackground = if (isActive) zuneColors.softPink else Color.Transparent
     val titleColor = if (isActive) {
@@ -1135,12 +1514,19 @@ internal fun CompactHybridTrackRow(
         MaterialTheme.colorScheme.onBackground
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(rowBackground)
-            .clickable(onClick = onPlay)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openTrackOptions(track)
+                }
+            )
             .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
             .testTag("local_track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -1157,10 +1543,11 @@ internal fun CompactHybridTrackRow(
             )
             if (!track.artworkUri.isNullOrBlank()) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track.artworkUri)
-                        .crossfade(true)
-                        .build(),
+                    model = rememberZuneImageRequest(
+                        data = track.artworkUri,
+                        width = 46.dp,
+                        height = 46.dp
+                    ),
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1231,77 +1618,16 @@ internal fun CompactHybridTrackRow(
                 fontSize = 12.sp,
                 color = zuneColors.mutedMeta
             )
-            Box {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = stringResource(R.string.content_desc_more_options),
-                        tint = zuneColors.mutedMeta,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.home_menu_play_now)) },
-                        onClick = {
-                            menuExpanded = false
-                            onPlay()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.home_menu_add_queue)) },
-                        onClick = {
-                            menuExpanded = false
-                            onEnqueue()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.home_menu_add_to_playlist)) },
-                        leadingIcon = {
-                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null)
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onAddToPlaylist()
-                        }
-                    )
-                    if (onDownloadOffline != null) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.home_menu_download_offline)) },
-                            onClick = {
-                                menuExpanded = false
-                                onDownloadOffline()
-                            }
-                        )
-                    }
-                    if (onDeleteDownload != null) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.home_menu_delete_download)) },
-                            onClick = {
-                                menuExpanded = false
-                                onDeleteDownload()
-                            }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                if (track.isFavorite) "★ ${stringResource(R.string.home_menu_favorite)}"
-                                else stringResource(R.string.home_menu_favorite)
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onToggleFavorite()
-                        }
-                    )
-                }
+            IconButton(
+                onClick = { openTrackOptions(track) },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = stringResource(R.string.content_desc_more_options),
+                    tint = zuneColors.mutedMeta,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

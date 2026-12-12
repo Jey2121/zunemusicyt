@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import java.util.Locale
@@ -44,7 +45,9 @@ data class RemoteArtistDetail(
     val topTracks: List<Track>,
     val albums: List<RemoteArtistAlbum> = emptyList(),
     val relatedArtists: List<RemoteSearchArtist> = emptyList(),
-    val playlists: List<RemoteYouTubePlaylist> = emptyList()
+    val playlists: List<RemoteYouTubePlaylist> = emptyList(),
+    val channelId: String? = null,
+    val isSubscribed: Boolean? = null
 )
 
 /**
@@ -157,6 +160,8 @@ internal object InnerTubeCategorySearchParser {
         var resolvedSubtitle = fallbackSubtitle
         var resolvedAvatar = fallbackAvatarUrl
         var resolvedBanner: String? = null
+        var resolvedChannelId: String? = browseId.trim().removePrefix("MPLA").takeIf { it.startsWith("UC") }
+        var resolvedIsSubscribed: Boolean? = null
         val albums = LinkedHashMap<String, RemoteArtistAlbum>()
         val relatedArtists = LinkedHashMap<String, RemoteSearchArtist>()
         val seenRelatedNames = HashSet<String>()
@@ -173,14 +178,20 @@ internal object InnerTubeCategorySearchParser {
                     if (headerTitle.isNotBlank()) {
                         resolvedName = cleanArtistName(headerTitle)
                     }
+                    val subscribeRenderer = header["subscriptionButton"]
+                        ?.asObjectOrNull()
+                        ?.get("subscribeButtonRenderer")
+                        ?.asObjectOrNull()
                     val monthlyAudience = extractRunsText(header["monthlyListenerCount"]).trim()
                     val subCount = extractRunsText(
-                        header["subscriptionButton"]
-                            ?.asObjectOrNull()
-                            ?.get("subscribeButtonRenderer")
-                            ?.asObjectOrNull()
-                            ?.get("subscriberCountText")
+                        subscribeRenderer?.get("subscriberCountText")
                     ).trim()
+                    subscribeRenderer?.get("channelId")?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }?.let { cid ->
+                        resolvedChannelId = cid
+                    }
+                    (subscribeRenderer?.get("subscribed") as? JsonPrimitive)?.booleanOrNull?.let { subscribedFlag ->
+                        resolvedIsSubscribed = subscribedFlag
+                    }
                     val headerSubtitle = listOf(monthlyAudience, subCount)
                         .filter { it.isNotBlank() }
                         .joinToString(" • ")
@@ -255,7 +266,9 @@ internal object InnerTubeCategorySearchParser {
             topTracks = parsedTracks,
             albums = albums.values.toList(),
             relatedArtists = relatedArtists.values.toList(),
-            playlists = playlists.values.toList()
+            playlists = playlists.values.toList(),
+            channelId = resolvedChannelId,
+            isSubscribed = resolvedIsSubscribed
         )
     }
 

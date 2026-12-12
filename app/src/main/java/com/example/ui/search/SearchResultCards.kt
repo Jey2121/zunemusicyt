@@ -1,8 +1,10 @@
 package com.example.ui.search
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,24 +26,21 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +52,7 @@ import com.example.R
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodPlaylistItem
 import com.example.domain.model.Track
+import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.AnimatedZuneEqualizer
 import com.example.ui.home.EditorialArtworkCanvas
@@ -158,7 +158,8 @@ internal fun TopSearchResultCard(
     onToggleFavorite: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val openTrackOptions = LocalTrackOptionsOpener.current
 
     val cardColor = if (isActive) {
         zuneColors.softPink
@@ -178,11 +179,18 @@ internal fun TopSearchResultCard(
         width = 72.dp
     )
 
+    @OptIn(ExperimentalFoundationApi::class)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onPlay)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openTrackOptions(track)
+                }
+            )
             .testTag("search_top_result_card_${track.id}"),
         shape = RoundedCornerShape(22.dp),
         color = cardColor,
@@ -314,27 +322,15 @@ internal fun TopSearchResultCard(
                     }
                 }
 
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = stringResource(R.string.content_desc_more_options),
-                            tint = zuneColors.mutedMeta,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    TrackOptionsDropdown(
-                        expanded = menuExpanded,
-                        isFavorite = track.isFavorite,
-                        onDismiss = { menuExpanded = false },
-                        onPlay = onPlay,
-                        onEnqueue = onEnqueue,
-                        onAddToPlaylist = onAddToPlaylist,
-                        onDownloadOffline = onDownloadOffline,
-                        onToggleFavorite = onToggleFavorite
+                IconButton(
+                    onClick = { openTrackOptions(track) },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.content_desc_more_options),
+                        tint = zuneColors.mutedMeta,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -355,7 +351,8 @@ internal fun SearchResultRow(
     onToggleFavorite: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val openTrackOptions = LocalTrackOptionsOpener.current
 
     val rowBg = if (isActive) zuneColors.softPink else Color.Transparent
     val titleColor = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
@@ -372,12 +369,19 @@ internal fun SearchResultRow(
         width = 50.dp
     )
 
+    @OptIn(ExperimentalFoundationApi::class)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(rowBg)
-            .clickable(onClick = onPlay)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openTrackOptions(track)
+                }
+            )
             .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
             .testTag("search_result_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -465,27 +469,15 @@ internal fun SearchResultRow(
             )
         }
 
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.size(44.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = stringResource(R.string.content_desc_more_options),
-                    tint = zuneColors.mutedMeta,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            TrackOptionsDropdown(
-                expanded = menuExpanded,
-                isFavorite = track.isFavorite,
-                onDismiss = { menuExpanded = false },
-                onPlay = onPlay,
-                onEnqueue = onEnqueue,
-                onAddToPlaylist = onAddToPlaylist,
-                onDownloadOffline = onDownloadOffline,
-                onToggleFavorite = onToggleFavorite
+        IconButton(
+            onClick = { openTrackOptions(track) },
+            modifier = Modifier.size(48.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = stringResource(R.string.content_desc_more_options),
+                tint = zuneColors.mutedMeta,
+                modifier = Modifier.size(18.dp)
             )
         }
     }
@@ -798,62 +790,3 @@ internal fun SearchArtistRow(
     }
 }
 
-@Composable
-private fun TrackOptionsDropdown(
-    expanded: Boolean,
-    isFavorite: Boolean,
-    onDismiss: () -> Unit,
-    onPlay: () -> Unit,
-    onEnqueue: () -> Unit,
-    onAddToPlaylist: () -> Unit,
-    onDownloadOffline: (() -> Unit)?,
-    onToggleFavorite: () -> Unit
-) {
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismiss
-    ) {
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.home_menu_play_now)) },
-            onClick = {
-                onDismiss()
-                onPlay()
-            }
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.home_menu_add_queue)) },
-            onClick = {
-                onDismiss()
-                onEnqueue()
-            }
-        )
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.home_menu_add_to_playlist)) },
-            onClick = {
-                onDismiss()
-                onAddToPlaylist()
-            }
-        )
-        if (onDownloadOffline != null) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.home_menu_download_offline)) },
-                onClick = {
-                    onDismiss()
-                    onDownloadOffline()
-                }
-            )
-        }
-        DropdownMenuItem(
-            text = {
-                Text(
-                    if (isFavorite) "★ ${stringResource(R.string.home_menu_favorite)}"
-                    else stringResource(R.string.home_menu_favorite)
-                )
-            },
-            onClick = {
-                onDismiss()
-                onToggleFavorite()
-            }
-        )
-    }
-}

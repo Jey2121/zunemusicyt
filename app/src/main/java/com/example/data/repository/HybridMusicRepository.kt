@@ -2,6 +2,9 @@ package com.example.data.repository
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import com.example.data.local.database.DownloadedTrackDao
@@ -18,6 +21,8 @@ import com.example.data.local.database.ZuneDatabase
 import com.example.data.local.mediastore.LocalMediaScanner
 import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.FavoriteArtistPreference
+import com.example.data.remote.ytmusic.RemoteArtistAlbum
+import com.example.data.remote.ytmusic.RemoteSearchArtist
 import com.example.data.remote.ytmusic.YouTubeMusicClient
 import com.example.domain.model.AudioFormat
 import com.example.domain.model.ResolvedAudioStream
@@ -27,8 +32,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -44,6 +52,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.absoluteValue
 
 /**
  * Estado de ánimo / momento o género oficial obtenido desde YouTube Music (`FEmusic_moods_and_genres`).
@@ -189,6 +198,21 @@ data class SyncedYouTubeLibraryResult(
 )
 
 /**
+ * Paquete completo y estrictamente online de la biblioteca de la cuenta autenticada de YouTube Music
+ * (playlists, canciones, "Me gusta", historial, álbumes guardados y artistas suscritos).
+ * Nunca mezcla archivos locales de `MediaStore` ni descargas offline.
+ */
+@Immutable
+data class OnlineAccountLibraryBundle(
+    val playlists: List<HybridPlaylist> = emptyList(),
+    val librarySongs: List<Track> = emptyList(),
+    val likedSongs: List<Track> = emptyList(),
+    val historyTracks: List<Track> = emptyList(),
+    val savedAlbums: List<RemoteArtistAlbum> = emptyList(),
+    val subscribedArtists: List<RemoteSearchArtist> = emptyList()
+)
+
+/**
  * Instantánea local en disco del contenido principal de Home ("Escuchado recientemente",
  * "Más escuchadas", recomendaciones y carátulas del Hero wall) para pintar el primer fotograma
  * con contenido real sin bloquear el arranque esperando la red.
@@ -244,6 +268,68 @@ class HybridMusicRepository @Inject constructor(
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+
+    /**
+     * Comprueba de forma síncrona si el dispositivo dispone actualmente de conectividad a internet
+     * validada mediante [ConnectivityManager].
+     */
+    fun isNetworkCurrentlyOnline(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching false
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Observa en tiempo real los cambios de conectividad de red del sistema (Modo Avión, Wi-Fi,
+     * datos móviles) mediante [ConnectivityManager.registerDefaultNetworkCallback] para alternar
+     * automáticamente entre modo Online y modo Offline sin reiniciar la app.
+     */
+    fun observeNetworkOnline(): Flow<Boolean> = callbackFlow {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm == null) {
+            trySend(false)
+            close()
+            return@callbackFlow
+        }
+
+        trySend(isNetworkCurrentlyOnline())
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                trySend(isNetworkCurrentlyOnline())
+            }
+
+            override fun onLost(network: Network) {
+                trySend(isNetworkCurrentlyOnline())
+            }
+
+            override fun onUnavailable() {
+                trySend(false)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                trySend(hasInternet || isNetworkCurrentlyOnline())
+            }
+        }
+
+        val registered = runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            true
+        }.getOrDefault(false)
+
+        awaitClose {
+            if (registered) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }.distinctUntilChanged()
 
     /**
      * Lee desde almacenamiento interno la última instantánea en caché del feed de Home.
@@ -605,6 +691,112 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
+     * Obtiene en paralelo todos los datos estrictamente online de la cuenta autenticada de YouTube Music
+     * (`FEmusic_liked_playlists`, `FEmusic_liked_videos`, `FEmusic_history`, `FEmusic_liked_albums`,
+     * `FEmusic_library_corpus_artists`) sin mezclar jamás archivos locales ni descargas offline.
+     */
+    suspend fun fetchOnlineAccountLibrary(
+        accountKey: String
+    ): Result<OnlineAccountLibraryBundle> = withContext(Dispatchers.IO) {
+        runCatching {
+            val restored = youTubeMusicClient.restorePersistedSession()
+            if (!restored) return@runCatching OnlineAccountLibraryBundle()
+
+            val now = System.currentTimeMillis()
+            val (remotePlaylists, likedSongs, historyTracks, savedAlbums, subscribedArtists) = coroutineScope {
+                val playlistsDeferred = async {
+                    youTubeMusicClient.fetchAuthenticatedUserPlaylists(
+                        maxPlaylists = 15,
+                        maxTracksPerPlaylist = 50
+                    ).getOrDefault(emptyList())
+                }
+                val likedDeferred = async {
+                    youTubeMusicClient.fetchAuthenticatedLikedSongs(limit = 100)
+                        .getOrDefault(emptyList())
+                }
+                val historyDeferred = async {
+                    youTubeMusicClient.fetchAuthenticatedHistoryTracks(limit = 60)
+                        .getOrDefault(emptyList())
+                }
+                val albumsDeferred = async {
+                    youTubeMusicClient.fetchAuthenticatedLikedAlbums(limit = 60)
+                        .getOrDefault(emptyList())
+                }
+                val artistsDeferred = async {
+                    youTubeMusicClient.fetchAuthenticatedSubscribedArtists(limit = 80)
+                        .getOrDefault(emptyList())
+                }
+                OnlineFetchTuple(
+                    playlists = playlistsDeferred.await(),
+                    likedSongs = likedDeferred.await(),
+                    historyTracks = historyDeferred.await(),
+                    savedAlbums = albumsDeferred.await(),
+                    subscribedArtists = artistsDeferred.await()
+                )
+            }
+
+            val mappedPlaylists = remotePlaylists.mapIndexed { idx, remote ->
+                val cleanRemoteTracks = remote.tracks.filter { it.isRemote }.distinctBy { it.id }
+                val stableNegativeId = -((remote.browseId.hashCode().toLong().absoluteValue).coerceAtLeast(1L) + idx)
+                HybridPlaylist(
+                    id = stableNegativeId,
+                    name = remote.title.trim().ifEmpty { "Playlist YouTube Music" },
+                    description = remote.subtitle.ifBlank { "Sincronizada con YouTube Music" },
+                    accountKey = accountKey,
+                    isSyncedWithAccount = true,
+                    tracks = cleanRemoteTracks,
+                    updatedAtEpochMs = now - idx,
+                    coverArtworkUri = remote.artworkUri ?: cleanRemoteTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                    sourceBrowseId = remote.browseId
+                )
+            }
+
+            val cleanLiked = likedSongs.filter { it.isRemote }.distinctBy { it.id }.map { it.copy(isFavorite = true) }
+            val cleanHistory = historyTracks.filter { it.isRemote }.distinctBy { it.id }
+            val likedIds = cleanLiked.map { it.id }.toSet()
+            val librarySongs = (cleanLiked + mappedPlaylists.flatMap { it.tracks } + cleanHistory)
+                .filter { it.isRemote }
+                .distinctBy { it.id }
+                .map { if (it.id in likedIds && !it.isFavorite) it.copy(isFavorite = true) else it }
+
+            OnlineAccountLibraryBundle(
+                playlists = mappedPlaylists,
+                librarySongs = librarySongs,
+                likedSongs = cleanLiked,
+                historyTracks = cleanHistory,
+                savedAlbums = savedAlbums,
+                subscribedArtists = subscribedArtists
+            )
+        }
+    }
+
+    private data class OnlineFetchTuple(
+        val playlists: List<com.example.data.remote.ytmusic.RemoteYouTubePlaylist>,
+        val likedSongs: List<Track>,
+        val historyTracks: List<Track>,
+        val savedAlbums: List<RemoteArtistAlbum>,
+        val subscribedArtists: List<RemoteSearchArtist>
+    )
+
+    /**
+     * Obtiene los artistas seguidos/suscritos directamente desde la cuenta de YouTube Music.
+     */
+    suspend fun fetchOnlineSubscribedArtists(limit: Int = 80): Result<List<RemoteSearchArtist>> =
+        withContext(Dispatchers.IO) {
+            youTubeMusicClient.fetchAuthenticatedSubscribedArtists(limit = limit)
+        }
+
+    /**
+     * Suscribe o deja de seguir un artista en la cuenta autenticada de YouTube Music.
+     */
+    suspend fun setOnlineArtistSubscription(
+        channelId: String,
+        subscribe: Boolean
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        youTubeMusicClient.setArtistSubscription(channelId = channelId, subscribe = subscribe)
+    }
+
+    /**
      * Escanea las pistas del almacenamiento local (MediaStore: MP3, FLAC, WAV, M4A, OGG, Opus).
      */
     suspend fun scanDeviceTracks(): List<Track> = withContext(Dispatchers.IO) {
@@ -841,13 +1033,13 @@ class HybridMusicRepository @Inject constructor(
         val eligibleHistory = if (isOfflineMode) {
             realHistory.filter { it.isLocal }
         } else {
-            realHistory
+            realHistory.filter { it.isRemote }
         }.distinctBy { it.id }
 
         val historyIds = eligibleHistory.map { it.id }.toSet()
         val eligibleFallback = fallbackPool
             .asSequence()
-            .filter { !isOfflineMode || it.isLocal }
+            .filter { if (isOfflineMode) it.isLocal else it.isRemote }
             .filterNot { it.id in historyIds }
             .distinctBy { it.id }
             .toList()
@@ -1653,6 +1845,57 @@ class HybridMusicRepository @Inject constructor(
             isFavorite = isFavorite,
             playedAtEpochMs = playedAtEpochMs
         )
+
+    /**
+     * Genera una cola de radio relacionada para **Iniciar radio**:
+     * - En modo Online (pista remota): consulta `RDAMVM<videoId>` en YouTube Music y, si hiciera falta,
+     *   complementa con búsqueda del artista.
+     * - En modo Offline (o pista local): arma una radio 100 % local priorizando pistas del mismo artista.
+     */
+    suspend fun fetchSongRadioTracks(
+        seedTrack: Track,
+        isOnline: Boolean,
+        localPool: List<Track>
+    ): List<Track> = withContext(Dispatchers.IO) {
+        if (seedTrack.isLocal || !isOnline) {
+            val seedArtistKey = seedTrack.artist.trim().lowercase(Locale.ROOT)
+            val others = localPool.filter { it.isLocal && it.id != seedTrack.id }
+            val sameArtist = others.filter {
+                it.artist.trim().lowercase(Locale.ROOT) == seedArtistKey ||
+                    it.artist.contains(seedTrack.artist.trim(), ignoreCase = true)
+            }.shuffled()
+            val remaining = others.filterNot { candidate -> sameArtist.any { it.id == candidate.id } }
+                .shuffled()
+            return@withContext (listOf(seedTrack) + sameArtist + remaining)
+                .distinctBy { it.id }
+                .take(30)
+        }
+
+        val videoId = seedTrack.videoId?.takeIf { it.isNotBlank() }
+            ?: seedTrack.id.removePrefix("ytm:").takeIf { it.isNotBlank() && it != seedTrack.id }
+
+        val radioFromNext = if (!videoId.isNullOrBlank()) {
+            youTubeMusicClient.fetchSongRadioTracks(videoId = videoId, limit = 25)
+                .getOrDefault(emptyList())
+                .filter { it.isRemote }
+        } else {
+            emptyList()
+        }
+
+        val resolvedRemote = if (radioFromNext.size >= 4) {
+            radioFromNext
+        } else {
+            val query = seedTrack.artist.trim().ifBlank { seedTrack.title.trim() }
+            val fallbackSearch = youTubeMusicClient.searchTracks(query = query, limit = 20)
+                .getOrDefault(emptyList())
+                .filter { it.isRemote }
+            (radioFromNext + fallbackSearch).distinctBy { it.id }
+        }
+
+        (listOf(seedTrack) + resolvedRemote.filterNot { it.id == seedTrack.id })
+            .distinctBy { it.id }
+            .take(30)
+    }
 
     companion object {
         private const val OFFLINE_AUDIO_DIR = "zune_offline_audio"

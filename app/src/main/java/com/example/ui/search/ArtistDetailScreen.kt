@@ -2,8 +2,10 @@ package com.example.ui.search
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,13 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -43,8 +39,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +77,7 @@ import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodPlaylistItem
 import com.example.domain.model.Track
+import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.SwipeableTrackRow
 import com.example.ui.components.executeTrackListSwipeAction
 import com.example.ui.components.rememberZuneImageRequest
@@ -893,7 +888,8 @@ private fun ArtistPopularTrackRow(
 ) {
     val zuneColors = ZuneTheme.colors
     val animConfig = LocalAnimationConfig.current
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val openTrackOptions = LocalTrackOptionsOpener.current
 
     val rowBg = if (isActive) zuneColors.softPink else Color.Transparent
     val titleColor = if (isActive) {
@@ -909,12 +905,19 @@ private fun ArtistPopularTrackRow(
     val subtitleText = cleanAlbum ?: track.artist
     val crossfadeMs = if (animConfig.enabled) animConfig.scaledDuration(200) else 0
 
+    @OptIn(ExperimentalFoundationApi::class)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(rowBg)
-            .clickable(onClick = onPlay)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openTrackOptions(track)
+                }
+            )
             .padding(start = 8.dp, end = 2.dp, top = 7.dp, bottom = 7.dp)
             .testTag("artist_popular_track_${track.id}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -1001,86 +1004,18 @@ private fun ArtistPopularTrackRow(
             )
         }
 
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("artist_track_more_${track.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = stringResource(R.string.content_desc_more_options),
-                    tint = zuneColors.mutedMeta,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_play_now)) },
-                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onPlay()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.settings_swipe_action_play_next)) },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onPlayNext()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_add_queue)) },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onEnqueue()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_add_to_playlist)) },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onAddToPlaylist()
-                    }
-                )
-                if (onDownloadOffline != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.home_menu_download_offline)) },
-                        leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onDownloadOffline()
-                        }
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_favorite)) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (track.isFavorite) {
-                                Icons.Rounded.Favorite
-                            } else {
-                                Icons.Rounded.FavoriteBorder
-                            },
-                            contentDescription = null,
-                            tint = if (track.isFavorite) ZunePalette.Magenta else MaterialTheme.colorScheme.onSurface
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onToggleFavorite()
-                    }
-                )
-            }
+        IconButton(
+            onClick = { openTrackOptions(track) },
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("artist_track_more_${track.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = stringResource(R.string.content_desc_more_options),
+                tint = zuneColors.mutedMeta,
+                modifier = Modifier.size(19.dp)
+            )
         }
     }
 }

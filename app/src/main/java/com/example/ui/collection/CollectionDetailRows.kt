@@ -1,8 +1,10 @@
 package com.example.ui.collection
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +39,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -46,9 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
-import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.repository.HybridPlaylist
 import com.example.domain.model.Track
+import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.AnimatedZuneEqualizer
 import com.example.ui.home.EditorialArtworkCanvas
@@ -76,7 +80,8 @@ internal fun CollectionTrackRow(
     onRemoveFromPlaylist: (() -> Unit)? = null
 ) {
     val zuneColors = ZuneTheme.colors
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val openTrackOptions = LocalTrackOptionsOpener.current
     val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 54.dp)
 
     val rowBackground = if (isActive) zuneColors.softPink else Color.Transparent
@@ -86,12 +91,19 @@ internal fun CollectionTrackRow(
         MaterialTheme.colorScheme.onBackground
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(rowBackground)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    openTrackOptions(track)
+                }
+            )
             .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
             .testTag("collection_track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -149,90 +161,18 @@ internal fun CollectionTrackRow(
             AnimatedZuneEqualizer(isPlaying = isPlaying)
         }
 
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("collection_track_menu_${track.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = stringResource(R.string.content_desc_more_options),
-                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_play_now)) },
-                    onClick = {
-                        menuExpanded = false
-                        onClick()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_add_queue)) },
-                    onClick = {
-                        menuExpanded = false
-                        onEnqueue()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.settings_swipe_action_play_next)) },
-                    onClick = {
-                        menuExpanded = false
-                        onPlayNext()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_add_to_playlist)) },
-                    leadingIcon = {
-                        Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null)
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onAddToPlaylist()
-                    }
-                )
-                if (onDownloadOffline != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.home_menu_download_offline)) },
-                        onClick = {
-                            menuExpanded = false
-                            onDownloadOffline()
-                        }
-                    )
-                }
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            if (track.isFavorite) "★ ${stringResource(R.string.home_menu_favorite)}"
-                            else stringResource(R.string.home_menu_favorite)
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onToggleFavorite()
-                    }
-                )
-                if (onRemoveFromPlaylist != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.settings_swipe_action_remove)) },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null)
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onRemoveFromPlaylist()
-                        }
-                    )
-                }
-            }
+        IconButton(
+            onClick = { openTrackOptions(track) },
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("collection_track_menu_${track.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.content_desc_more_options),
+                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }
@@ -243,7 +183,7 @@ internal fun CollectionPlaylistRow(
     fallbackStyleIndex: Int,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: (() -> Unit)? = null
 ) {
     val zuneColors = ZuneTheme.colors
     var menuExpanded by remember { mutableStateOf(false) }
@@ -359,14 +299,16 @@ internal fun CollectionPlaylistRow(
                         onPlay()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.playlists_delete)) },
-                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onDelete()
-                    }
-                )
+                if (onDelete != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.playlists_delete)) },
+                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        }
+                    )
+                }
             }
         }
     }
@@ -425,8 +367,13 @@ internal fun CollectionAlbumRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val albumMeta = if (album.tracks.isNotEmpty()) {
+                "${album.artist} • ${album.tracks.size} ${if (album.tracks.size == 1) "canción" else "canciones"}"
+            } else {
+                album.subtitle.ifBlank { album.artist }
+            }
             Text(
-                text = "${album.artist} • ${album.tracks.size} ${if (album.tracks.size == 1) "canción" else "canciones"}",
+                text = albumMeta,
                 fontFamily = ZuneBodyFontFamily,
                 fontSize = 13.5.sp,
                 color = zuneColors.mutedMeta,
@@ -435,37 +382,48 @@ internal fun CollectionAlbumRow(
             )
         }
 
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = stringResource(R.string.content_desc_more_options),
-                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-                    modifier = Modifier.size(22.dp)
-                )
+        if (album.tracks.isNotEmpty()) {
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = stringResource(R.string.content_desc_more_options),
+                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.home_menu_play_now)) },
+                        onClick = {
+                            menuExpanded = false
+                            onPlay()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.home_menu_add_queue)) },
+                        onClick = {
+                            menuExpanded = false
+                            onEnqueue()
+                        }
+                    )
+                }
             }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_play_now)) },
-                    onClick = {
-                        menuExpanded = false
-                        onPlay()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_add_queue)) },
-                    onClick = {
-                        menuExpanded = false
-                        onEnqueue()
-                    }
-                )
-            }
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = zuneColors.mutedMeta,
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .size(22.dp)
+            )
         }
     }
 }
@@ -565,100 +523,6 @@ internal fun CollectionArtistRow(
     }
 }
 
-@Composable
-internal fun CollectionFollowedArtistRow(
-    artist: FollowedArtistEntity,
-    onOpen: () -> Unit
-) {
-    val zuneColors = ZuneTheme.colors
-    val avatarRequest = rememberZuneImageRequest(data = artist.thumbnailUrl, width = 54.dp)
-    val initials = remember(artist.name) {
-        artist.name
-            .split(" ")
-            .filter { it.isNotBlank() }
-            .take(2)
-            .joinToString("") { it.first().uppercaseChar().toString() }
-            .ifEmpty { "Z" }
-    }
-    val fallbackBrush = remember {
-        Brush.linearGradient(
-            listOf(
-                Color(0xFF1D1423),
-                ZunePalette.Magenta.copy(alpha = 0.80f),
-                ZunePalette.Orange.copy(alpha = 0.72f)
-            )
-        )
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
-            .testTag("collection_followed_artist_row_${artist.artistId}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(54.dp)
-                .clip(CircleShape)
-                .background(fallbackBrush),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = initials,
-                fontFamily = ZuneBodyFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 18.sp,
-                color = Color.White
-            )
-            if (avatarRequest != null) {
-                AsyncImage(
-                    model = avatarRequest,
-                    contentDescription = artist.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(
-                text = artist.name,
-                fontFamily = ZuneBodyFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.5.sp,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Surface(
-                shape = CircleShape,
-                color = zuneColors.softPink
-            ) {
-                Text(
-                    text = stringResource(R.string.collection_followed_artist_badge),
-                    fontFamily = ZuneMonoFontFamily,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 10.sp,
-                    color = zuneColors.accentMagenta,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                )
-            }
-        }
-
-        Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = zuneColors.mutedMeta,
-            modifier = Modifier.size(22.dp)
-        )
-    }
-}
 
 @Composable
 internal fun CollectionGenreRow(

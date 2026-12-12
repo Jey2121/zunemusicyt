@@ -504,6 +504,250 @@ object InnerTubeLibraryParser {
         )
     }
 
+    /**
+     * Parsea los artistas seguidos/suscritos de la cuenta autenticada de YouTube Music
+     * (`FEmusic_library_corpus_artists` / `FEmusic_library_corpus_track_artists`).
+     */
+    fun parseSubscribedArtistsResponse(
+        rawJson: String,
+        limit: Int = 80
+    ): List<RemoteSearchArtist> {
+        if (rawJson.isBlank()) return emptyList()
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
+        val artistsByKey = LinkedHashMap<String, RemoteSearchArtist>()
+
+        walkJson(root) { obj ->
+            if (artistsByKey.size >= limit) return@walkJson
+
+            obj["musicResponsiveListItemRenderer"]?.asObjectOrNull()?.let { renderer ->
+                parseSubscribedArtistFromResponsiveItem(renderer)?.let { artist ->
+                    val dedupKey = artist.browseId.ifBlank { artist.name.lowercase(java.util.Locale.ROOT) }
+                    artistsByKey.putIfAbsent(dedupKey, artist)
+                }
+            }
+            obj["musicTwoRowItemRenderer"]?.asObjectOrNull()?.let { renderer ->
+                parseSubscribedArtistFromTwoRowItem(renderer)?.let { artist ->
+                    val dedupKey = artist.browseId.ifBlank { artist.name.lowercase(java.util.Locale.ROOT) }
+                    artistsByKey.putIfAbsent(dedupKey, artist)
+                }
+            }
+        }
+
+        return artistsByKey.values.take(limit)
+    }
+
+    /**
+     * Parsea los álbumes guardados en la biblioteca online de la cuenta autenticada de YouTube Music
+     * (`FEmusic_liked_albums`).
+     */
+    fun parseSavedAlbumsResponse(
+        rawJson: String,
+        limit: Int = 60
+    ): List<RemoteArtistAlbum> {
+        if (rawJson.isBlank()) return emptyList()
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
+        val albumsById = LinkedHashMap<String, RemoteArtistAlbum>()
+
+        walkJson(root) { obj ->
+            if (albumsById.size >= limit) return@walkJson
+
+            obj["musicTwoRowItemRenderer"]?.asObjectOrNull()?.let { renderer ->
+                parseSavedAlbumFromTwoRowItem(renderer)?.let { album ->
+                    albumsById.putIfAbsent(album.browseId, album)
+                }
+            }
+            obj["musicResponsiveListItemRenderer"]?.asObjectOrNull()?.let { renderer ->
+                parseSavedAlbumFromResponsiveItem(renderer)?.let { album ->
+                    albumsById.putIfAbsent(album.browseId, album)
+                }
+            }
+        }
+
+        return albumsById.values.take(limit)
+    }
+
+    private fun parseSubscribedArtistFromResponsiveItem(renderer: JsonObject): RemoteSearchArtist? {
+        val rawBrowseId = renderer["navigationEndpoint"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpoint")
+            ?.asObjectOrNull()
+            ?.get("browseId")
+            ?.asStringOrNull()
+            ?.trim()
+            .orEmpty()
+        val pageType = renderer["navigationEndpoint"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpoint")
+            ?.asObjectOrNull()
+            ?.get("browseEndpointContextSupportedConfigs")
+            ?.asObjectOrNull()
+            ?.get("browseEndpointContextMusicConfig")
+            ?.asObjectOrNull()
+            ?.get("pageType")
+            ?.asStringOrNull()
+            .orEmpty()
+
+        val normalizedId = normalizeSubscribedArtistBrowseId(rawBrowseId, pageType) ?: return null
+        val flexColumns = renderer["flexColumns"]?.asArrayOrNull().orEmpty()
+        val name = extractColumnTextRuns(flexColumns.getOrNull(0)).joinToString("").trim()
+        if (name.isBlank()) return null
+
+        val subtitle = extractColumnTextRuns(flexColumns.getOrNull(1))
+            .joinToString("")
+            .trim()
+            .ifBlank { "Suscrito en YouTube Music" }
+        val avatarUrl = extractBestThumbnailUrl(renderer["thumbnail"])
+
+        return RemoteSearchArtist(
+            browseId = normalizedId,
+            name = name,
+            subtitle = subtitle,
+            avatarUrl = avatarUrl
+        )
+    }
+
+    private fun parseSubscribedArtistFromTwoRowItem(renderer: JsonObject): RemoteSearchArtist? {
+        val browseEndpoint = renderer["navigationEndpoint"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpoint")
+            ?.asObjectOrNull()
+            ?: return null
+        val rawBrowseId = browseEndpoint["browseId"]?.asStringOrNull()?.trim().orEmpty()
+        val pageType = browseEndpoint["browseEndpointContextSupportedConfigs"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpointContextMusicConfig")
+            ?.asObjectOrNull()
+            ?.get("pageType")
+            ?.asStringOrNull()
+            .orEmpty()
+
+        val normalizedId = normalizeSubscribedArtistBrowseId(rawBrowseId, pageType) ?: return null
+        val name = extractRunsText(renderer["title"]).trim()
+        if (name.isBlank()) return null
+
+        val subtitle = extractRunsText(renderer["subtitle"]).trim()
+            .ifBlank { "Suscrito en YouTube Music" }
+        val avatarUrl = extractBestThumbnailUrl(renderer["thumbnailRenderer"])
+
+        return RemoteSearchArtist(
+            browseId = normalizedId,
+            name = name,
+            subtitle = subtitle,
+            avatarUrl = avatarUrl
+        )
+    }
+
+    private fun normalizeSubscribedArtistBrowseId(rawBrowseId: String, pageType: String): String? {
+        if (rawBrowseId.isBlank()) return null
+        val isArtistType = pageType.contains("ARTIST", ignoreCase = true) ||
+            pageType.contains("USER_CHANNEL", ignoreCase = true)
+        return when {
+            rawBrowseId.startsWith("MPLAUC") -> rawBrowseId.removePrefix("MPLA")
+            rawBrowseId.startsWith("UC") -> rawBrowseId
+            isArtistType && !rawBrowseId.startsWith("FEmusic_") -> rawBrowseId
+            else -> null
+        }
+    }
+
+    private fun parseSavedAlbumFromTwoRowItem(renderer: JsonObject): RemoteArtistAlbum? {
+        val browseEndpoint = renderer["navigationEndpoint"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpoint")
+            ?.asObjectOrNull()
+            ?: return null
+        val rawBrowseId = browseEndpoint["browseId"]?.asStringOrNull()?.trim().orEmpty()
+        val pageType = browseEndpoint["browseEndpointContextSupportedConfigs"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpointContextMusicConfig")
+            ?.asObjectOrNull()
+            ?.get("pageType")
+            ?.asStringOrNull()
+            .orEmpty()
+        val isAlbum = rawBrowseId.startsWith("MPREb") ||
+            rawBrowseId.startsWith("OLAK") ||
+            pageType.equals("MUSIC_PAGE_TYPE_ALBUM", ignoreCase = true)
+        if (!isAlbum || rawBrowseId.isBlank()) return null
+
+        val title = extractRunsText(renderer["title"]).trim()
+        if (title.isBlank()) return null
+
+        val rawSubtitle = extractRunsText(renderer["subtitle"]).trim()
+        val year = Regex("\\b(19|20)\\d{2}\\b").find(rawSubtitle)?.value.orEmpty()
+        val artistPart = rawSubtitle
+            .split("•", "·")
+            .map { it.trim() }
+            .filter { token ->
+                token.isNotBlank() &&
+                    token != year &&
+                    !token.equals("Album", ignoreCase = true) &&
+                    !token.equals("Álbum", ignoreCase = true) &&
+                    !token.equals("EP", ignoreCase = true) &&
+                    !token.equals("Single", ignoreCase = true) &&
+                    !token.equals("Sencillo", ignoreCase = true)
+            }
+            .firstOrNull()
+            .orEmpty()
+            .ifBlank { "YouTube Music" }
+
+        return RemoteArtistAlbum(
+            browseId = rawBrowseId,
+            title = title,
+            year = year,
+            subtitle = artistPart,
+            artworkUri = extractBestThumbnailUrl(renderer["thumbnailRenderer"])
+        )
+    }
+
+    private fun parseSavedAlbumFromResponsiveItem(renderer: JsonObject): RemoteArtistAlbum? {
+        val browseEndpoint = renderer["navigationEndpoint"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpoint")
+            ?.asObjectOrNull()
+            ?: return null
+        val rawBrowseId = browseEndpoint["browseId"]?.asStringOrNull()?.trim().orEmpty()
+        val pageType = browseEndpoint["browseEndpointContextSupportedConfigs"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpointContextMusicConfig")
+            ?.asObjectOrNull()
+            ?.get("pageType")
+            ?.asStringOrNull()
+            .orEmpty()
+        val isAlbum = rawBrowseId.startsWith("MPREb") ||
+            rawBrowseId.startsWith("OLAK") ||
+            pageType.equals("MUSIC_PAGE_TYPE_ALBUM", ignoreCase = true)
+        if (!isAlbum || rawBrowseId.isBlank()) return null
+
+        val flexColumns = renderer["flexColumns"]?.asArrayOrNull().orEmpty()
+        val title = extractColumnTextRuns(flexColumns.getOrNull(0)).joinToString("").trim()
+        if (title.isBlank()) return null
+
+        val rawSubtitle = extractColumnTextRuns(flexColumns.getOrNull(1)).joinToString("").trim()
+        val year = Regex("\\b(19|20)\\d{2}\\b").find(rawSubtitle)?.value.orEmpty()
+        val artistPart = rawSubtitle
+            .split("•", "·")
+            .map { it.trim() }
+            .filter { token ->
+                token.isNotBlank() &&
+                    token != year &&
+                    !token.equals("Album", ignoreCase = true) &&
+                    !token.equals("Álbum", ignoreCase = true) &&
+                    !token.equals("EP", ignoreCase = true) &&
+                    !token.equals("Single", ignoreCase = true) &&
+                    !token.equals("Sencillo", ignoreCase = true)
+            }
+            .firstOrNull()
+            .orEmpty()
+            .ifBlank { "YouTube Music" }
+
+        return RemoteArtistAlbum(
+            browseId = rawBrowseId,
+            title = title,
+            year = year,
+            subtitle = artistPart,
+            artworkUri = extractBestThumbnailUrl(renderer["thumbnail"])
+        )
+    }
+
     private fun parseMoodNavigationButton(
         btn: JsonObject,
         sectionTitle: String
