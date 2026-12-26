@@ -20,6 +20,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -59,17 +62,49 @@ data class ZuneCastState(
 class ZuneCastManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    private sealed class PendingReadyCallback {
+        abstract fun invoke(context: CastContext)
+        abstract fun isAlive(): Boolean
+        open fun matchesOwner(owner: Any): Boolean = false
+
+        class Strong(private val callback: (CastContext) -> Unit) : PendingReadyCallback() {
+            override fun invoke(context: CastContext) {
+                callback(context)
+            }
+
+            override fun isAlive(): Boolean = true
+        }
+
+        class WeakOwner<T : Any>(
+            owner: T,
+            private val callback: (T, CastContext) -> Unit
+        ) : PendingReadyCallback() {
+            private val ownerRef = WeakReference(owner)
+
+            override fun invoke(context: CastContext) {
+                val target = ownerRef.get() ?: return
+                callback(target, context)
+            }
+
+            override fun isAlive(): Boolean = ownerRef.get() != null
+
+            override fun matchesOwner(owner: Any): Boolean = ownerRef.get() === owner
+        }
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val initRequested = AtomicBoolean(false)
-    private val readyCallbacks = CopyOnWriteArrayList<(CastContext) -> Unit>()
+    private val readyCallbacks = CopyOnWriteArrayList<PendingReadyCallback>()
 
     @Volatile
     private var castContext: CastContext? = null
 
     private var mediaRouter: MediaRouter? = null
     private var routeCallbackRegistered = false
-    private var startedActivityCount = 0
+    private val startedActivities: MutableSet<Activity> = Collections.newSetFromMap(WeakHashMap())
     private var isAppInForeground = isProcessCurrentlyForeground()
+    private var inferredForegroundAtInit = isAppInForeground
+    private var startedActivityCount = if (isAppInForeground) 1 else 0
     private var isActiveDiscoveryRequested = false
     private var isDiscoveryEnabledByInit = false
 
@@ -155,7 +190,9 @@ class ZuneCastManager @Inject constructor(
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
         override fun onActivityStarted(activity: Activity) {
-            startedActivityCount += 1
+            startedActivities.add(activity)
+            inferredForegroundAtInit = false
+            startedActivityCount = startedActivities.size
             if (!isAppInForeground) {
                 isAppInForeground = true
                 mainHandler.post {
@@ -170,7 +207,11 @@ class ZuneCastManager @Inject constructor(
         override fun onActivityPaused(activity: Activity) = Unit
 
         override fun onActivityStopped(activity: Activity) {
-            startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+            val wasTracked = startedActivities.remove(activity)
+            if (!wasTracked && inferredForegroundAtInit) {
+                inferredForegroundAtInit = false
+            }
+            startedActivityCount = if (inferredForegroundAtInit) 1 else startedActivities.size
             if (startedActivityCount == 0) {
                 isAppInForeground = false
                 mainHandler.post {
@@ -180,7 +221,18 @@ class ZuneCastManager @Inject constructor(
         }
 
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-        override fun onActivityDestroyed(activity: Activity) = Unit
+        override fun onActivityDestroyed(activity: Activity) {
+            val wasTracked = startedActivities.remove(activity)
+            if (wasTracked) {
+                startedActivityCount = if (inferredForegroundAtInit) 1 else startedActivities.size
+                if (startedActivityCount == 0 && isAppInForeground) {
+                    isAppInForeground = false
+                    mainHandler.post {
+                        stopMediaRouterDiscovery()
+                    }
+                }
+            }
+        }
     }
 
     init {
@@ -201,8 +253,44 @@ class ZuneCastManager @Inject constructor(
             return
         }
         if (onReady != null) {
-            readyCallbacks += onReady
+            pruneDeadCallbacks()
+            readyCallbacks += PendingReadyCallback.Strong(onReady)
         }
+        startCastInitializationIfNeeded()
+    }
+
+    /**
+     * Variante segura para componentes con ciclo de vida corto (ej. [ZunePlaybackService]):
+     * guarda una [WeakReference] a [owner] para evitar retener el servicio si se destruye antes
+     * de que [CastContext] termine de inicializar. La lambda [onReady] no debe capturar `this`.
+     */
+    fun <T : Any> ensureInitialized(owner: T, onReady: (T, CastContext) -> Unit) {
+        val existing = castContext
+        if (existing != null) {
+            val ownerRef = WeakReference(owner)
+            mainHandler.post {
+                val target = ownerRef.get() ?: return@post
+                onReady(target, existing)
+            }
+            return
+        }
+        pruneDeadCallbacks()
+        readyCallbacks += PendingReadyCallback.WeakOwner(owner, onReady)
+        startCastInitializationIfNeeded()
+    }
+
+    /**
+     * Elimina cualquier callback pendiente asociado a [owner] (llamar en `onDestroy()`).
+     */
+    fun cancelPendingCallbacksForOwner(owner: Any) {
+        readyCallbacks.removeAll { entry -> !entry.isAlive() || entry.matchesOwner(owner) }
+    }
+
+    private fun pruneDeadCallbacks() {
+        readyCallbacks.removeAll { entry -> !entry.isAlive() }
+    }
+
+    private fun startCastInitializationIfNeeded() {
         if (!initRequested.compareAndSet(false, true)) return
 
         mainHandler.post {
@@ -235,7 +323,11 @@ class ZuneCastManager @Inject constructor(
                         refreshDiscoveredRoutes()
                         val pending = readyCallbacks.toList()
                         readyCallbacks.clear()
-                        pending.forEach { cb -> runCatching { cb(ctx) } }
+                        pending.forEach { entry ->
+                            if (entry.isAlive()) {
+                                runCatching { entry.invoke(ctx) }
+                            }
+                        }
                     }
                     .addOnFailureListener(executor) {
                         readyCallbacks.clear()

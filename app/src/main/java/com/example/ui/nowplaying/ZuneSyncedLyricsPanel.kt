@@ -99,10 +99,10 @@ internal fun ZuneSyncedLyricsPanel(
 
     // Solo observamos el flujo de posición aquí (y derivamos el índice activo) para que únicamente
     // se recomponga el bloque de 3 líneas al cambiar de verso, no cada 250 ms.
-    val livePositionMs by LocalPlaybackPositionFlow.current.collectAsStateWithLifecycle()
-    val activeLineIndex by remember(lyricsState.lines, isSyncedMode) {
+    val livePositionState = LocalPlaybackPositionFlow.current.collectAsStateWithLifecycle()
+    val activeLineIndex by remember(lyricsState.lines, isSyncedMode, livePositionState) {
         derivedStateOf {
-            if (isSyncedMode) findActiveLyricIndex(lyricsState.lines, livePositionMs) else -1
+            if (isSyncedMode) findActiveLyricIndex(lyricsState.lines, livePositionState.value) else -1
         }
     }
 

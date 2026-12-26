@@ -8,4 +8,6 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
     <color name="zune_splash_background">#FFFFFFFF</color>
+    <color name="zune_magenta">#FFEC008C</color>
+    <color name="zune_orange">#FFF7941D</color>
 </resources>

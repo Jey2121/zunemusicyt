@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -81,16 +82,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
-import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
 import com.example.data.repository.OfflineLibraryEntry
 import com.example.data.repository.OfflineTrackOrigin
 import com.example.domain.model.Track
+import com.example.ui.collection.collectGroupedDownloadedTrackKeys
+import com.example.ui.collection.formatCollectionTotalDuration
 import com.example.ui.components.LocalTrackOptionsOpener
-import com.example.ui.components.SwipeableTrackRow
-import com.example.ui.components.executeTrackListSwipeAction
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
@@ -978,15 +978,9 @@ fun LazyListScope.playlistsTabItems(
                     isExpanded = isExpanded,
                     activeTrackId = activeTrackId,
                     isPlaying = isPlaying,
-                    swipeRightAction = preferences.swipeRightAction,
-                    swipeLeftAction = preferences.swipeLeftAction,
                     onToggleExpand = { onToggleExpandPlaylist(playlist.id) },
                     onPlayClick = { onPlayPlaylist(playlist) },
                     onPlayTrack = { track -> onPlayTrackFromPlaylist(track, playlist) },
-                    onEnqueueTrack = onEnqueueTrack,
-                    onPlayNextTrack = onPlayNextTrack,
-                    onRequestAddToPlaylist = onRequestAddToPlaylist,
-                    onToggleFavorite = onToggleFavorite,
                     onRemoveTrack = { trackId -> onRemoveTrackFromPlaylist(playlist.id, trackId) },
                     onDeleteClick = { onDeletePlaylist(playlist) }
                 )
@@ -1002,15 +996,9 @@ private fun HybridPlaylistCard(
     isExpanded: Boolean,
     activeTrackId: String?,
     isPlaying: Boolean,
-    swipeRightAction: TrackSwipeAction,
-    swipeLeftAction: TrackSwipeAction,
     onToggleExpand: () -> Unit,
     onPlayClick: () -> Unit,
     onPlayTrack: (Track) -> Unit,
-    onEnqueueTrack: (Track) -> Unit,
-    onPlayNextTrack: (Track) -> Unit,
-    onRequestAddToPlaylist: (Track) -> Unit,
-    onToggleFavorite: (String) -> Unit,
     onRemoveTrack: (String) -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -1165,81 +1153,61 @@ private fun HybridPlaylistCard(
                     )
                     playlist.tracks.forEachIndexed { idx, track ->
                         val isCurrent = track.id == activeTrackId
-                        SwipeableTrackRow(
-                            trackId = "playlist_${playlist.id}_${track.id}",
-                            swipeRightAction = swipeRightAction,
-                            swipeLeftAction = swipeLeftAction,
-                            isFavorite = track.isFavorite,
-                            canRemove = true,
-                            shape = RoundedCornerShape(12.dp),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            onExecuteAction = { action ->
-                                executeTrackListSwipeAction(
-                                    action = action,
-                                    onEnqueue = { onEnqueueTrack(track) },
-                                    onPlayNext = { onPlayNextTrack(track) },
-                                    onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                                    onToggleFavorite = { onToggleFavorite(track.id) },
-                                    onRemove = { onRemoveTrack(track.id) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isCurrent) ZuneTheme.colors.softPink else Color.Transparent)
+                                .clickable { onPlayTrack(track) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = String.format("%02d", idx + 1),
+                                fontFamily = ZuneMonoFontFamily,
+                                fontSize = 11.5.sp,
+                                color = ZuneTheme.colors.mutedMeta
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 13.5.sp,
+                                    color = if (isCurrent) ZunePalette.Magenta else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${track.artist} · ${if (track.isLocal) "LOCAL" else "YT MUSIC"}",
+                                    fontFamily = ZuneMonoFontFamily,
+                                    fontSize = 10.5.sp,
+                                    color = ZuneTheme.colors.mutedMeta,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isCurrent) ZuneTheme.colors.softPink else Color.Transparent)
-                                    .clickable { onPlayTrack(track) }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
+                            if (isCurrent) {
+                                AnimatedZuneEqualizer(isPlaying = isPlaying)
+                            } else {
                                 Text(
-                                    text = String.format("%02d", idx + 1),
+                                    text = track.formattedDuration,
                                     fontFamily = ZuneMonoFontFamily,
                                     fontSize = 11.5.sp,
                                     color = ZuneTheme.colors.mutedMeta
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = track.title,
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.5.sp,
-                                        color = if (isCurrent) ZunePalette.Magenta else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${track.artist} · ${if (track.isLocal) "LOCAL" else "YT MUSIC"}",
-                                        fontFamily = ZuneMonoFontFamily,
-                                        fontSize = 10.5.sp,
-                                        color = ZuneTheme.colors.mutedMeta,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (isCurrent) {
-                                    AnimatedZuneEqualizer(isPlaying = isPlaying)
-                                } else {
-                                    Text(
-                                        text = track.formattedDuration,
-                                        fontFamily = ZuneMonoFontFamily,
-                                        fontSize = 11.5.sp,
-                                        color = ZuneTheme.colors.mutedMeta
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onRemoveTrack(track.id) },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = null,
-                                        tint = ZuneTheme.colors.mutedMeta,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                            }
+                            IconButton(
+                                onClick = { onRemoveTrack(track.id) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = ZuneTheme.colors.mutedMeta,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }
@@ -1263,18 +1231,17 @@ fun LazyListScope.localTabItems(
     hasAudioPermission: Boolean,
     activeTrackId: String?,
     isPlaying: Boolean,
-    swipeRightAction: TrackSwipeAction,
-    swipeLeftAction: TrackSwipeAction,
     onSelectFilter: (LocalLibraryFilter) -> Unit,
     onRefreshClick: () -> Unit,
     onRequestPermission: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onEnqueueTrack: (Track) -> Unit,
-    onPlayNextTrack: (Track) -> Unit,
     onRequestAddToPlaylist: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onDeleteDownload: (Track) -> Unit,
-    onNotifyMessage: (String) -> Unit
+    downloadedPlaylists: List<HybridPlaylist> = emptyList(),
+    onOpenDownloadedPlaylist: (HybridPlaylist) -> Unit = {},
+    onPlayDownloadedPlaylist: (HybridPlaylist) -> Unit = {}
 ) {
     // Encabezado + botón refrescar MediaStore
     item(
@@ -1395,7 +1362,80 @@ fun LazyListScope.localTabItems(
         }
     }
 
-    if (entries.isEmpty()) {
+    val showDownloadedPlaylists = selectedFilter != LocalLibraryFilter.DEVICE && downloadedPlaylists.isNotEmpty()
+    val groupedDownloadKeys = if (showDownloadedPlaylists) {
+        collectGroupedDownloadedTrackKeys(downloadedPlaylists)
+    } else {
+        emptySet()
+    }
+    val looseEntries = if (groupedDownloadKeys.isEmpty()) {
+        entries
+    } else {
+        entries.filterNot { entry ->
+            entry.origin == OfflineTrackOrigin.YOUTUBE_DOWNLOAD && (
+                entry.track.id in groupedDownloadKeys ||
+                    (!entry.track.videoId.isNullOrBlank() && entry.track.videoId in groupedDownloadKeys)
+                )
+        }
+    }
+    val looseQueue = if (groupedDownloadKeys.isEmpty()) queue else looseEntries.map { it.track }
+
+    if (showDownloadedPlaylists) {
+        item(
+            key = "local_downloaded_playlists_header",
+            contentType = "local_section_subheader"
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.local_downloaded_playlists_title),
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.5.sp,
+                    letterSpacing = (-0.3).sp,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = downloadedPlaylists.size.toString(),
+                    fontFamily = ZuneMonoFontFamily,
+                    fontSize = 12.sp,
+                    color = ZuneTheme.colors.mutedMeta
+                )
+            }
+        }
+
+        itemsIndexed(
+            items = downloadedPlaylists,
+            key = { index, playlist ->
+                "local_dl_playlist_${index}_${playlist.sourceBrowseId ?: playlist.id}"
+            },
+            contentType = { _, _ -> "local_downloaded_playlist_card" }
+        ) { index, playlist ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (index == 0) 6.dp else 8.dp
+                    )
+            ) {
+                DownloadedOfflinePlaylistCard(
+                    playlist = playlist,
+                    fallbackStyleIndex = index,
+                    onClick = { onOpenDownloadedPlaylist(playlist) },
+                    onPlayClick = { onPlayDownloadedPlaylist(playlist) }
+                )
+            }
+        }
+    }
+
+    if (!showDownloadedPlaylists && looseEntries.isEmpty()) {
         item(
             key = "local_tab_empty",
             contentType = "local_empty_state"
@@ -1407,9 +1447,46 @@ fun LazyListScope.localTabItems(
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 26.dp, bottom = 14.dp)
             )
         }
-    } else {
+    } else if (looseEntries.isNotEmpty()) {
+        if (showDownloadedPlaylists) {
+            val allDeviceTracks = looseEntries.all { it.origin == OfflineTrackOrigin.MEDIA_STORE }
+            item(
+                key = "local_loose_tracks_header",
+                contentType = "local_section_subheader"
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (allDeviceTracks) {
+                                R.string.local_device_tracks_title
+                            } else {
+                                R.string.local_loose_tracks_title
+                            }
+                        ),
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.5.sp,
+                        letterSpacing = (-0.3).sp,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = looseEntries.size.toString(),
+                        fontFamily = ZuneMonoFontFamily,
+                        fontSize = 12.sp,
+                        color = ZuneTheme.colors.mutedMeta
+                    )
+                }
+            }
+        }
+
         itemsIndexed(
-            items = entries,
+            items = looseEntries,
             key = { _, entry -> "local_${entry.origin.name}_${entry.track.id}" },
             contentType = { _, _ -> "local_track_row" }
         ) { index, entry ->
@@ -1427,47 +1504,159 @@ fun LazyListScope.localTabItems(
                     .padding(
                         start = 14.dp,
                         end = 14.dp,
-                        top = if (index == 0) 12.dp else 6.dp
+                        top = if (index == 0) 10.dp else 6.dp
                     )
             ) {
-                SwipeableTrackRow(
-                    trackId = "local_${track.id}",
-                    swipeRightAction = swipeRightAction,
-                    swipeLeftAction = swipeLeftAction,
-                    isFavorite = track.isFavorite,
-                    canRemove = isDownload,
-                    shape = RoundedCornerShape(18.dp),
-                    onExecuteAction = { action ->
-                        executeTrackListSwipeAction(
-                            action = action,
-                            onEnqueue = { onEnqueueTrack(track) },
-                            onPlayNext = { onPlayNextTrack(track) },
-                            onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                            onToggleFavorite = { onToggleFavorite(track.id) },
-                            onRemove = if (isDownload) {
-                                { onDeleteDownload(track) }
-                            } else null,
-                            onRemoveUnavailable = {
-                                onNotifyMessage("Los archivos del dispositivo no se eliminan desde la lista")
-                            }
-                        )
-                    }
+                CompactHybridTrackRow(
+                    track = track,
+                    fallbackStyleIndex = index,
+                    isActive = isCurrent,
+                    isPlaying = isCurrent && isPlaying,
+                    extraBadge = originBadge,
+                    showTechnicalMeta = true,
+                    onPlay = { onPlayTrack(track, looseQueue) },
+                    onEnqueue = { onEnqueueTrack(track) },
+                    onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                    onDownloadOffline = null,
+                    onDeleteDownload = if (isDownload) {
+                        { onDeleteDownload(track) }
+                    } else null,
+                    onToggleFavorite = { onToggleFavorite(track.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadedOfflinePlaylistCard(
+    playlist: HybridPlaylist,
+    fallbackStyleIndex: Int,
+    onClick: () -> Unit,
+    onPlayClick: () -> Unit
+) {
+    val zuneColors = ZuneTheme.colors
+    val coverRequest = rememberZuneImageRequest(
+        data = playlist.coverUris.firstOrNull(),
+        width = 56.dp,
+        height = 56.dp
+    )
+    val durationLabel = remember(playlist.totalDurationMs) {
+        formatCollectionTotalDuration(playlist.totalDurationMs)
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("local_downloaded_playlist_card_${playlist.sourceBrowseId ?: playlist.id}"),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, zuneColors.hairlineDivider)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+            ) {
+                EditorialArtworkCanvas(
+                    styleIndex = fallbackStyleIndex,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (coverRequest != null) {
+                    AsyncImage(
+                        model = coverRequest,
+                        contentDescription = playlist.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = playlist.name,
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    CompactHybridTrackRow(
-                        track = track,
-                        fallbackStyleIndex = index,
-                        isActive = isCurrent,
-                        isPlaying = isCurrent && isPlaying,
-                        extraBadge = originBadge,
-                        showTechnicalMeta = true,
-                        onPlay = { onPlayTrack(track, queue) },
-                        onEnqueue = { onEnqueueTrack(track) },
-                        onAddToPlaylist = { onRequestAddToPlaylist(track) },
-                        onDownloadOffline = null,
-                        onDeleteDownload = if (isDownload) {
-                            { onDeleteDownload(track) }
-                        } else null,
-                        onToggleFavorite = { onToggleFavorite(track.id) }
+                    Surface(
+                        shape = CircleShape,
+                        color = zuneColors.softPink
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.OfflinePin,
+                                contentDescription = null,
+                                tint = ZunePalette.Magenta,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.local_playlist_offline_badge),
+                                fontFamily = ZuneMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 9.5.sp,
+                                color = ZunePalette.DeepMagenta
+                            )
+                        }
+                    }
+
+                    val countText = buildString {
+                        append(stringResource(R.string.mood_playlist_tracks_only, playlist.trackCount))
+                        if (durationLabel.isNotEmpty()) {
+                            append(" · ")
+                            append(durationLabel)
+                        }
+                    }
+                    Text(
+                        text = countText,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontSize = 12.sp,
+                        color = zuneColors.mutedMeta,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = ZunePalette.Magenta
+            ) {
+                IconButton(
+                    onClick = onPlayClick,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("local_downloaded_playlist_play_${playlist.sourceBrowseId ?: playlist.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(R.string.content_desc_play),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }

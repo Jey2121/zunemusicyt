@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
 import com.example.domain.model.Track
+import com.example.ui.home.CollectionTrackDeleteAction
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
@@ -108,10 +109,12 @@ fun ZuneTrackOptionsSheet(
     onViewArtist: () -> Unit,
     onStartRadio: () -> Unit,
     onAddToQueue: () -> Unit,
+    collectionDeleteAction: CollectionTrackDeleteAction? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showDeleteDownloadDialog by remember(track.id) { mutableStateOf(false) }
+    var showCollectionDeleteDialog by remember(track.id, collectionDeleteAction) { mutableStateOf(false) }
     val zuneColors = ZuneTheme.colors
     val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 56.dp)
     val sheetContainerColor = if (zuneColors.isDark) {
@@ -373,6 +376,17 @@ fun ZuneTrackOptionsSheet(
                         testTag = "track_options_delete_download"
                     )
                 }
+                if (collectionDeleteAction != null) {
+                    TrackOptionActionRow(
+                        label = collectionDeleteAction.label,
+                        icon = Icons.Rounded.DeleteOutline,
+                        containerColor = itemCardColor,
+                        borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.38f),
+                        contentColor = MaterialTheme.colorScheme.error,
+                        onClick = { showCollectionDeleteDialog = true },
+                        testTag = "track_options_collection_delete"
+                    )
+                }
             }
         }
     }
@@ -415,6 +429,57 @@ fun ZuneTrackOptionsSheet(
                 TextButton(
                     onClick = { showDeleteDownloadDialog = false },
                     modifier = Modifier.testTag("delete_download_cancel_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.dialog_cancel),
+                        fontFamily = ZuneBodyFontFamily
+                    )
+                }
+            }
+        )
+    }
+
+    if (showCollectionDeleteDialog && collectionDeleteAction != null) {
+        AlertDialog(
+            onDismissRequest = { showCollectionDeleteDialog = false },
+            containerColor = sheetContainerColor,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("collection_track_delete_confirm_dialog"),
+            title = {
+                Text(
+                    text = collectionDeleteAction.dialogTitle,
+                    fontFamily = ZuneBodyFontFamily,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    text = collectionDeleteAction.dialogMessage,
+                    fontFamily = ZuneBodyFontFamily
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showCollectionDeleteDialog = false
+                        collectionDeleteAction.onConfirm()
+                        onDismiss()
+                    },
+                    modifier = Modifier.testTag("collection_track_delete_confirm_button")
+                ) {
+                    Text(
+                        text = collectionDeleteAction.confirmLabel,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showCollectionDeleteDialog = false },
+                    modifier = Modifier.testTag("collection_track_delete_cancel_button")
                 ) {
                     Text(
                         text = stringResource(R.string.dialog_cancel),

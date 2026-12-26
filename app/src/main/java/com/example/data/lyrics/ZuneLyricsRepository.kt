@@ -4,24 +4,31 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import android.text.Html
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import com.example.data.local.database.LyricsCacheDao
 import com.example.data.local.database.LyricsCacheEntity
 import com.example.data.remote.ytmusic.YouTubeMusicClient
+import com.example.di.runCatchingCancellable
 import com.example.domain.model.AudioFormat
 import com.example.domain.model.Track
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -30,6 +37,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
 import kotlin.math.abs
 
 /**
@@ -102,10 +110,14 @@ class ZuneLyricsRepository @Inject constructor(
         val cacheKey = buildCacheKey(track)
 
         // 0. Caché en Room (si forceRefresh es true, omite entradas vacías negativas para reintentar)
-        val cached = runCatching { lyricsCacheDao.getByTrackKey(cacheKey) }.getOrNull()
+        val cached = runCatchingCancellable { lyricsCacheDao.getByTrackKey(cacheKey) }
+            .onFailure { Log.w(LOG_TAG, "Error leyendo caché de letras ($cacheKey): ${it.message}") }
+            .getOrNull()
         if (cached != null && isCacheFresh(cached)) {
-            val cachedLines = runCatching {
+            val cachedLines = runCatchingCancellable {
                 json.decodeFromString<List<LyricLine>>(cached.linesJson)
+            }.onFailure {
+                Log.w(LOG_TAG, "Error deserializando letras en caché ($cacheKey): ${it.message}")
             }.getOrDefault(emptyList())
 
             if (cachedLines.isNotEmpty() || cached.isInstrumental) {
@@ -168,7 +180,7 @@ class ZuneLyricsRepository @Inject constructor(
     }
 
     private suspend fun persistCache(cacheKey: String, result: TrackLyrics) {
-        runCatching {
+        runCatchingCancellable {
             lyricsCacheDao.upsert(
                 LyricsCacheEntity(
                     trackKey = cacheKey,
@@ -178,6 +190,8 @@ class ZuneLyricsRepository @Inject constructor(
                     cachedAtEpochMs = System.currentTimeMillis()
                 )
             )
+        }.onFailure {
+            Log.w(LOG_TAG, "Error guardando caché de letras ($cacheKey): ${it.message}")
         }
     }
 
@@ -534,7 +548,7 @@ class ZuneLyricsRepository @Inject constructor(
     // Paso 2 de cascada: LRCLIB API (https://lrclib.net/api/get y /api/search)
     // -------------------------------------------------------------------------
 
-    private fun resolveFromLrclib(track: Track): TrackLyrics? {
+    private suspend fun resolveFromLrclib(track: Track): TrackLyrics? {
         val cleanTitle = sanitizeQueryComponent(track.title)
         val cleanArtist = sanitizeQueryComponent(track.artist)
             .takeUnless(::isPlaceholderArtist)
@@ -642,89 +656,115 @@ class ZuneLyricsRepository @Inject constructor(
             .orEmpty()
     }
 
-    private fun fetchLrclibGet(
+    private suspend fun fetchLrclibGet(
         trackName: String,
         artistName: String,
         albumName: String,
         durationSec: Long?
     ): LrcLibResponseDto? {
-        return runCatching {
-            val urlBuilder = LRCLIB_GET_URL.toHttpUrl().newBuilder()
-                .addQueryParameter("track_name", trackName)
-                .addQueryParameter("artist_name", artistName)
-            if (albumName.isNotBlank()) {
-                urlBuilder.addQueryParameter("album_name", albumName)
-            }
-            if (durationSec != null) {
-                urlBuilder.addQueryParameter("duration", durationSec.toString())
-            }
+        val urlBuilder = LRCLIB_GET_URL.toHttpUrl().newBuilder()
+            .addQueryParameter("track_name", trackName)
+            .addQueryParameter("artist_name", artistName)
+        if (albumName.isNotBlank()) {
+            urlBuilder.addQueryParameter("album_name", albumName)
+        }
+        if (durationSec != null) {
+            urlBuilder.addQueryParameter("duration", durationSec.toString())
+        }
 
-            val request = Request.Builder()
-                .url(urlBuilder.build())
-                .header("User-Agent", LRCLIB_USER_AGENT)
-                .header("Accept", "application/json")
-                .get()
-                .build()
+        val request = Request.Builder()
+            .url(urlBuilder.build())
+            .header("User-Agent", LRCLIB_USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
 
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@runCatching null
-                val body = response.body.string()
-                if (body.isBlank()) return@runCatching null
-                json.decodeFromString<LrcLibResponseDto>(body)
-            }
+        val body = executeCancellableLrclibGet(request) ?: return null
+        return runCatchingCancellable {
+            json.decodeFromString<LrcLibResponseDto>(body)
+        }.onFailure {
+            Log.w(LOG_TAG, "Error deserializando /api/get de LRCLIB: ${it.message}")
         }.getOrNull()
     }
 
-    private fun fetchLrclibSearch(
+    private suspend fun fetchLrclibSearch(
         trackName: String,
         artistName: String
     ): List<LrcLibResponseDto> {
-        return runCatching {
-            val urlBuilder = LRCLIB_SEARCH_URL.toHttpUrl().newBuilder()
-                .addQueryParameter("track_name", trackName)
-            if (artistName.isNotBlank() && !isPlaceholderArtist(artistName)) {
-                urlBuilder.addQueryParameter("artist_name", artistName)
-            }
+        val urlBuilder = LRCLIB_SEARCH_URL.toHttpUrl().newBuilder()
+            .addQueryParameter("track_name", trackName)
+        if (artistName.isNotBlank() && !isPlaceholderArtist(artistName)) {
+            urlBuilder.addQueryParameter("artist_name", artistName)
+        }
 
-            val request = Request.Builder()
-                .url(urlBuilder.build())
-                .header("User-Agent", LRCLIB_USER_AGENT)
-                .header("Accept", "application/json")
-                .get()
-                .build()
+        val request = Request.Builder()
+            .url(urlBuilder.build())
+            .header("User-Agent", LRCLIB_USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
 
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@runCatching emptyList()
-                val body = response.body.string()
-                if (body.isBlank()) return@runCatching emptyList()
-                json.decodeFromString<List<LrcLibResponseDto>>(body)
-            }
+        val body = executeCancellableLrclibGet(request) ?: return emptyList()
+        return runCatchingCancellable {
+            json.decodeFromString<List<LrcLibResponseDto>>(body)
+        }.onFailure {
+            Log.w(LOG_TAG, "Error deserializando /api/search de LRCLIB: ${it.message}")
         }.getOrDefault(emptyList())
     }
 
-    private fun fetchLrclibQuerySearch(query: String): List<LrcLibResponseDto> {
+    private suspend fun fetchLrclibQuerySearch(query: String): List<LrcLibResponseDto> {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
-        return runCatching {
-            val url = LRCLIB_SEARCH_URL.toHttpUrl().newBuilder()
-                .addQueryParameter("q", clean)
-                .build()
+        val url = LRCLIB_SEARCH_URL.toHttpUrl().newBuilder()
+            .addQueryParameter("q", clean)
+            .build()
 
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", LRCLIB_USER_AGENT)
-                .header("Accept", "application/json")
-                .get()
-                .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", LRCLIB_USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
 
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@runCatching emptyList()
-                val body = response.body.string()
-                if (body.isBlank()) return@runCatching emptyList()
-                json.decodeFromString<List<LrcLibResponseDto>>(body)
-            }
+        val body = executeCancellableLrclibGet(request) ?: return emptyList()
+        return runCatchingCancellable {
+            json.decodeFromString<List<LrcLibResponseDto>>(body)
+        }.onFailure {
+            Log.w(LOG_TAG, "Error deserializando /api/search?q= de LRCLIB: ${it.message}")
         }.getOrDefault(emptyList())
     }
+
+    private suspend fun executeCancellableLrclibGet(request: Request): String? =
+        suspendCancellableCoroutine { continuation ->
+            val call = okHttpClient.newCall(request)
+            continuation.invokeOnCancellation {
+                call.cancel()
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isCancelled) return
+                    Log.w(LOG_TAG, "Error HTTP en LRCLIB (${request.url.encodedPath}): ${e.message}")
+                    continuation.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { res ->
+                            if (!res.isSuccessful) {
+                                continuation.resume(null)
+                                return
+                            }
+                            val body = res.body.string()
+                            continuation.resume(body.takeIf { it.isNotBlank() })
+                        }
+                    } catch (e: Exception) {
+                        if (continuation.isCancelled) return
+                        Log.w(LOG_TAG, "Error leyendo respuesta LRCLIB: ${e.message}")
+                        continuation.resume(null)
+                    }
+                }
+            })
+        }
 
     private fun selectBestLrclibCandidate(
         candidates: List<LrcLibResponseDto>,
@@ -1158,6 +1198,7 @@ class ZuneLyricsRepository @Inject constructor(
     )
 
     companion object {
+        private const val LOG_TAG = "ZuneLyricsRepository"
         private const val LRCLIB_GET_URL = "https://lrclib.net/api/get"
         private const val LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
         private const val LRCLIB_USER_AGENT = "ZuneMusicAndroid/1.0"

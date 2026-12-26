@@ -73,13 +73,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
-import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodPlaylistItem
 import com.example.domain.model.Track
 import com.example.ui.components.LocalTrackOptionsOpener
-import com.example.ui.components.SwipeableTrackRow
-import com.example.ui.components.executeTrackListSwipeAction
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
@@ -103,7 +100,7 @@ private const val COLLAPSED_POPULAR_TRACKS_LIMIT = 5
  * Pantalla editorial de detalle de artista en Zune Music:
  * 1. Cabecera Hero de ancho completo con foto del artista, degradado hacia el fondo del tema activo,
  *    botón circular flotante de retroceso (`<`), nombre editorial grande y acciones Reproducir / Aleatorio.
- * 2. Sección "Canciones populares" con menú de opciones individual (`...`) y gestos de pista.
+ * 2. Sección "Canciones populares" con menú de opciones individual (`...`).
  * 3. Sección "Álbumes" en carrusel horizontal con carátula cuadrada grande, título y año.
  * 4. Sección "Artistas relacionados" con foto circular y navegación directa hacia el nuevo artista.
  */
@@ -114,8 +111,6 @@ fun ArtistDetailScreen(
     swipeUpMiniPlayerEnabled: Boolean = true,
     @Suppress("UNUSED_PARAMETER")
     horizontalMiniPlayerSwipeEnabled: Boolean = true,
-    swipeRightAction: TrackSwipeAction = TrackSwipeAction.NONE,
-    swipeLeftAction: TrackSwipeAction = TrackSwipeAction.NONE,
     playlists: List<HybridPlaylist> = emptyList(),
     statusMessage: String? = null,
     isFollowed: Boolean = false,
@@ -296,42 +291,20 @@ fun ArtistDetailScreen(
                                 val track = entry.item
                                 val isCurrent = track.id == activeTrackId
                                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
-                                    SwipeableTrackRow(
-                                        trackId = entry.key,
-                                        swipeRightAction = swipeRightAction,
-                                        swipeLeftAction = swipeLeftAction,
-                                        isFavorite = track.isFavorite,
-                                        canRemove = false,
-                                        shape = RoundedCornerShape(16.dp),
-                                        onExecuteAction = { action ->
-                                            executeTrackListSwipeAction(
-                                                action = action,
-                                                onEnqueue = { onEnqueueTrack(track) },
-                                                onPlayNext = { onPlayNextTrack(track) },
-                                                onAddToPlaylist = { pendingTrackForPlaylist = track },
-                                                onToggleFavorite = { onToggleFavorite(track.id) },
-                                                onRemove = null,
-                                                onRemoveUnavailable = {
-                                                    onNotifyMessage("Solo puedes eliminar pistas desde una playlist o descargas")
-                                                }
-                                            )
-                                        }
-                                    ) {
-                                        ArtistPopularTrackRow(
-                                            track = track,
-                                            index = index,
-                                            isActive = isCurrent,
-                                            isPlaying = isCurrent && isPlaying,
-                                            onPlay = { onPlayTrack(track, state.topTracks) },
-                                            onPlayNext = { onPlayNextTrack(track) },
-                                            onEnqueue = { onEnqueueTrack(track) },
-                                            onAddToPlaylist = { pendingTrackForPlaylist = track },
-                                            onDownloadOffline = if (track.isRemote) {
-                                                { onDownloadTrackOffline(track) }
-                                            } else null,
-                                            onToggleFavorite = { onToggleFavorite(track.id) }
-                                        )
-                                    }
+                                    ArtistPopularTrackRow(
+                                        track = track,
+                                        index = index,
+                                        isActive = isCurrent,
+                                        isPlaying = isCurrent && isPlaying,
+                                        onPlay = { onPlayTrack(track, state.topTracks) },
+                                        onPlayNext = { onPlayNextTrack(track) },
+                                        onEnqueue = { onEnqueueTrack(track) },
+                                        onAddToPlaylist = { pendingTrackForPlaylist = track },
+                                        onDownloadOffline = if (track.isRemote) {
+                                            { onDownloadTrackOffline(track) }
+                                        } else null,
+                                        onToggleFavorite = { onToggleFavorite(track.id) }
+                                    )
                                 }
                             }
 

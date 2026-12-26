@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.serialization.Serializable
@@ -54,20 +55,6 @@ enum class AudioQualityPreset {
 }
 
 /**
- * Acción configurable para gestos de deslizado lateral exclusivamente sobre ítems de listas de
- * canciones y playlists (nunca en el reproductor expandido).
- */
-enum class TrackSwipeAction {
-    LIBRARY_TOGGLE,
-    ADD_TO_QUEUE,
-    ADD_TO_PLAYLIST,
-    PLAY_NEXT,
-    TOGGLE_FAVORITE,
-    REMOVE_ITEM,
-    NONE
-}
-
-/**
  * Artista favorito persistido tras el flujo de bienvenida para personalización de recomendaciones.
  */
 @Immutable
@@ -77,6 +64,40 @@ data class FavoriteArtistPreference(
     val name: String,
     val genre: String,
     val avatarUrl: String? = null
+)
+
+/**
+ * Metadatos persistentes de una playlist descargada para uso sin conexión, preservando su título,
+ * carátula y orden exacto de pistas para agrupar los archivos descargados en Local y Modo Offline
+ * sin modificar el esquema de `ZuneDatabase`.
+ */
+@Immutable
+@Serializable
+data class DownloadedPlaylistGroupPreference(
+    val playlistKey: String,
+    val title: String,
+    val artworkUri: String? = null,
+    val orderedTrackIds: List<String> = emptyList(),
+    val orderedVideoIds: List<String> = emptyList(),
+    val updatedAtEpochMs: Long = 0L
+)
+
+/**
+ * Caché local persistida en DataStore de la última respuesta exitosa de «Éxitos Globales»
+ * (Deezer) para mostrar resultados ante errores temporales de red, HTTP 403 o límites de cuota
+ * sin modificar el esquema de `ZuneDatabase`.
+ */
+@Immutable
+@Serializable
+data class CachedGlobalHitItem(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String = "Deezer",
+    val durationMs: Long = 0L,
+    val artworkUri: String? = null,
+    val albumId: Long? = null,
+    val trackNumber: Int? = null
 )
 
 /**
@@ -103,8 +124,19 @@ data class ZuneUserPreferences(
     val favoriteGenres: Set<String> = emptySet(),
     val onlinePlaylistIds: Set<String> = emptySet(),
     val offlinePlaylistIds: Set<String> = emptySet(),
+    val removedCollectionAlbumKeys: Set<String> = emptySet(),
+    val removedCollectionArtistKeys: Set<String> = emptySet(),
+    val removedCollectionRemotePlaylistKeys: Set<String> = emptySet(),
+    val removedCollectionSongIds: Set<String> = emptySet(),
+    val downloadedPlaylistGroups: List<DownloadedPlaylistGroupPreference> = emptyList(),
+    // Catálogo público Deezer activo automáticamente en segundo plano (sin OAuth)
+    val isDeezerConnected: Boolean = true,
+    val deezerUserId: String = "",
+    val deezerDisplayName: String = "",
+    val deezerAvatarUrl: String = "",
+    val deezerImportedPlaylistCount: Int = 0,
     // Personalización y apariencia
-    val themeMode: ZuneThemeMode = ZuneThemeMode.LIGHT,
+    val themeMode: ZuneThemeMode = ZuneThemeMode.AMOLED,
     val accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
     val initialHomeTab: String = "MUSIC",
     val reactiveVisualizerEnabled: Boolean = true,
@@ -112,18 +144,16 @@ data class ZuneUserPreferences(
     val preferOpusAudio: Boolean = true,
     val skipSponsorSegments: Boolean = true,
     val crossfadeSeconds: Int = 6,
-    val audioQuality: AudioQualityPreset = AudioQualityPreset.HIGH,
+    val audioQuality: AudioQualityPreset = AudioQualityPreset.NORMAL,
     val gaplessPlayback: Boolean = true,
-    val syncedLyricsEnabled: Boolean = true,
-    val floatingLyricsEnabled: Boolean = true,
+    val syncedLyricsEnabled: Boolean = false,
+    val floatingLyricsEnabled: Boolean = false,
     val animationsEnabled: Boolean = true,
     val animationSpeedMultiplier: Float = 1.0f,
     // Diseño del reproductor
-    val showPlayerTopBar: Boolean = true,
+    val showPlayerTopBar: Boolean = false,
     val showPlayerBottomBar: Boolean = false,
     // Gestos
-    val swipeRightAction: TrackSwipeAction = TrackSwipeAction.LIBRARY_TOGGLE,
-    val swipeLeftAction: TrackSwipeAction = TrackSwipeAction.ADD_TO_QUEUE,
     val swipeDownToDismissPlayer: Boolean = true,
     val swipeUpMiniPlayerToOpen: Boolean = true,
     val miniPlayerSwipeGesturesEnabled: Boolean = true
@@ -187,6 +217,8 @@ class ZunePreferencesDataStore @Inject constructor(
     private var cachedDecryptedSession: DecryptedSessionBundle = DecryptedSessionBundle()
     private var cachedArtistsJson: String? = null
     private var cachedParsedArtists: List<FavoriteArtistPreference> = emptyList()
+    private var cachedDownloadedGroupsJson: String? = null
+    private var cachedParsedDownloadedGroups: List<DownloadedPlaylistGroupPreference> = emptyList()
 
     private fun resolveDecryptedSession(prefs: Preferences): DecryptedSessionBundle {
         val key = EncryptedSessionKey(
@@ -271,6 +303,26 @@ class ZunePreferencesDataStore @Inject constructor(
         return parsed
     }
 
+    private fun resolveParsedDownloadedGroups(savedGroupsJson: String): List<DownloadedPlaylistGroupPreference> {
+        synchronized(cacheLock) {
+            if (savedGroupsJson == cachedDownloadedGroupsJson) {
+                return cachedParsedDownloadedGroups
+            }
+        }
+        val parsed = if (savedGroupsJson.isNotBlank()) {
+            runCatching {
+                json.decodeFromString<List<DownloadedPlaylistGroupPreference>>(savedGroupsJson)
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        synchronized(cacheLock) {
+            cachedDownloadedGroupsJson = savedGroupsJson
+            cachedParsedDownloadedGroups = parsed
+        }
+        return parsed
+    }
+
     val preferencesFlow: Flow<ZuneUserPreferences> = dataStore.data
         .catch { exception ->
             if (exception is IOException) {
@@ -281,13 +333,14 @@ class ZunePreferencesDataStore @Inject constructor(
         }
         .map { prefs ->
             val parsedArtists = resolveParsedArtists(prefs[Keys.FAVORITE_ARTISTS_JSON].orEmpty())
+            val parsedDownloadedGroups = resolveParsedDownloadedGroups(
+                prefs[Keys.DOWNLOADED_PLAYLIST_GROUPS_JSON].orEmpty()
+            )
             val session = resolveDecryptedSession(prefs)
 
-            val themeMode = parseEnum(prefs[Keys.THEME_MODE], ZuneThemeMode.LIGHT)
+            val themeMode = parseEnum(prefs[Keys.THEME_MODE], ZuneThemeMode.AMOLED)
             val accentColor = parseEnum(prefs[Keys.ACCENT_COLOR], ZuneAccentColor.MAGENTA)
-            val audioQuality = parseEnum(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.HIGH)
-            val swipeRight = parseEnum(prefs[Keys.SWIPE_RIGHT_ACTION], TrackSwipeAction.LIBRARY_TOGGLE)
-            val swipeLeft = parseEnum(prefs[Keys.SWIPE_LEFT_ACTION], TrackSwipeAction.ADD_TO_QUEUE)
+            val audioQuality = parseEnum(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.NORMAL)
 
             ZuneUserPreferences(
                 isSignedIn = prefs[Keys.IS_SIGNED_IN] ?: false,
@@ -309,6 +362,16 @@ class ZunePreferencesDataStore @Inject constructor(
                 favoriteGenres = prefs[Keys.FAVORITE_GENRES] ?: emptySet(),
                 onlinePlaylistIds = prefs[Keys.ONLINE_PLAYLIST_IDS] ?: emptySet(),
                 offlinePlaylistIds = prefs[Keys.OFFLINE_PLAYLIST_IDS] ?: emptySet(),
+                removedCollectionAlbumKeys = prefs[Keys.REMOVED_COLLECTION_ALBUM_KEYS] ?: emptySet(),
+                removedCollectionArtistKeys = prefs[Keys.REMOVED_COLLECTION_ARTIST_KEYS] ?: emptySet(),
+                removedCollectionRemotePlaylistKeys = prefs[Keys.REMOVED_COLLECTION_REMOTE_PLAYLIST_KEYS] ?: emptySet(),
+                removedCollectionSongIds = prefs[Keys.REMOVED_COLLECTION_SONG_IDS] ?: emptySet(),
+                downloadedPlaylistGroups = parsedDownloadedGroups,
+                isDeezerConnected = prefs[Keys.IS_DEEZER_CONNECTED] ?: true,
+                deezerUserId = prefs[Keys.DEEZER_USER_ID].orEmpty(),
+                deezerDisplayName = prefs[Keys.DEEZER_DISPLAY_NAME].orEmpty(),
+                deezerAvatarUrl = prefs[Keys.DEEZER_AVATAR_URL].orEmpty(),
+                deezerImportedPlaylistCount = (prefs[Keys.DEEZER_IMPORTED_PLAYLIST_COUNT] ?: 0).coerceAtLeast(0),
                 themeMode = themeMode,
                 accentColor = accentColor,
                 initialHomeTab = prefs[Keys.INITIAL_HOME_TAB].orEmpty().ifBlank { "MUSIC" },
@@ -318,14 +381,12 @@ class ZunePreferencesDataStore @Inject constructor(
                 crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 6).coerceIn(0, 12),
                 audioQuality = audioQuality,
                 gaplessPlayback = prefs[Keys.GAPLESS_PLAYBACK] ?: true,
-                syncedLyricsEnabled = prefs[Keys.SYNCED_LYRICS_ENABLED] ?: true,
-                floatingLyricsEnabled = prefs[Keys.FLOATING_LYRICS_ENABLED] ?: true,
+                syncedLyricsEnabled = prefs[Keys.SYNCED_LYRICS_ENABLED] ?: false,
+                floatingLyricsEnabled = prefs[Keys.FLOATING_LYRICS_ENABLED] ?: false,
                 animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true,
                 animationSpeedMultiplier = (prefs[Keys.ANIMATION_SPEED_MULTIPLIER] ?: 1.0f).coerceIn(0.5f, 2.0f),
-                showPlayerTopBar = prefs[Keys.SHOW_PLAYER_TOP_BAR] ?: true,
+                showPlayerTopBar = prefs[Keys.SHOW_PLAYER_TOP_BAR] ?: false,
                 showPlayerBottomBar = prefs[Keys.SHOW_PLAYER_BOTTOM_BAR] ?: false,
-                swipeRightAction = swipeRight,
-                swipeLeftAction = swipeLeft,
                 swipeDownToDismissPlayer = prefs[Keys.SWIPE_DOWN_DISMISS] ?: true,
                 swipeUpMiniPlayerToOpen = prefs[Keys.SWIPE_UP_OPEN] ?: true,
                 miniPlayerSwipeGesturesEnabled = prefs[Keys.MINI_PLAYER_SWIPE_GESTURES] ?: true
@@ -455,6 +516,43 @@ class ZunePreferencesDataStore @Inject constructor(
         }
     }
 
+    suspend fun connectDeezer(
+        userId: String = "",
+        displayName: String = "",
+        avatarUrl: String = "",
+        importedPlaylistCount: Int = 0
+    ) {
+        val cleanUserId = userId.trim().take(24)
+        val cleanName = displayName.trim().take(80)
+        val safeAvatar = avatarUrl.trim().takeIf { it.startsWith("https://") }.orEmpty()
+        dataStore.edit { prefs ->
+            prefs[Keys.IS_DEEZER_CONNECTED] = true
+            if (cleanUserId.isNotEmpty()) {
+                prefs[Keys.DEEZER_USER_ID] = cleanUserId
+            }
+            if (cleanName.isNotEmpty()) {
+                prefs[Keys.DEEZER_DISPLAY_NAME] = cleanName
+            }
+            if (safeAvatar.isNotEmpty()) {
+                prefs[Keys.DEEZER_AVATAR_URL] = safeAvatar
+            }
+            if (importedPlaylistCount > 0) {
+                val previous = (prefs[Keys.DEEZER_IMPORTED_PLAYLIST_COUNT] ?: 0).coerceAtLeast(0)
+                prefs[Keys.DEEZER_IMPORTED_PLAYLIST_COUNT] = previous + importedPlaylistCount
+            }
+        }
+    }
+
+    suspend fun disconnectDeezer() {
+        dataStore.edit { prefs ->
+            prefs[Keys.IS_DEEZER_CONNECTED] = false
+            prefs.remove(Keys.DEEZER_USER_ID)
+            prefs.remove(Keys.DEEZER_DISPLAY_NAME)
+            prefs.remove(Keys.DEEZER_AVATAR_URL)
+            prefs.remove(Keys.DEEZER_IMPORTED_PLAYLIST_COUNT)
+        }
+    }
+
     suspend fun saveFavoriteArtistsAndGenres(
         artists: List<FavoriteArtistPreference>,
         genres: Set<String>
@@ -532,14 +630,6 @@ class ZunePreferencesDataStore @Inject constructor(
 
     suspend fun setShowPlayerBottomBar(enabled: Boolean) {
         dataStore.edit { it[Keys.SHOW_PLAYER_BOTTOM_BAR] = enabled }
-    }
-
-    suspend fun setSwipeRightAction(action: TrackSwipeAction) {
-        dataStore.edit { it[Keys.SWIPE_RIGHT_ACTION] = action.name }
-    }
-
-    suspend fun setSwipeLeftAction(action: TrackSwipeAction) {
-        dataStore.edit { it[Keys.SWIPE_LEFT_ACTION] = action.name }
     }
 
     suspend fun setSwipeDownToDismissPlayer(enabled: Boolean) {
@@ -628,6 +718,167 @@ class ZunePreferencesDataStore @Inject constructor(
         }
     }
 
+    /**
+     * Persiste claves de álbumes quitados desde Colección para mantenerlos ocultos tras refrescos
+     * sin alterar el esquema de `ZuneDatabase`.
+     */
+    suspend fun markCollectionAlbumRemoved(keys: Set<String>) {
+        val clean = keys.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs[Keys.REMOVED_COLLECTION_ALBUM_KEYS] =
+                (prefs[Keys.REMOVED_COLLECTION_ALBUM_KEYS] ?: emptySet()) + clean
+        }
+    }
+
+    /**
+     * Persiste claves de artistas quitados desde Colección.
+     */
+    suspend fun markCollectionArtistRemoved(keys: Set<String>) {
+        val clean = keys.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs[Keys.REMOVED_COLLECTION_ARTIST_KEYS] =
+                (prefs[Keys.REMOVED_COLLECTION_ARTIST_KEYS] ?: emptySet()) + clean
+        }
+    }
+
+    /**
+     * Quita claves de artistas del registro de eliminados cuando el usuario vuelve a seguirlos.
+     */
+    suspend fun unmarkCollectionArtistRemoved(keys: Set<String>) {
+        val clean = keys.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.REMOVED_COLLECTION_ARTIST_KEYS] ?: emptySet()
+            if (clean.any { it in current }) {
+                prefs[Keys.REMOVED_COLLECTION_ARTIST_KEYS] = current - clean
+            }
+        }
+    }
+
+    /**
+     * Persiste claves de playlists remotas eliminadas desde Colección para evitar que reaparezcan
+     * en la siguiente sincronización de YouTube Music.
+     */
+    suspend fun markCollectionRemotePlaylistRemoved(keys: Set<String>) {
+        val clean = keys.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs[Keys.REMOVED_COLLECTION_REMOTE_PLAYLIST_KEYS] =
+                (prefs[Keys.REMOVED_COLLECTION_REMOTE_PLAYLIST_KEYS] ?: emptySet()) + clean
+        }
+    }
+
+    /**
+     * Persiste el identificador de una pista eliminada desde Colección (Canciones / Añadido
+     * recientemente / Historial).
+     */
+    suspend fun markCollectionSongRemoved(songKey: String) {
+        val clean = songKey.trim()
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            prefs[Keys.REMOVED_COLLECTION_SONG_IDS] =
+                (prefs[Keys.REMOVED_COLLECTION_SONG_IDS] ?: emptySet()) + clean
+        }
+    }
+
+    /**
+     * Restaura el identificador de una pista cuando vuelve a guardarse o marcarse como favorita.
+     */
+    suspend fun unmarkCollectionSongRemoved(songKey: String) {
+        val clean = songKey.trim()
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.REMOVED_COLLECTION_SONG_IDS] ?: emptySet()
+            if (clean in current) {
+                prefs[Keys.REMOVED_COLLECTION_SONG_IDS] = current - clean
+            }
+        }
+    }
+
+    /**
+     * Crea o actualiza la agrupación offline de una playlist descargada, fusionando el orden de
+     * pistas y actualizando su carátula/título.
+     */
+    suspend fun upsertDownloadedPlaylistGroup(group: DownloadedPlaylistGroupPreference) {
+        val cleanKey = group.playlistKey.trim()
+        if (cleanKey.isEmpty()) return
+        dataStore.edit { prefs ->
+            val existing = resolveParsedDownloadedGroups(
+                prefs[Keys.DOWNLOADED_PLAYLIST_GROUPS_JSON].orEmpty()
+            )
+            val sanitized = group.copy(
+                playlistKey = cleanKey,
+                title = group.title.trim().ifBlank { "Playlist sin conexión" },
+                updatedAtEpochMs = group.updatedAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+            val updated = listOf(sanitized) + existing.filterNot { candidate ->
+                candidate.playlistKey.equals(cleanKey, ignoreCase = true) ||
+                    candidate.title.trim().equals(sanitized.title, ignoreCase = true)
+            }
+            prefs[Keys.DOWNLOADED_PLAYLIST_GROUPS_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    /**
+     * Elimina la agrupación offline de una playlist por su clave o título cuando se borran sus
+     * descargas o la playlist completa.
+     */
+    suspend fun removeDownloadedPlaylistGroup(
+        playlistKey: String? = null,
+        playlistTitle: String? = null
+    ) {
+        val cleanKey = playlistKey?.trim().orEmpty()
+        val cleanTitle = playlistTitle?.trim().orEmpty()
+        if (cleanKey.isEmpty() && cleanTitle.isEmpty()) return
+        dataStore.edit { prefs ->
+            val existing = resolveParsedDownloadedGroups(
+                prefs[Keys.DOWNLOADED_PLAYLIST_GROUPS_JSON].orEmpty()
+            )
+            val filtered = existing.filterNot { candidate ->
+                (cleanKey.isNotEmpty() && candidate.playlistKey.equals(cleanKey, ignoreCase = true)) ||
+                    (cleanTitle.isNotEmpty() && candidate.title.trim().equals(cleanTitle, ignoreCase = true))
+            }
+            if (filtered.size != existing.size) {
+                prefs[Keys.DOWNLOADED_PLAYLIST_GROUPS_JSON] = json.encodeToString(filtered)
+            }
+        }
+    }
+
+    /**
+     * Guarda en DataStore la última respuesta exitosa de «Éxitos Globales» de Deezer.
+     */
+    suspend fun saveCachedGlobalHits(
+        items: List<CachedGlobalHitItem>,
+        updatedAtEpochMs: Long = System.currentTimeMillis()
+    ) {
+        if (items.isEmpty()) return
+        val encoded = json.encodeToString(items)
+        dataStore.edit { prefs ->
+            prefs[Keys.CACHED_GLOBAL_HITS_JSON] = encoded
+            prefs[Keys.CACHED_GLOBAL_HITS_UPDATED_AT_MS] = updatedAtEpochMs
+        }
+    }
+
+    /**
+     * Lee desde DataStore la última respuesta exitosa de «Éxitos Globales» de Deezer.
+     */
+    suspend fun getCachedGlobalHits(): List<CachedGlobalHitItem> {
+        val raw = runCatching {
+            dataStore.data
+                .catch { exception ->
+                    if (exception is IOException) emit(emptyPreferences()) else throw exception
+                }
+                .first()[Keys.CACHED_GLOBAL_HITS_JSON]
+                .orEmpty()
+        }.getOrDefault("")
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<CachedGlobalHitItem>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
     private fun buildPlaylistOriginTokens(
         playlistId: Long,
         sourceBrowseId: String?
@@ -684,6 +935,18 @@ class ZunePreferencesDataStore @Inject constructor(
         val FAVORITE_GENRES = stringSetPreferencesKey("favorite_genres")
         val ONLINE_PLAYLIST_IDS = stringSetPreferencesKey("online_playlist_ids")
         val OFFLINE_PLAYLIST_IDS = stringSetPreferencesKey("offline_playlist_ids")
+        val REMOVED_COLLECTION_ALBUM_KEYS = stringSetPreferencesKey("removed_collection_album_keys")
+        val REMOVED_COLLECTION_ARTIST_KEYS = stringSetPreferencesKey("removed_collection_artist_keys")
+        val REMOVED_COLLECTION_REMOTE_PLAYLIST_KEYS = stringSetPreferencesKey("removed_collection_remote_playlist_keys")
+        val REMOVED_COLLECTION_SONG_IDS = stringSetPreferencesKey("removed_collection_song_ids")
+        val DOWNLOADED_PLAYLIST_GROUPS_JSON = stringPreferencesKey("downloaded_playlist_groups_json")
+        val IS_DEEZER_CONNECTED = booleanPreferencesKey("is_deezer_connected")
+        val DEEZER_USER_ID = stringPreferencesKey("deezer_user_id")
+        val DEEZER_DISPLAY_NAME = stringPreferencesKey("deezer_display_name")
+        val DEEZER_AVATAR_URL = stringPreferencesKey("deezer_avatar_url")
+        val DEEZER_IMPORTED_PLAYLIST_COUNT = intPreferencesKey("deezer_imported_playlist_count")
+        val CACHED_GLOBAL_HITS_JSON = stringPreferencesKey("cached_global_hits_json")
+        val CACHED_GLOBAL_HITS_UPDATED_AT_MS = longPreferencesKey("cached_global_hits_updated_at_ms")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val INITIAL_HOME_TAB = stringPreferencesKey("initial_home_tab")
@@ -699,8 +962,6 @@ class ZunePreferencesDataStore @Inject constructor(
         val FLOATING_LYRICS_ENABLED = booleanPreferencesKey("floating_lyrics_enabled")
         val SHOW_PLAYER_TOP_BAR = booleanPreferencesKey("show_player_top_bar")
         val SHOW_PLAYER_BOTTOM_BAR = booleanPreferencesKey("show_player_bottom_bar")
-        val SWIPE_RIGHT_ACTION = stringPreferencesKey("swipe_right_action")
-        val SWIPE_LEFT_ACTION = stringPreferencesKey("swipe_left_action")
         val SWIPE_DOWN_DISMISS = booleanPreferencesKey("swipe_down_dismiss")
         val SWIPE_UP_OPEN = booleanPreferencesKey("swipe_up_open")
         val MINI_PLAYER_SWIPE_GESTURES = booleanPreferencesKey("mini_player_swipe_gestures_enabled")

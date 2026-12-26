@@ -1,6 +1,8 @@
 package com.example.ui.settings
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Icon
@@ -27,12 +29,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -40,29 +40,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.data.local.preferences.AudioQualityPreset
-import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.local.preferences.ZuneUserPreferences
-import com.example.ui.components.ZuneLogoMark
 import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZuneTheme
 import com.example.ui.theme.ZuneThemeMode
+import kotlinx.coroutines.delay
 
 /**
  * Callbacks agrupados de la pantalla de Ajustes, todos conectados a `ZunePreferencesDataStore`.
  */
 data class SettingsCallbacks(
     val onBack: () -> Unit,
-    val onSignIn: () -> Unit,
-    val onSwitchAccount: () -> Unit,
-    val onSignOut: () -> Unit,
+    val onImportSpotifyPlaylist: (rawUrl: String, onResult: (Boolean, String) -> Unit) -> Unit = { _, onResult ->
+        onResult(true, "")
+    },
     val onSetOfflineMode: (Boolean) -> Unit,
     val onSetAccentColor: (ZuneAccentColor) -> Unit,
     val onSetThemeMode: (ZuneThemeMode) -> Unit,
@@ -76,8 +72,6 @@ data class SettingsCallbacks(
     val onSetFloatingLyrics: (Boolean) -> Unit,
     val onSetShowPlayerTopBar: (Boolean) -> Unit,
     val onSetShowPlayerBottomBar: (Boolean) -> Unit,
-    val onSetSwipeRightAction: (TrackSwipeAction) -> Unit,
-    val onSetSwipeLeftAction: (TrackSwipeAction) -> Unit,
     val onSetSwipeDownToDismiss: (Boolean) -> Unit,
     val onSetSwipeUpToOpen: (Boolean) -> Unit
 )
@@ -90,9 +84,18 @@ data class SettingsCallbacks(
 fun SettingsScreen(
     preferences: ZuneUserPreferences,
     callbacks: SettingsCallbacks,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    statusMessage: String? = null,
+    onClearStatusMessage: () -> Unit = {}
 ) {
     val zuneColors = ZuneTheme.colors
+
+    LaunchedEffect(statusMessage) {
+        if (!statusMessage.isNullOrBlank()) {
+            delay(3_200L)
+            onClearStatusMessage()
+        }
+    }
 
     val accentName = when (preferences.accentColor) {
         ZuneAccentColor.MAGENTA -> stringResource(R.string.settings_accent_magenta)
@@ -166,17 +169,15 @@ fun SettingsScreen(
                     .weight(1f),
                 contentPadding = PaddingValues(bottom = 32.dp)
             ) {
-                // 01 · CUENTA YTMUSIC
+                // 01 · CUENTAS
                 item(key = "section_account", contentType = "settings_account_section") {
                     SettingsSectionGroup(
                         number = "01",
                         title = stringResource(R.string.settings_section_account)
                     ) {
-                        AccountYtMusicSectionContent(
+                        AccountsSectionContent(
                             preferences = preferences,
-                            onSignIn = callbacks.onSignIn,
-                            onSwitchAccount = callbacks.onSwitchAccount,
-                            onSignOut = callbacks.onSignOut,
+                            onImportSpotifyPlaylist = callbacks.onImportSpotifyPlaylist,
                             onSetOfflineMode = callbacks.onSetOfflineMode
                         )
                     }
@@ -471,66 +472,6 @@ fun SettingsScreen(
                         number = "05",
                         title = stringResource(R.string.settings_section_gestures)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = stringResource(R.string.settings_swipe_right_title),
-                                    fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 16.sp,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_swipe_right_subtitle),
-                                    fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 13.5.sp,
-                                    color = zuneColors.mutedMeta
-                                )
-                            }
-                            GestureSwipeWireframe(
-                                isRightSwipe = true,
-                                action = preferences.swipeRightAction
-                            )
-                            SwipeActionDropdownButton(
-                                selectedAction = preferences.swipeRightAction,
-                                onSelectAction = callbacks.onSetSwipeRightAction,
-                                testTag = "settings_swipe_right_selector"
-                            )
-                        }
-
-                        SettingsSubtleInnerDivider()
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = stringResource(R.string.settings_swipe_left_title),
-                                    fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 16.sp,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_swipe_left_subtitle),
-                                    fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 13.5.sp,
-                                    color = zuneColors.mutedMeta
-                                )
-                            }
-                            GestureSwipeWireframe(
-                                isRightSwipe = false,
-                                action = preferences.swipeLeftAction
-                            )
-                            SwipeActionDropdownButton(
-                                selectedAction = preferences.swipeLeftAction,
-                                onSelectAction = callbacks.onSetSwipeLeftAction,
-                                testTag = "settings_swipe_left_selector"
-                            )
-                        }
-
-                        SettingsSubtleInnerDivider()
-
                         SettingsSwitchRow(
                             title = stringResource(R.string.settings_swipe_dismiss_title),
                             subtitle = stringResource(R.string.settings_swipe_dismiss_subtitle),
@@ -554,197 +495,33 @@ fun SettingsScreen(
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun AccountYtMusicSectionContent(
-    preferences: ZuneUserPreferences,
-    onSignIn: () -> Unit,
-    onSwitchAccount: () -> Unit,
-    onSignOut: () -> Unit,
-    onSetOfflineMode: (Boolean) -> Unit
-) {
-    val zuneColors = ZuneTheme.colors
-    val context = LocalContext.current
-    val isSignedIn = preferences.isSignedIn
-
-    val avatarBackground = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        Color(0xFFF5F5F7)
-    }
-    val outlineBorder = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.outlineVariant
-    } else {
-        Color(0xFFE8E2E6)
-    }
-
-    val displayName = if (isSignedIn) {
-        preferences.userName.ifBlank { stringResource(R.string.settings_account_signed_in_fallback) }
-    } else {
-        stringResource(R.string.settings_account_guest_name)
-    }
-    val displaySubtitle = if (isSignedIn) {
-        preferences.userEmail.ifBlank { stringResource(R.string.settings_account_ytmusic_connected) }
-    } else {
-        stringResource(R.string.settings_account_guest_subtitle)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("settings_account_ytmusic_card"),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        AnimatedVisibility(
+            visible = !statusMessage.isNullOrBlank(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(avatarBackground),
-                contentAlignment = Alignment.Center
-            ) {
-                ZuneLogoMark(size = 24.dp)
-                if (isSignedIn && preferences.userAvatarUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(preferences.userAvatarUrl)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = displayName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                tonalElevation = 4.dp
             ) {
                 Text(
-                    text = displayName,
+                    text = statusMessage.orEmpty(),
                     fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    letterSpacing = (-0.2).sp,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = displaySubtitle,
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 13.5.sp,
-                    color = zuneColors.mutedMeta,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 )
             }
-
-            if (!isSignedIn) {
-                Surface(
-                    modifier = Modifier
-                        .height(42.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onSignIn)
-                        .testTag("settings_sign_in_button"),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_account_sign_in),
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.5.sp,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
         }
-
-        if (isSignedIn) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onSwitchAccount)
-                        .testTag("settings_switch_account_button"),
-                    shape = CircleShape,
-                    color = Color.Transparent,
-                    border = BorderStroke(1.dp, outlineBorder)
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_account_switch),
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onSignOut)
-                        .testTag("settings_sign_out_button"),
-                    shape = CircleShape,
-                    color = zuneColors.softPink
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_account_sign_out),
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-
-        SettingsSwitchRow(
-            title = stringResource(R.string.settings_offline_title),
-            subtitle = stringResource(R.string.settings_offline_subtitle),
-            checked = preferences.isOfflineMode,
-            onCheckedChange = onSetOfflineMode,
-            testTag = "settings_offline_mode_switch"
-        )
     }
 }
 
@@ -754,16 +531,14 @@ private fun SettingsScreenPreview() {
     ZuneTheme {
         SettingsScreen(
             preferences = ZuneUserPreferences(
-                isSignedIn = false,
+                isDeezerConnected = true,
                 crossfadeSeconds = 6,
-                audioQuality = AudioQualityPreset.HIGH,
+                audioQuality = AudioQualityPreset.NORMAL,
                 reactiveVisualizerEnabled = true
             ),
             callbacks = SettingsCallbacks(
                 onBack = {},
-                onSignIn = {},
-                onSwitchAccount = {},
-                onSignOut = {},
+                onImportSpotifyPlaylist = { _, onResult -> onResult(true, "") },
                 onSetOfflineMode = {},
                 onSetAccentColor = {},
                 onSetThemeMode = {},
@@ -777,8 +552,6 @@ private fun SettingsScreenPreview() {
                 onSetFloatingLyrics = {},
                 onSetShowPlayerTopBar = {},
                 onSetShowPlayerBottomBar = {},
-                onSetSwipeRightAction = {},
-                onSetSwipeLeftAction = {},
                 onSetSwipeDownToDismiss = {},
                 onSetSwipeUpToOpen = {}
             )

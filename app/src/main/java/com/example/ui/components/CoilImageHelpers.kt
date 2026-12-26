@@ -11,7 +11,19 @@ import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.example.data.cache.BoundedLruCache
 import kotlin.math.roundToInt
+
+private const val MAX_MEMORY_KEY_INDEX_ENTRIES = 128
+
+private val coilMemoryKeyIndex = BoundedLruCache<String, MemoryCache.Key>(MAX_MEMORY_KEY_INDEX_ENTRIES)
+
+/**
+ * Limpia el índice ligero de claves de caché en memoria de Coil (llamar al vaciar MemoryCache).
+ */
+internal fun clearCoilMemoryKeyIndex() {
+    coilMemoryKeyIndex.clear()
+}
 
 /**
  * Construye y memoiza un [ImageRequest] de Coil 3 con dimensiones explícitas en píxeles
@@ -36,8 +48,9 @@ internal fun rememberZuneImageRequest(
     val widthPx = with(density) { width.toPx() }.roundToInt().coerceAtLeast(1)
     val heightPx = with(density) { height.toPx() }.roundToInt().coerceAtLeast(1)
     return remember(context, data, widthPx, heightPx, crossfadeMs, reuseMemoryCachePlaceholder) {
+        val targetKey = data.toString()
         val placeholderKey = if (reuseMemoryCachePlaceholder) {
-            findExistingMemoryCacheKey(context, data)
+            findExistingMemoryCacheKey(context, targetKey)
         } else {
             null
         }
@@ -45,6 +58,13 @@ internal fun rememberZuneImageRequest(
             .data(data)
             .size(widthPx, heightPx)
             .memoryCachePolicy(CachePolicy.ENABLED)
+            .listener(
+                onSuccess = { _, result ->
+                    result.memoryCacheKey?.let { key ->
+                        recordMemoryCacheKey(targetKey, key)
+                    }
+                }
+            )
             .apply {
                 if (placeholderKey != null) {
                     placeholderMemoryCacheKey(placeholderKey)
@@ -59,21 +79,24 @@ internal fun rememberZuneImageRequest(
     }
 }
 
-private fun findExistingMemoryCacheKey(context: Context, data: Any): MemoryCache.Key? {
-    val memoryCache = SingletonImageLoader.get(context).memoryCache ?: return null
-    val targetKey = data.toString()
+private fun findExistingMemoryCacheKey(context: Context, targetKey: String): MemoryCache.Key? {
     if (targetKey.isBlank()) return null
-    var bestMatch: MemoryCache.Key? = null
-    var bestArea = -1L
-    for (entryKey in memoryCache.keys) {
-        if (entryKey.key != targetKey) continue
-        val area = parseCoilSizeArea(entryKey.extras["coil#size"])
-        if (bestMatch == null || area > bestArea) {
-            bestMatch = entryKey
-            bestArea = area
-        }
+    val memoryCache = SingletonImageLoader.get(context).memoryCache ?: return null
+    val indexedKey = coilMemoryKeyIndex[targetKey] ?: return null
+    return if (memoryCache[indexedKey] != null) {
+        indexedKey
+    } else {
+        coilMemoryKeyIndex.remove(targetKey)
+        null
     }
-    return bestMatch
+}
+
+private fun recordMemoryCacheKey(targetKey: String, newKey: MemoryCache.Key) {
+    if (targetKey.isBlank()) return
+    val existing = coilMemoryKeyIndex[targetKey]
+    if (existing == null || parseCoilSizeArea(newKey.extras["coil#size"]) >= parseCoilSizeArea(existing.extras["coil#size"])) {
+        coilMemoryKeyIndex[targetKey] = newKey
+    }
 }
 
 private fun parseCoilSizeArea(sizeExtra: String?): Long {

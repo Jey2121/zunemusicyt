@@ -41,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -49,11 +48,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.domain.model.Track
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -75,7 +73,6 @@ fun HomeQuickSearchSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val context = LocalContext.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -178,11 +175,13 @@ fun HomeQuickSearchSheet(
                                 modifier = Modifier.matchParentSize()
                             )
                             if (!track.artworkUri.isNullOrBlank()) {
+                                val artworkRequest = rememberZuneImageRequest(
+                                    data = track.artworkUri,
+                                    width = 44.dp,
+                                    crossfadeMs = 140
+                                )
                                 AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(track.artworkUri)
-                                        .crossfade(true)
-                                        .build(),
+                                    model = artworkRequest,
                                     contentDescription = track.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.matchParentSize()

@@ -65,7 +65,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -99,6 +98,7 @@ import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
 import com.example.ui.theme.ZuneThemeMode
+import com.example.ui.theme.ZuneWordmarkFontFamily
 import com.example.ui.theme.rememberIsLifecycleResumed
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -319,20 +319,6 @@ private fun HeroFloatingHeader(
     }
     val searchIconTint = zuneColors.accentMagenta
 
-    val configTextColor = if (isDark) Color.White else Color(0xFF141418)
-    val configTextShadow = if (isDark) {
-        Shadow(
-            color = Color.Black.copy(alpha = 0.55f),
-            offset = Offset(0f, 1f),
-            blurRadius = 6f
-        )
-    } else {
-        Shadow(
-            color = Color.White.copy(alpha = 0.78f),
-            offset = Offset(0f, 1f),
-            blurRadius = 6f
-        )
-    }
     val configArrowTint = when (zuneColors.accentColor) {
         ZuneAccentColor.MAGENTA -> ZunePalette.Coral
         ZuneAccentColor.CORAL -> ZunePalette.Orange
@@ -346,7 +332,7 @@ private fun HeroFloatingHeader(
         val logoSize = if (isCompactWidth) 22.dp else 25.dp
         val wordmarkFontSize = if (isCompactWidth) 18.sp else 20.sp
         val pillHorizontalPadding = if (isCompactWidth) 12.dp else 16.dp
-        val configFontSize = if (isCompactWidth) 14.sp else 15.5.sp
+        val configFontSize = if (isCompactWidth) 12.sp else 13.5.sp
 
         val brandSlot: @Composable () -> Unit = {
             Row(
@@ -422,20 +408,22 @@ private fun HeroFloatingHeader(
                 Text(
                     text = stringResource(R.string.home_header_config),
                     style = TextStyle(
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = ZuneWordmarkFontFamily,
+                        fontWeight = FontWeight.Normal,
                         fontSize = configFontSize,
-                        color = configTextColor,
-                        shadow = configTextShadow
+                        lineHeight = (configFontSize.value * 1.12f).sp,
+                        letterSpacing = (configFontSize.value * 0.045f).sp,
+                        color = brandTextColor
                     ),
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                     contentDescription = null,
                     tint = configArrowTint,
-                    modifier = Modifier.size(if (isCompactWidth) 16.dp else 18.dp)
+                    modifier = Modifier.size(if (isCompactWidth) 15.dp else 17.dp)
                 )
             }
         }

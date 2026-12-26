@@ -321,12 +321,12 @@ class LocalMediaScanner @Inject constructor(
         clauses += "${MediaStore.Audio.Media.DURATION} >= ?"
         args += minDurationMs.toString()
 
-        clauses += "${MediaStore.Audio.Media.IS_RINGTONE} = 0"
-        clauses += "${MediaStore.Audio.Media.IS_ALARM} = 0"
-        clauses += "${MediaStore.Audio.Media.IS_NOTIFICATION} = 0"
+        clauses += "(${MediaStore.Audio.Media.IS_RINGTONE} IS NULL OR ${MediaStore.Audio.Media.IS_RINGTONE} = 0)"
+        clauses += "(${MediaStore.Audio.Media.IS_ALARM} IS NULL OR ${MediaStore.Audio.Media.IS_ALARM} = 0)"
+        clauses += "(${MediaStore.Audio.Media.IS_NOTIFICATION} IS NULL OR ${MediaStore.Audio.Media.IS_NOTIFICATION} = 0)"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            clauses += "${MediaStore.Audio.Media.IS_RECORDING} = 0"
+            clauses += "(${MediaStore.Audio.Media.IS_RECORDING} IS NULL OR ${MediaStore.Audio.Media.IS_RECORDING} = 0)"
         }
 
         // Filtro SQL temprano por formato .opus y patrones de notas de voz WhatsApp

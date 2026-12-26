@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -11,6 +12,11 @@ import coil3.network.ktor3.KtorNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.allowHardware
 import coil3.request.crossfade
+import com.example.data.remote.deezer.DeezerApiClient
+import com.example.data.remote.ytmusic.YouTubeMusicClient
+import com.example.data.repository.HybridMusicRepository
+import com.example.playback.ZunePlaybackCache
+import com.example.ui.components.clearCoilMemoryKeyIndex
 import dagger.hilt.android.HiltAndroidApp
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -28,6 +34,18 @@ class ZuneApplication : Application(), SingletonImageLoader.Factory {
 
     @Inject
     lateinit var baseOkHttpClient: OkHttpClient
+
+    @Inject
+    lateinit var deezerApiClient: DeezerApiClient
+
+    @Inject
+    lateinit var youTubeMusicClient: YouTubeMusicClient
+
+    @Inject
+    lateinit var hybridMusicRepository: HybridMusicRepository
+
+    @Inject
+    lateinit var playbackCache: ZunePlaybackCache
 
     private val coilHttpClient: HttpClient by lazy {
         HttpClient(OkHttp) {
@@ -52,7 +70,7 @@ class ZuneApplication : Application(), SingletonImageLoader.Factory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_artwork_cache"))
-                    .maxSizeBytes(100L * 1024L * 1024L)
+                    .maxSizeBytes(50L * 1024L * 1024L)
                     .build()
             }
             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -60,5 +78,41 @@ class ZuneApplication : Application(), SingletonImageLoader.Factory {
             .allowHardware(true)
             .crossfade(120)
             .build()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            trimAppMemoryCaches(aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        }
+    }
+
+    @Deprecated("Overrides Application.onLowMemory for legacy low-memory callbacks")
+    override fun onLowMemory() {
+        @Suppress("DEPRECATION")
+        super.onLowMemory()
+        trimAppMemoryCaches(aggressive = true)
+    }
+
+    private fun trimAppMemoryCaches(aggressive: Boolean) {
+        val memoryCache = SingletonImageLoader.get(this).memoryCache
+        if (aggressive) {
+            memoryCache?.clear()
+            clearCoilMemoryKeyIndex()
+        } else {
+            memoryCache?.let { it.trimToSize(it.maxSize / 2L) }
+        }
+        if (::deezerApiClient.isInitialized) {
+            deezerApiClient.trimMemory(aggressive = aggressive)
+        }
+        if (::youTubeMusicClient.isInitialized) {
+            youTubeMusicClient.trimMemory(aggressive = aggressive)
+        }
+        if (::hybridMusicRepository.isInitialized) {
+            hybridMusicRepository.trimMemory(aggressive = aggressive)
+        }
+        if (::playbackCache.isInitialized) {
+            playbackCache.trimMemory(aggressive = aggressive)
+        }
     }
 }

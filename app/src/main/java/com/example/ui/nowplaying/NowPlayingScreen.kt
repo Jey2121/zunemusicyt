@@ -131,8 +131,6 @@ import com.example.domain.model.AudioFormat
 import com.example.domain.model.Track
 import com.example.domain.model.TrackSource
 import com.example.playback.LocalPlaybackPositionFlow
-import com.example.ui.home.AddToPlaylistPickerSheet
-import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.home.LyricsUiState
 import com.example.ui.home.PlaybackUiState
@@ -200,6 +198,7 @@ fun NowPlayingScreen(
     onCreateHybridPlaylist: (name: String, description: String, tracks: List<Track>) -> Unit = { _, _, _ -> },
     onStartCastDiscovery: () -> Unit = {},
     onStopCastDiscovery: () -> Unit = {},
+    onSelectOutputDevice: (AudioOutputDeviceInfo) -> Unit = {},
     onSelectCastRoute: (String) -> Unit = {},
     onDisconnectCast: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -215,8 +214,6 @@ fun NowPlayingScreen(
     var showAudioOutputSheet by rememberSaveable { mutableStateOf(false) }
     // Ocultas por defecto al abrir el reproductor; se activan/ocultan únicamente con el botón de Letras
     var showLyricsView by remember { mutableStateOf(false) }
-    var pendingQueueTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
-    var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
 
     val effectiveLyricsState = remember(lyricsState, track.id) {
         if (lyricsState.trackId == track.id) {
@@ -967,46 +964,54 @@ fun NowPlayingScreen(
                         onCycleRepeatMode = onCycleRepeatMode
                     )
 
-                    // Fila inferior: píldora de salida de audio (Altavoz/Bluetooth/Chromecast) + Letras + Cola
+                    // Fila inferior simétrica de 3 botones circulares: Salida de audio (Izq) · Letras (Centro) · Cola (Der)
+                    val bottomActionSurfaceColor = if (zuneColors.isDark) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        Color(0xFFF3F3F6)
+                    }
+                    val activeActionTint = if (zuneColors.isDark) {
+                        Color(0xFFFF79B8)
+                    } else {
+                        ZunePalette.DeepMagenta
+                    }
+                    val effectiveOutputDevice = remember(audioOutputState, playback.isRemotePlayback, playback.activeOutputLabel) {
+                        if (playback.isRemotePlayback && audioOutputState.activeDevice.type != AudioOutputType.CAST) {
+                            AudioOutputDeviceInfo(
+                                id = -9901,
+                                name = playback.activeOutputLabel?.takeIf { it.isNotBlank() } ?: "Chromecast",
+                                type = AudioOutputType.CAST,
+                                isActive = true,
+                                isRemoteCast = true
+                            )
+                        } else {
+                            audioOutputState.activeDevice
+                        }
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val effectiveOutputDevice = remember(audioOutputState, playback.isRemotePlayback, playback.activeOutputLabel) {
-                            if (playback.isRemotePlayback && audioOutputState.activeDevice.type != AudioOutputType.CAST) {
-                                AudioOutputDeviceInfo(
-                                    id = -9901,
-                                    name = playback.activeOutputLabel?.takeIf { it.isNotBlank() } ?: "Chromecast",
-                                    type = AudioOutputType.CAST,
-                                    isActive = true,
-                                    isRemoteCast = true
-                                )
-                            } else {
-                                audioOutputState.activeDevice
-                            }
-                        }
-                        AudioOutputPill(
-                            device = effectiveOutputDevice,
-                            onClick = { showAudioOutputSheet = true }
-                        )
-
-                        val queueSurfaceColor = if (zuneColors.isDark) {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        } else {
-                            Color(0xFFF3F3F6)
-                        }
-                        val activeLyricsTint = if (zuneColors.isDark) {
-                            Color(0xFFFF79B8)
-                        } else {
-                            ZunePalette.DeepMagenta
+                        // 1. Izquierda: Ícono dinámico de salida de audio (solo ícono, sin texto)
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            AudioOutputIconButton(
+                                device = effectiveOutputDevice,
+                                surfaceColor = bottomActionSurfaceColor,
+                                activeTint = activeActionTint,
+                                onClick = { showAudioOutputSheet = true }
+                            )
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // 2. Centro: Botón de Letras (Lyrics) centrado simétricamente
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
                         ) {
                             if (preferences.syncedLyricsEnabled) {
                                 Surface(
@@ -1016,23 +1021,29 @@ fun NowPlayingScreen(
                                         .clickable { showLyricsView = !showLyricsView }
                                         .testTag("now_playing_lyrics_button"),
                                     shape = CircleShape,
-                                    color = if (isLyricsVisible) zuneColors.softPink else queueSurfaceColor
+                                    color = if (isLyricsVisible) zuneColors.softPink else bottomActionSurfaceColor
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Rounded.Lyrics,
                                             contentDescription = stringResource(R.string.content_desc_lyrics),
                                             tint = if (isLyricsVisible) {
-                                                activeLyricsTint
+                                                activeActionTint
                                             } else {
                                                 MaterialTheme.colorScheme.onBackground
                                             },
-                                            modifier = Modifier.size(21.dp)
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
                             }
+                        }
 
+                        // 3. Derecha: Botón de Cola de reproducción
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
                             Surface(
                                 modifier = Modifier
                                     .size(48.dp)
@@ -1040,7 +1051,7 @@ fun NowPlayingScreen(
                                     .clickable { showQueueSheet = true }
                                     .testTag("now_playing_queue_button"),
                                 shape = CircleShape,
-                                color = queueSurfaceColor
+                                color = bottomActionSurfaceColor
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
@@ -1063,41 +1074,16 @@ fun NowPlayingScreen(
             queue = playback.queue,
             currentIndex = playback.currentIndex,
             isPlaying = playback.isPlaying,
-            swipeRightAction = preferences.swipeRightAction,
-            swipeLeftAction = preferences.swipeLeftAction,
             onSelectIndex = onSelectQueueIndex,
             onRemoveIndex = onRemoveQueueIndex,
-            onEnqueueTrack = onEnqueueTrack,
-            onPlayNextTrack = onPlayNextTrack,
-            onAddToPlaylist = { targetTrack ->
-                pendingQueueTrackForPlaylist = targetTrack
-            },
-            onToggleFavorite = onToggleFavorite,
             onDismiss = { showQueueSheet = false }
-        )
-    }
-
-    if (showCreatePlaylistSheet) {
-        CreateHybridPlaylistSheet(
-            availableTracks = playback.queue,
-            onCreate = onCreateHybridPlaylist,
-            onDismiss = { showCreatePlaylistSheet = false }
-        )
-    }
-
-    pendingQueueTrackForPlaylist?.let { targetTrack ->
-        AddToPlaylistPickerSheet(
-            track = targetTrack,
-            playlists = playlists,
-            onSelectPlaylist = { playlist -> onAddTrackToPlaylist(playlist, targetTrack) },
-            onCreateNewPlaylist = { showCreatePlaylistSheet = true },
-            onDismiss = { pendingQueueTrackForPlaylist = null }
         )
     }
 
     if (showAudioOutputSheet) {
         AudioOutputSheet(
             outputState = audioOutputState,
+            onSelectOutputDevice = onSelectOutputDevice,
             onStartCastDiscovery = onStartCastDiscovery,
             onStopCastDiscovery = onStopCastDiscovery,
             onSelectCastRoute = onSelectCastRoute,
@@ -1432,60 +1418,49 @@ private fun NowPlayingTransportControls(
 }
 
 /**
- * Píldora de salida de audio (`AudioManager`) con insignia gradiente Zune + nombre del dispositivo
- * Bluetooth/Audífonos/Altavoz conectado.
+ * Botón circular de solo ícono para la salida de audio activa (`AudioManager` / `MediaRouter`),
+ * que cambia dinámicamente según el dispositivo conectado (audífonos, parlante, vehículo, Cast o teléfono).
  */
 @Composable
-private fun AudioOutputPill(
+private fun AudioOutputIconButton(
     device: AudioOutputDeviceInfo,
+    surfaceColor: Color,
+    activeTint: Color,
     onClick: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
-    val pillColor = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        Color(0xFFF3F3F6)
-    }
+    val animConfig = LocalAnimationConfig.current
+    val isHighlightedRoute = device.isRemoteCast || device.type == AudioOutputType.CAST
+    val outputDescription = "${stringResource(R.string.content_desc_audio_output)}: ${device.name}"
 
     Surface(
         modifier = Modifier
-            .height(48.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick)
             .testTag("now_playing_audio_output_pill"),
         shape = CircleShape,
-        color = pillColor
+        color = if (isHighlightedRoute) zuneColors.softPink else surfaceColor
     ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(zuneColors.accentDiagonalGradient),
-                contentAlignment = Alignment.Center
-            ) {
+        Box(contentAlignment = Alignment.Center) {
+            AnimatedContent(
+                targetState = device.type,
+                transitionSpec = {
+                    if (animConfig.enabled) {
+                        fadeIn(animConfig.scaledTween(180)) togetherWith fadeOut(animConfig.scaledTween(140))
+                    } else {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    }
+                },
+                label = "audio_output_icon_transition"
+            ) { outputType ->
                 Icon(
-                    imageVector = audioOutputCompactIconFor(device.type),
-                    contentDescription = stringResource(R.string.content_desc_audio_output),
-                    tint = Color.White,
-                    modifier = Modifier.size(14.dp)
+                    imageVector = audioOutputCompactIconFor(outputType),
+                    contentDescription = outputDescription,
+                    tint = if (isHighlightedRoute) activeTint else MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-
-            Text(
-                text = device.name,
-                fontFamily = ZuneBodyFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 13.5.sp,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 175.dp)
-            )
         }
     }
 }

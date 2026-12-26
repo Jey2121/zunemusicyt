@@ -23,26 +23,36 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -80,15 +90,54 @@ class InnerTubeXStreamEngine @Inject constructor(
     @Volatile
     private var syncedDataSyncId: String = ""
 
+    private val anonymousVisitorMutex = Mutex()
+
+    @Volatile
+    private var anonymousVisitorData: String = ""
+
     /** Registro thread-safe de cabeceras exactas por URL/firma y por videoId. */
     private val headersByUrlKey = ConcurrentHashMap<String, Map<String, String>>()
     private val headersByVideoId = ConcurrentHashMap<String, Map<String, String>>()
+    private val urlKeysByVideoId = ConcurrentHashMap<String, MutableSet<String>>()
 
     private val probeOkHttpClient: OkHttpClient by lazy {
         sharedOkHttpClient.newBuilder()
-            .connectTimeout(4_000, TimeUnit.MILLISECONDS)
-            .readTimeout(4_500, TimeUnit.MILLISECONDS)
-            .writeTimeout(4_000, TimeUnit.MILLISECONDS)
+            .connectTimeout(PLAYER_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(PLAYER_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(PLAYER_WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(PLAYER_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    /**
+     * Cliente OkHttp dedicado exclusivamente a la extracción de streams (`/player`):
+     * - Comparte el `ConnectionPool` y HTTP/2 del singleton base.
+     * - Impone timeouts estrictos (4.5s / 5s) para failover inmediato entre nodos/clientes.
+     * - Omite deliberadamente `Cookie`, `Authorization` (`SAPISIDHASH`), `X-Goog-AuthUser`
+     *   y `X-Origin` en `/youtubei/v1/player` para evitar bloqueos y demoras de sesión.
+     */
+    private val playerExtractOkHttpClient: OkHttpClient by lazy {
+        sharedOkHttpClient.newBuilder()
+            .connectTimeout(PLAYER_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(PLAYER_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(PLAYER_WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(PLAYER_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val isPlayerEndpoint = request.url.encodedPath.contains("/youtubei/v1/player")
+                if (isPlayerEndpoint) {
+                    val anonymousRequest = request.newBuilder()
+                        .removeHeader("Cookie")
+                        .removeHeader("Authorization")
+                        .removeHeader("X-Goog-AuthUser")
+                        .removeHeader("X-Origin")
+                        .build()
+                    chain.proceed(anonymousRequest)
+                } else {
+                    chain.proceed(request)
+                }
+            }
             .build()
     }
 
@@ -151,6 +200,61 @@ class InnerTubeXStreamEngine @Inject constructor(
         )
     }
 
+    // Stack HTTP/InnerTube estrictamente anónimo para `/player` (desacoplado de la sesión del usuario)
+    private val playerExtractHttpClient: HttpClient by lazy {
+        HttpClient(OkHttp) {
+            engine {
+                preconfigured = playerExtractOkHttpClient
+            }
+            install(ContentNegotiation) {
+                json(jsonConfig)
+            }
+            install(HttpTimeout) {
+                connectTimeoutMillis = PLAYER_CONNECT_TIMEOUT_MS
+                requestTimeoutMillis = PLAYER_CALL_TIMEOUT_MS
+                socketTimeoutMillis = PLAYER_READ_TIMEOUT_MS
+            }
+        }
+    }
+
+    private val anonymousInnerTube: InnerTube by lazy {
+        InnerTube(httpClient = playerExtractHttpClient).apply {
+            val deviceLocale = Locale.getDefault()
+            locale = YouTubeLocale(
+                gl = deviceLocale.country.takeIf { it.length == 2 } ?: "US",
+                hl = deviceLocale.language.takeIf { it.length == 2 } ?: "es"
+            )
+            cookie = null
+            dataSyncId = null
+            useLoginForBrowse = false
+        }
+    }
+
+    private val anonymousCipherService: YouTubeCipherService by lazy {
+        YouTubeCipherService(httpClient = playerExtractHttpClient)
+    }
+
+    private val anonymousConfigParser: YtConfigParserImpl by lazy {
+        YtConfigParserImpl(
+            httpClient = playerExtractHttpClient,
+            innerTube = anonymousInnerTube,
+            cipherService = anonymousCipherService
+        )
+    }
+
+    private val anonymousFallbackStrategy: ContentAwareFallbackStrategy by lazy {
+        ContentAwareFallbackStrategy()
+    }
+
+    private val anonymousExtractor: InnerTubeExtractor by lazy {
+        InnerTubeExtractor(
+            configParser = anonymousConfigParser,
+            cipherService = anonymousCipherService,
+            innerTube = anonymousInnerTube,
+            fallbackStrategy = anonymousFallbackStrategy
+        )
+    }
+
     /**
      * Sincroniza la sesión autenticada completa del usuario (`SAPISID`, `SID`, `HSID`, `SSID`,
      * cabecera de cookies completa, `visitorData` y `dataSyncId`) con la instancia interna de
@@ -209,32 +313,38 @@ class InnerTubeXStreamEngine @Inject constructor(
             syncedSapisid = ""
             syncedVisitorData = ""
             syncedDataSyncId = ""
+            anonymousVisitorData = ""
             innerTube.cookie = null
             innerTube.visitorData = null
             innerTube.dataSyncId = null
             innerTube.useLoginForBrowse = false
+            anonymousInnerTube.cookie = null
+            anonymousInnerTube.visitorData = null
+            anonymousInnerTube.dataSyncId = null
+            anonymousInnerTube.useLoginForBrowse = false
             headersByUrlKey.clear()
             headersByVideoId.clear()
+            urlKeysByVideoId.clear()
         }
     }
 
     fun hasAuthenticatedSession(): Boolean {
-        return syncedCookie.isNotBlank() && syncedSapisid.isNotBlank()
+        return syncedCookie.isNotBlank() && resolveActiveSapisid(syncedCookie).isNotBlank()
     }
 
     fun getActiveVisitorData(): String = syncedVisitorData
 
     /**
      * Precalienta la configuración del reproductor y caché de cifrado de InnerTubeX en segundo plano,
-     * devolviendo el `visitorData` vigente para persistirlo cifrado si aún no estaba guardado.
+     * utilizando el extractor anónimo `/player` para que el primer toque sea instantáneo.
      */
     suspend fun prewarmIfNeeded(): String {
         val visitor = withContext(Dispatchers.IO) {
-            runCatching { ensureVisitorData() }.getOrDefault(syncedVisitorData)
+            runCatching { ensureAnonymousVisitorData() }.getOrDefault(anonymousVisitorData)
         }
         if (prewarmed.compareAndSet(false, true)) {
             withContext(Dispatchers.IO) {
-                runCatching { extractor.prewarm() }
+                runCatching { anonymousExtractor.prewarm() }
             }
         }
         return visitor
@@ -433,6 +543,54 @@ class InnerTubeXStreamEngine @Inject constructor(
                 operationName = if (subscribe) "subscribe($cleanChannelId)" else "unsubscribe($cleanChannelId)"
             )
             subscribe
+        }
+    }
+
+    /**
+     * Marca o quita "Me gusta" en una pista de la cuenta autenticada de YouTube Music
+     * mediante `youtubei/v1/like/like` o `youtubei/v1/like/removelike`.
+     */
+    suspend fun setVideoLikeStatus(
+        videoId: String,
+        liked: Boolean
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!hasAuthenticatedSession()) {
+                error("Inicia sesión con tu cuenta de YouTube Music para sincronizar Me gusta.")
+            }
+            ensureVisitorData()
+            val cleanVideoId = videoId.trim()
+            require(cleanVideoId.matches(YOUTUBE_VIDEO_ID_REGEX)) {
+                "videoId de YouTube Music inválido para like/removelike: $videoId"
+            }
+            val (hl, gl) = resolveWebRemixLocale()
+            val payloadJson = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", WEB_REMIX_CLIENT_NAME)
+                        put("clientVersion", WEB_REMIX_CLIENT_VERSION)
+                        put("hl", hl)
+                        put("gl", gl)
+                        val visitor = syncedVisitorData.trim()
+                        if (visitor.isNotBlank()) {
+                            put("visitorData", visitor)
+                        }
+                    }
+                }
+                putJsonObject("target") {
+                    put("videoId", cleanVideoId)
+                }
+            }.toString()
+
+            executeWebRemixPost(
+                url = if (liked) YT_MUSIC_LIKE_URL else YT_MUSIC_REMOVE_LIKE_URL,
+                payloadJson = payloadJson,
+                hl = hl,
+                gl = gl,
+                authenticated = true,
+                operationName = if (liked) "like($cleanVideoId)" else "removelike($cleanVideoId)"
+            )
+            liked
         }
     }
 
@@ -757,6 +915,49 @@ class InnerTubeXStreamEngine @Inject constructor(
                 limit = limit
             )
         }
+    }
+
+    /**
+     * Búsqueda rápida de una sola pasada (100% anónima, sin reintentos secuenciales) pensada para
+     * carreras concurrentes de resolución en paralelo (techo máximo 3000 ms):
+     * - `strictSongsOnly = true`: Nivel 1 (`MusicSong` / Topic, filtro oficial de canciones).
+     * - `strictSongsOnly = false`: Nivel 2 (audio oficial / video musical oficial).
+     */
+    suspend fun searchTracksSinglePass(
+        query: String,
+        strictSongsOnly: Boolean,
+        limit: Int = 10
+    ): List<Track> = withContext(Dispatchers.IO) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext emptyList()
+        runCatching {
+            val rawJson = executeWebRemixSearch(
+                query = cleanedQuery,
+                params = if (strictSongsOnly) SEARCH_PARAMS_SONGS else null,
+                authenticated = false
+            )
+            val parsed = InnerTubeOfficialSearchParser.parseSearchResponse(
+                rawJson = rawJson,
+                isStrictSongsFilter = strictSongsOnly
+            )
+            if (strictSongsOnly) {
+                InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
+                    query = cleanedQuery,
+                    strictSongsCandidates = parsed,
+                    topResultCandidates = emptyList(),
+                    limit = limit
+                )
+            } else {
+                InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
+                    query = cleanedQuery,
+                    strictSongsCandidates = emptyList(),
+                    topResultCandidates = parsed,
+                    limit = limit
+                )
+            }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+        }.getOrDefault(emptyList())
     }
 
     private fun executeSearchWithFallback(
@@ -1313,14 +1514,14 @@ class InnerTubeXStreamEngine @Inject constructor(
 
         if (authenticated) {
             val cookies = syncedCookie.trim()
-            val sapisid = syncedSapisid.ifBlank { extractCookieValue(cookies, "SAPISID") }
+            val sapisid = resolveActiveSapisid(cookies)
             if (cookies.isNotBlank()) {
                 requestBuilder.header("Cookie", cookies)
             }
+            requestBuilder.header("X-Origin", YT_MUSIC_ORIGIN)
             if (sapisid.isNotBlank()) {
                 buildSapisidHash(sapisid, YT_MUSIC_ORIGIN)?.let { authHeader ->
                     requestBuilder.header("Authorization", authHeader)
-                    requestBuilder.header("X-Origin", YT_MUSIC_ORIGIN)
                     requestBuilder.header("X-Goog-AuthUser", "0")
                 }
             }
@@ -1395,10 +1596,11 @@ class InnerTubeXStreamEngine @Inject constructor(
 
     /**
      * Resuelve dinámicamente el stream de audio directo para [videoId] utilizando InnerTubeX:
-     * - Valida la accesibilidad real con sonda HTTP de rango (`bytes=0-2047`) usando exactamente los
-     *   encabezados del cliente elegido.
-     * - Si un cliente devuelve HTTP 403/410 o cuerpo vacío, excluye su `profileId` y reintenta
-     *   inmediatamente con el siguiente cliente sano de `ContentAwareFallbackStrategy`.
+     * 1. **Siempre anónimo primero (`anonymousExtractor`)**: omite deliberadamente cookies,
+     *    `Authorization` (`SAPISIDHASH`) y `X-Goog-AuthUser` en `/player`, usando `visitorData`
+     *    limpio y timeouts estrictos (4.5s / 5s).
+     * 2. **Último recurso autenticado**: solo adjunta credenciales de sesión en `/player` si la
+     *    pista falla explícitamente por restricción de edad o contenido privado y existe sesión.
      */
     suspend fun extractDirectAudioStream(
         videoId: String,
@@ -1406,8 +1608,8 @@ class InnerTubeXStreamEngine @Inject constructor(
         qualityPreset: AudioQualityPreset = AudioQualityPreset.HIGH,
         forceAlternateFormat: Boolean = false
     ): Result<ResolvedAudioStream> = withContext(Dispatchers.IO) {
-        runCatching {
-            ensureVisitorData()
+        try {
+            ensureAnonymousVisitorData()
 
             val qualityPlan = buildQualityPlan(
                 preferOpus = preferOpus,
@@ -1421,68 +1623,140 @@ class InnerTubeXStreamEngine @Inject constructor(
                 allowProgressive = true
             )
 
-            val excludedProfiles = LinkedHashSet<String>()
-            var lastError: Throwable? = null
+            // 1. Extracción primaria 100% anónima (rápida, sin cookies ni SAPISIDHASH)
+            val anonymousResult = runExtractionAttempts(
+                targetExtractor = anonymousExtractor,
+                videoId = videoId,
+                qualityPlan = qualityPlan,
+                baseHints = baseHints,
+                includeSessionAuth = false
+            )
+            anonymousResult.getOrNull()?.let { return@withContext Result.success(it) }
 
-            for (attempt in 0 until MAX_EXTRACTION_ATTEMPTS) {
-                val targetQuality = qualityPlan[attempt.coerceAtMost(qualityPlan.lastIndex)]
-                val extracted = try {
-                    extractor.extract(
+            val anonymousError = anonymousResult.exceptionOrNull()
+            if (anonymousError is CancellationException) throw anonymousError
+
+            // 2. Último recurso: solo adjunta credenciales si el error es explícitamente edad/privado
+            if (hasAuthenticatedSession() && isAgeOrPrivateRestrictionError(anonymousError)) {
+                ensureVisitorData()
+                val authFallbackResult = runExtractionAttempts(
+                    targetExtractor = extractor,
+                    videoId = videoId,
+                    qualityPlan = qualityPlan,
+                    baseHints = baseHints,
+                    includeSessionAuth = true
+                )
+                authFallbackResult.getOrNull()?.let { return@withContext Result.success(it) }
+                val authError = authFallbackResult.exceptionOrNull()
+                if (authError is CancellationException) throw authError
+                return@withContext Result.failure(
+                    authError ?: anonymousError
+                        ?: IllegalStateException("InnerTubeX no pudo resolver un stream reproducible para $videoId")
+                )
+            }
+
+            Result.failure(
+                anonymousError
+                    ?: IllegalStateException("InnerTubeX no pudo resolver un stream reproducible para $videoId")
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private suspend fun runExtractionAttempts(
+        targetExtractor: InnerTubeExtractor,
+        videoId: String,
+        qualityPlan: List<AudioQuality>,
+        baseHints: ContentHints,
+        includeSessionAuth: Boolean
+    ): Result<ResolvedAudioStream> {
+        val excludedProfiles = LinkedHashSet<String>()
+        var lastError: Throwable? = null
+
+        for (attempt in 0 until MAX_EXTRACTION_ATTEMPTS) {
+            currentCoroutineContext().ensureActive()
+            val targetQuality = qualityPlan[attempt.coerceAtMost(qualityPlan.lastIndex)]
+            val extracted = try {
+                withTimeoutOrNull(PLAYER_CALL_TIMEOUT_MS + 500L) {
+                    targetExtractor.extract(
                         videoId,
                         baseHints,
                         excludedProfiles.toSet(),
                         targetQuality
                     )
-                } catch (t: Throwable) {
-                    lastError = t
-                    continue
-                } ?: continue
-
-                val streamUrl = extracted.audioUrl.trim()
-                if (streamUrl.isBlank()) {
-                    extracted.profileId?.takeIf { it.isNotBlank() }?.let { excludedProfiles += it }
+                } ?: run {
+                    lastError = IllegalStateException(
+                        "Timeout (${PLAYER_CALL_TIMEOUT_MS}ms) extrayendo stream de $videoId"
+                    )
                     continue
                 }
-
-                val effectiveHeaders = buildFinalHeadersForExtractedStream(
-                    extracted = extracted,
-                    streamUrl = streamUrl
-                )
-
-                // Comprueba que la URL y encabezados entregan audio real sin HTTP 403/410
-                val probeOk = probeStreamUrl(
-                    url = streamUrl,
-                    headers = effectiveHeaders,
-                    isHls = isHlsStream(streamUrl, extracted.mimeType)
-                )
-
-                if (probeOk) {
-                    val resolved = mapToResolvedAudioStream(
-                        videoId = videoId,
-                        extracted = extracted,
-                        effectiveHeaders = effectiveHeaders
-                    )
-                    registerResolvedHeaders(
-                        videoId = videoId,
-                        streamUrl = resolved.streamUrl,
-                        headers = effectiveHeaders
-                    )
-                    return@runCatching resolved
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+                if (!includeSessionAuth && isAgeOrPrivateRestrictionError(t)) {
+                    // Evita desperdiciar intentos anónimos adicionales cuando el video exige sesión
+                    break
                 }
-
-                // Cliente bloqueado o URL no alcanzable -> excluir este perfil y rotar al siguiente
-                val profile = extracted.profileId?.takeIf { it.isNotBlank() }
-                if (profile != null) {
-                    excludedProfiles += profile
-                }
-                lastError = IllegalStateException(
-                    "Stream candidato rechazado en sonda HTTP (cliente=${extracted.clientName})"
-                )
+                continue
             }
 
-            throw lastError
-                ?: IllegalStateException("InnerTubeX no pudo resolver un stream reproducible para $videoId")
+            val streamUrl = extracted.audioUrl.trim()
+            if (streamUrl.isBlank()) {
+                extracted.profileId?.takeIf { it.isNotBlank() }?.let { excludedProfiles += it }
+                continue
+            }
+
+            val effectiveHeaders = buildFinalHeadersForExtractedStream(
+                extracted = extracted,
+                streamUrl = streamUrl,
+                includeSessionAuth = includeSessionAuth
+            )
+
+            // Comprueba de forma cancelable que la URL y encabezados entreguen audio real sin 403/410
+            val probeOk = probeStreamUrl(
+                url = streamUrl,
+                headers = effectiveHeaders,
+                isHls = isHlsStream(streamUrl, extracted.mimeType)
+            )
+
+            if (probeOk) {
+                val resolved = mapToResolvedAudioStream(
+                    videoId = videoId,
+                    extracted = extracted,
+                    effectiveHeaders = effectiveHeaders
+                )
+                registerResolvedHeaders(
+                    videoId = videoId,
+                    streamUrl = resolved.streamUrl,
+                    headers = effectiveHeaders
+                )
+                return Result.success(resolved)
+            }
+
+            // Cliente bloqueado o URL no alcanzable -> excluir este perfil y rotar al siguiente
+            val profile = extracted.profileId?.takeIf { it.isNotBlank() }
+            if (profile != null) {
+                excludedProfiles += profile
+            }
+            lastError = IllegalStateException(
+                "Stream candidato rechazado en sonda HTTP (cliente=${extracted.clientName})"
+            )
         }
+
+        return Result.failure(
+            lastError
+                ?: IllegalStateException("InnerTubeX no pudo resolver un stream reproducible para $videoId")
+        )
+    }
+
+    private fun isAgeOrPrivateRestrictionError(error: Throwable?): Boolean {
+        val message = error?.message?.lowercase(Locale.ROOT).orEmpty()
+        if (message.isBlank()) return false
+        return AGE_OR_PRIVATE_MARKERS.any { marker -> marker in message }
     }
 
     /**
@@ -1500,32 +1774,77 @@ class InnerTubeXStreamEngine @Inject constructor(
             headersByVideoId[videoId] = snapshot
         }
         val urlKey = computeUrlLookupKey(streamUrl)
+        val trackedKeys = if (!videoId.isNullOrBlank()) {
+            urlKeysByVideoId.computeIfAbsent(videoId) { ConcurrentHashMap.newKeySet() }
+        } else {
+            null
+        }
         if (urlKey.isNotBlank()) {
             if (headersByUrlKey.size >= MAX_HEADER_CACHE_ENTRIES) {
                 headersByUrlKey.clear()
+                urlKeysByVideoId.clear()
             }
             headersByUrlKey[urlKey] = snapshot
+            trackedKeys?.add(urlKey)
         }
         headersByUrlKey[streamUrl] = snapshot
+        trackedKeys?.add(streamUrl)
     }
 
     /**
      * Busca las cabeceras exactas emitidas por InnerTubeX para una URL o `videoId` dado.
+     * Si [includeSessionAuth] es `false`, elimina cualquier credencial de sesión almacenada
+     * previamente (por ejemplo tras un respaldo puntual por restricción de edad).
      */
-    fun lookupResolvedHeaders(url: String, videoId: String? = null): Map<String, String>? {
-        headersByUrlKey[url]?.let { return it }
-        val key = computeUrlLookupKey(url)
-        if (key.isNotBlank()) {
-            headersByUrlKey[key]?.let { return it }
-        }
-        if (!videoId.isNullOrBlank()) {
-            headersByVideoId[videoId]?.let { return it }
-        }
-        return null
+    fun lookupResolvedHeaders(
+        url: String,
+        videoId: String? = null,
+        includeSessionAuth: Boolean = false
+    ): Map<String, String>? {
+        val raw = headersByUrlKey[url]
+            ?: computeUrlLookupKey(url).takeIf { it.isNotBlank() }?.let { headersByUrlKey[it] }
+            ?: videoId?.takeIf { it.isNotBlank() }?.let { headersByVideoId[it] }
+            ?: return null
+        if (includeSessionAuth) return raw
+        return LinkedHashMap(raw).also(::stripSessionAuthHeaders)
     }
 
     fun clearCachedHeadersForVideo(videoId: String) {
         headersByVideoId.remove(videoId)
+        urlKeysByVideoId.remove(videoId)?.forEach { key ->
+            headersByUrlKey.remove(key)
+        }
+    }
+
+    private fun stripSessionAuthHeaders(headers: MutableMap<String, String>) {
+        headers.keys.removeAll { key ->
+            key.equals("Cookie", ignoreCase = true) ||
+                key.equals("Authorization", ignoreCase = true) ||
+                key.equals("X-Goog-AuthUser", ignoreCase = true) ||
+                key.equals("X-Origin", ignoreCase = true)
+        }
+    }
+
+    private suspend fun ensureAnonymousVisitorData(): String {
+        if (anonymousVisitorData.isNotBlank()) return anonymousVisitorData
+        return anonymousVisitorMutex.withLock {
+            if (anonymousVisitorData.isNotBlank()) return@withLock anonymousVisitorData
+            val existing = anonymousInnerTube.visitorData?.trim().orEmpty()
+            if (existing.isNotBlank()) {
+                anonymousVisitorData = existing
+                return@withLock existing
+            }
+            val fetched = withTimeoutOrNull(PLAYER_CALL_TIMEOUT_MS) {
+                runCatching {
+                    anonymousInnerTube.fetchFreshVisitorData()
+                }.getOrNull()?.trim().orEmpty()
+            }.orEmpty()
+            if (fetched.isNotBlank()) {
+                anonymousVisitorData = fetched
+                anonymousInnerTube.visitorData = fetched
+            }
+            anonymousVisitorData
+        }
     }
 
     private suspend fun ensureVisitorData(): String {
@@ -1537,9 +1856,11 @@ class InnerTubeXStreamEngine @Inject constructor(
                 syncedVisitorData = existing
                 return@withLock existing
             }
-            val fetched = runCatching {
-                innerTube.fetchFreshVisitorData()
-            }.getOrNull()?.trim().orEmpty()
+            val fetched = withTimeoutOrNull(PLAYER_CALL_TIMEOUT_MS) {
+                runCatching {
+                    innerTube.fetchFreshVisitorData()
+                }.getOrNull()?.trim().orEmpty()
+            }.orEmpty()
             if (fetched.isNotBlank()) {
                 syncedVisitorData = fetched
                 innerTube.visitorData = fetched
@@ -1569,25 +1890,31 @@ class InnerTubeXStreamEngine @Inject constructor(
             AudioQualityPreset.LOW -> listOf(AudioQuality.LOW, AudioQuality.MP4, AudioQuality.AUTO)
             // Normal (~128 kbps): prioriza M4A/AAC estándar (itag 140 ~128 kbps) antes de escalar
             AudioQualityPreset.NORMAL -> listOf(AudioQuality.MP4, AudioQuality.AUTO, AudioQuality.LOW)
-            // Alta: prioriza el mayor bitrate disponible (OPUS 160k / AAC 256k según códec preferido)
+            // Alta equilibrada de bajo retardo: prioriza stream-friendly Opus/WebM (~128-160k) o AAC/M4A (~128k)
             AudioQualityPreset.HIGH -> if (preferOpus) {
-                listOf(AudioQuality.HIGH, AudioQuality.AUTO, AudioQuality.MP4)
+                listOf(AudioQuality.AUTO, AudioQuality.HIGH, AudioQuality.MP4)
             } else {
-                listOf(AudioQuality.MP4, AudioQuality.HIGH, AudioQuality.AUTO)
+                listOf(AudioQuality.MP4, AudioQuality.AUTO, AudioQuality.HIGH)
             }
         }
     }
 
     private fun buildFinalHeadersForExtractedStream(
         extracted: ExtractedStream,
-        streamUrl: String
+        streamUrl: String,
+        includeSessionAuth: Boolean = false
     ): Map<String, String> {
         val merged = LinkedHashMap<String, String>()
-        // 1. Preserva íntegras todas las cabeceras generadas por InnerTubeX para este cliente exacto
+        // 1. Preserva íntegras las cabeceras técnicas emitidas por InnerTubeX
         extracted.headers.forEach { (k, v) ->
             if (k.isNotBlank() && v.isNotBlank()) {
                 merged[k] = v
             }
+        }
+
+        // 2. Desacoplamiento estricto: elimina credenciales de sesión salvo último recurso edad/privado
+        if (!includeSessionAuth) {
+            stripSessionAuthHeaders(merged)
         }
 
         val parsed = runCatching { Uri.parse(streamUrl) }.getOrNull()
@@ -1628,8 +1955,8 @@ class InnerTubeXStreamEngine @Inject constructor(
             }
         }
 
-        // Adjunta visitorData si está disponible y no fue establecido ya por el extractor
-        val visitor = syncedVisitorData
+        // Adjunta visitorData limpio (anónimo por defecto) si está disponible
+        val visitor = if (includeSessionAuth) syncedVisitorData else anonymousVisitorData
         if (visitor.isNotBlank() &&
             (isYouTubeHost || isGoogleVideo) &&
             !merged.keys.any { it.equals("X-Goog-Visitor-Id", ignoreCase = true) }
@@ -1637,8 +1964,8 @@ class InnerTubeXStreamEngine @Inject constructor(
             merged["X-Goog-Visitor-Id"] = visitor
         }
 
-        // Adjunta Cookie + SAPISIDHASH en peticiones de sesión web de YouTube / YouTube Music
-        if (isWebClient && isYouTubeHost) {
+        // Adjunta Cookie + SAPISIDHASH únicamente cuando includeSessionAuth = true (edad/privado)
+        if (includeSessionAuth && isWebClient && isYouTubeHost) {
             val origin = if (host.contains("music.youtube.com")) YT_MUSIC_ORIGIN else YT_WEB_ORIGIN
             attachSessionAuthHeadersIfMissing(merged, origin)
         }
@@ -1654,7 +1981,7 @@ class InnerTubeXStreamEngine @Inject constructor(
         if (cookies.isNotBlank() && !headers.keys.any { it.equals("Cookie", ignoreCase = true) }) {
             headers["Cookie"] = cookies
         }
-        val sapisid = syncedSapisid.ifBlank { extractCookieValue(cookies, "SAPISID") }
+        val sapisid = resolveActiveSapisid(cookies)
         if (sapisid.isNotBlank() && !headers.keys.any { it.equals("Authorization", ignoreCase = true) }) {
             buildSapisidHash(sapisid, origin)?.let { auth ->
                 headers["Authorization"] = auth
@@ -1711,33 +2038,42 @@ class InnerTubeXStreamEngine @Inject constructor(
         )
     }
 
-    private fun probeStreamUrl(
+    private suspend fun probeStreamUrl(
         url: String,
         headers: Map<String, String>,
         isHls: Boolean
-    ): Boolean {
-        return runCatching {
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .get()
+    ): Boolean = suspendCancellableCoroutine { cont ->
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .get()
 
-            if (!isHls) {
-                reqBuilder.header("Range", "bytes=0-2047")
+        if (!isHls) {
+            reqBuilder.header("Range", "bytes=0-2047")
+        }
+
+        headers.forEach { (name, value) ->
+            reqBuilder.header(name, value)
+        }
+
+        val call = probeOkHttpClient.newCall(reqBuilder.build())
+        cont.invokeOnCancellation { call.cancel() }
+
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resume(false)
             }
 
-            headers.forEach { (name, value) ->
-                reqBuilder.header(name, value)
+            override fun onResponse(call: Call, response: Response) {
+                val ok = response.use { res ->
+                    val statusOk = res.code == 200 || res.code == 206
+                    if (!statusOk) return@use false
+                    val contentLength = res.body.contentLength()
+                    if (contentLength == 0L) return@use false
+                    runCatching { res.body.byteStream().read() >= 0 }.getOrDefault(false)
+                }
+                if (cont.isActive) cont.resume(ok)
             }
-
-            probeOkHttpClient.newCall(reqBuilder.build()).execute().use { response ->
-                val statusOk = response.code == 200 || response.code == 206
-                if (!statusOk) return@runCatching false
-                val contentLength = response.body.contentLength()
-                if (contentLength == 0L) return@runCatching false
-                val firstByte = response.body.byteStream().read()
-                firstByte >= 0
-            }
-        }.getOrDefault(false)
+        })
     }
 
     private fun isHlsStream(url: String, mimeType: String?): Boolean {
@@ -1808,6 +2144,13 @@ class InnerTubeXStreamEngine @Inject constructor(
         else -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0"
     }
 
+    private fun resolveActiveSapisid(rawCookies: String): String {
+        return syncedSapisid
+            .ifBlank { extractCookieValue(rawCookies, "SAPISID") }
+            .ifBlank { extractCookieValue(rawCookies, "__Secure-3PAPISID") }
+            .ifBlank { extractCookieValue(rawCookies, "__Secure-1PAPISID") }
+    }
+
     private fun extractCookieValue(rawCookies: String, key: String): String {
         if (rawCookies.isBlank()) return ""
         return rawCookies.split(';')
@@ -1831,8 +2174,28 @@ class InnerTubeXStreamEngine @Inject constructor(
     }
 
     companion object {
-        private const val MAX_EXTRACTION_ATTEMPTS = 3
+        private const val MAX_EXTRACTION_ATTEMPTS = 2
         private const val MAX_HEADER_CACHE_ENTRIES = 128
+        private const val PLAYER_CONNECT_TIMEOUT_MS = 4_000L
+        private const val PLAYER_READ_TIMEOUT_MS = 4_500L
+        private const val PLAYER_WRITE_TIMEOUT_MS = 4_000L
+        private const val PLAYER_CALL_TIMEOUT_MS = 4_800L
+        private val AGE_OR_PRIVATE_MARKERS = listOf(
+            "age_check",
+            "age-restricted",
+            "age restricted",
+            "confirm your age",
+            "login_required",
+            "sign in to confirm",
+            "private video",
+            "this video is private",
+            "members-only",
+            "members only",
+            "contenido privado",
+            "restriccion de edad",
+            "restricción de edad",
+            "inicia sesion para confirmar"
+        )
         private const val YT_WEB_ORIGIN = "https://www.youtube.com"
         private const val YT_MUSIC_ORIGIN = "https://music.youtube.com"
         private const val YT_MUSIC_BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
@@ -1840,6 +2203,9 @@ class InnerTubeXStreamEngine @Inject constructor(
         private const val YT_MUSIC_NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
         private const val YT_MUSIC_SUBSCRIBE_URL = "https://music.youtube.com/youtubei/v1/subscription/subscribe?prettyPrint=false"
         private const val YT_MUSIC_UNSUBSCRIBE_URL = "https://music.youtube.com/youtubei/v1/subscription/unsubscribe?prettyPrint=false"
+        private const val YT_MUSIC_LIKE_URL = "https://music.youtube.com/youtubei/v1/like/like?prettyPrint=false"
+        private const val YT_MUSIC_REMOVE_LIKE_URL = "https://music.youtube.com/youtubei/v1/like/removelike?prettyPrint=false"
+        private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
         private const val SEARCH_PARAMS_SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
         private const val SEARCH_PARAMS_SONGS_ALT = "EgWKAQIIAQ=="
         private const val SEARCH_PARAMS_PLAYLISTS = "EgWKAQIoAWoKEAkQBRAKEAMQBA=="

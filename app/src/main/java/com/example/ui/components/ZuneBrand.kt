@@ -11,7 +11,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -122,6 +124,143 @@ fun ZuneLogoMark(
 
         drawPath(path = primaryRibbonPath, brush = brush, style = strokeStyle)
         drawPath(path = secondaryRibbonPath, brush = brush, style = strokeStyle)
+    }
+}
+
+/**
+ * Ícono vectorial de barras de ecualizador de Deezer con gradiente horizontal
+ * de magenta (`#EC008C`) a naranja (`#F7941D`) para la fila de cuentas en Configuración.
+ */
+@Composable
+fun DeezerEqualizerMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 24.dp,
+    monochromeColor: Color? = null
+) {
+    val description = stringResource(R.string.content_desc_deezer_logo)
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .semantics { contentDescription = description }
+    ) {
+        val w = this.size.width
+        val h = this.size.height
+        val minDim = minOf(w, h)
+        val originX = (w - minDim) / 2f
+        val originY = (h - minDim) / 2f
+
+        val barHeights = floatArrayOf(0.36f, 0.62f, 0.90f, 0.54f)
+        val barCount = barHeights.size
+        val horizontalInset = minDim * 0.08f
+        val usableWidth = minDim - horizontalInset * 2f
+        val gap = usableWidth * 0.12f
+        val barWidth = (usableWidth - gap * (barCount - 1)) / barCount
+        val maxBarHeight = minDim * 0.78f
+        val baselineY = originY + minDim * 0.89f
+        val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+        val brush: Brush = if (monochromeColor != null) {
+            SolidColor(monochromeColor)
+        } else {
+            Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.00f to ZuneBrandMagenta,
+                    0.50f to ZuneBrandCoral,
+                    1.00f to Color(0xFFF7941D)
+                ),
+                start = Offset(originX + horizontalInset, baselineY),
+                end = Offset(originX + minDim - horizontalInset, originY + minDim * 0.14f)
+            )
+        }
+
+        for (index in 0 until barCount) {
+            val barH = (maxBarHeight * barHeights[index]).coerceAtLeast(barWidth)
+            val left = originX + horizontalInset + index * (barWidth + gap)
+            val top = baselineY - barH
+            drawRoundRect(
+                brush = brush,
+                topLeft = Offset(left, top),
+                size = Size(barWidth, barH),
+                cornerRadius = corner
+            )
+        }
+    }
+}
+
+private val SpotifyBrandGreen = Color(0xFF1DB954)
+private val SpotifyWaveInk = Color(0xFF121212)
+
+/**
+ * Ícono vectorial de Spotify (círculo verde `#1DB954` con tres ondas curvas)
+ * para el importador público de playlists en Configuración.
+ */
+@Composable
+fun SpotifyLogoMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    circleColor: Color = SpotifyBrandGreen,
+    waveColor: Color = SpotifyWaveInk
+) {
+    val description = stringResource(R.string.content_desc_spotify_logo)
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .semantics { contentDescription = description }
+    ) {
+        val minDim = minOf(this.size.width, this.size.height)
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        val radius = minDim / 2f
+
+        drawCircle(
+            color = circleColor,
+            radius = radius,
+            center = Offset(cx, cy)
+        )
+
+        val arcTop = Path().apply {
+            moveTo(cx - radius * 0.56f, cy - radius * 0.24f)
+            quadraticTo(
+                cx + radius * 0.04f,
+                cy - radius * 0.44f,
+                cx + radius * 0.58f,
+                cy - radius * 0.14f
+            )
+        }
+        val arcMid = Path().apply {
+            moveTo(cx - radius * 0.48f, cy + radius * 0.06f)
+            quadraticTo(
+                cx + radius * 0.03f,
+                cy - radius * 0.11f,
+                cx + radius * 0.50f,
+                cy + radius * 0.15f
+            )
+        }
+        val arcBot = Path().apply {
+            moveTo(cx - radius * 0.40f, cy + radius * 0.34f)
+            quadraticTo(
+                cx + radius * 0.02f,
+                cy + radius * 0.20f,
+                cx + radius * 0.42f,
+                cy + radius * 0.40f
+            )
+        }
+
+        drawPath(
+            path = arcTop,
+            color = waveColor,
+            style = Stroke(width = radius * 0.19f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = arcMid,
+            color = waveColor,
+            style = Stroke(width = radius * 0.16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = arcBot,
+            color = waveColor,
+            style = Stroke(width = radius * 0.135f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
     }
 }
 

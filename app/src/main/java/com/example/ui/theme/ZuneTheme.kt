@@ -101,6 +101,9 @@ object ZunePalette {
     val Gray = Color(0xFF939598)
     val SoftPink = Color(0xFFFFF0F5)
     val DeepMagenta = Color(0xFFB8006D)
+    val PlayGradientStart = Color(0xFFFF007A)
+    val PlayGradientEnd = Color(0xFFFF8A00)
+    val PlaylistAccentMagenta = Color(0xFFFF2D7A)
 
     // Tema Claro (editorial blanco puro)
     val LightBackground = Color(0xFFFFFFFF)
@@ -156,7 +159,7 @@ data class ZuneExtendedColors(
 )
 
 val LocalZuneColors = staticCompositionLocalOf {
-    buildExtendedColors(ZuneThemeMode.LIGHT, ZuneAccentColor.MAGENTA)
+    buildExtendedColors(ZuneThemeMode.AMOLED, ZuneAccentColor.MAGENTA)
 }
 
 /**
@@ -610,7 +613,7 @@ object ZuneTheme {
 
 @Composable
 fun ZuneTheme(
-    themeMode: ZuneThemeMode = ZuneThemeMode.LIGHT,
+    themeMode: ZuneThemeMode = ZuneThemeMode.AMOLED,
     accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
     animationsEnabled: Boolean = true,
     animationSpeedMultiplier: Float = 1.0f,

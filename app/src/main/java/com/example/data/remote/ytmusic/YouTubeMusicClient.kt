@@ -1,11 +1,14 @@
 package com.example.data.remote.ytmusic
 
 import android.net.Uri
+import android.util.Log
 import android.webkit.CookieManager
+import com.example.data.cache.BoundedLruCache
 import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.YouTubeAuthCookies
 import com.example.data.local.preferences.ZunePreferencesDataStore
 import com.example.data.local.preferences.ZuneUserPreferences
+import com.example.di.runCatchingCancellable
 import com.example.domain.model.AudioFormat
 import com.example.domain.model.ResolvedAudioStream
 import com.example.domain.model.SponsorSegment
@@ -25,10 +28,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
@@ -59,9 +64,9 @@ import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -129,6 +134,9 @@ class YouTubeMusicClient @Inject constructor(
     private var cachedVisitorData: String = ""
 
     @Volatile
+    private var cachedAnonymousVisitorData: String = ""
+
+    @Volatile
     private var cachedDataSyncId: String = ""
 
     @Volatile
@@ -141,13 +149,26 @@ class YouTubeMusicClient @Inject constructor(
     private var hasPersistedAuthSession: Boolean = false
 
     private val backgroundScope = CoroutineScope(SupervisorJob() + ioDispatcher)
-    private val sponsorSegmentsCache = ConcurrentHashMap<String, List<SponsorSegment>>()
+    private val sponsorSegmentsCache = BoundedLruCache<String, List<SponsorSegment>>(MAX_SPONSOR_CACHE_ENTRIES)
+
+    /**
+     * Libera cachés auxiliares no esenciales en memoria ante eventos de baja memoria sin afectar
+     * las credenciales de sesión ni la reproducción activa.
+     */
+    fun trimMemory(aggressive: Boolean = false) {
+        if (aggressive) {
+            sponsorSegmentsCache.clear()
+        } else {
+            sponsorSegmentsCache.trimToSize(MAX_SPONSOR_CACHE_ENTRIES / 2)
+        }
+    }
 
     private val probeOkHttpClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
             .connectTimeout(3_500, TimeUnit.MILLISECONDS)
             .readTimeout(3_500, TimeUnit.MILLISECONDS)
             .writeTimeout(3_500, TimeUnit.MILLISECONDS)
+            .callTimeout(4_500, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -223,7 +244,9 @@ class YouTubeMusicClient @Inject constructor(
      * una sesión autenticada lista para sincronizar biblioteca y playlists online.
      */
     suspend fun restorePersistedSession(): Boolean = withContext(ioDispatcher) {
-        val prefs = runCatching { preferencesDataStore.preferencesFlow.first() }.getOrNull()
+        val prefs = runCatchingCancellable { preferencesDataStore.preferencesFlow.first() }
+            .onFailure { Log.w("YouTubeMusicClient", "Error leyendo preferencias de sesión: ${it.message}") }
+            .getOrNull()
             ?: return@withContext false
 
         applyPersistedSessionSnapshot(prefs, hydrateWebViewCookieManager = prefs.hasPersistedYouTubeSession)
@@ -232,22 +255,23 @@ class YouTubeMusicClient @Inject constructor(
             return@withContext false
         }
 
-        // Asegura que visitorData esté inicializado y persistido cifrado para futuros arranques
-        val activeVisitor = innerTubeXStreamEngine.prewarmIfNeeded()
-        if (activeVisitor.isNotBlank() && prefs.visitorData.isBlank()) {
-            cachedVisitorData = activeVisitor
-            runCatching { preferencesDataStore.updateVisitorData(activeVisitor) }
+        // Precalienta el visitorData anónimo de /player sin mezclarlo con el visitorData autenticado
+        val anonymousVisitor = innerTubeXStreamEngine.prewarmIfNeeded()
+        if (anonymousVisitor.isNotBlank()) {
+            cachedAnonymousVisitorData = anonymousVisitor
         }
 
         // Completa metadatos de cuenta (nombre, correo, avatar) si faltaran tras captura rápida
         if (prefs.userName.isBlank() || prefs.userName == "Usuario Zune" || prefs.userAvatarUrl.isBlank()) {
             innerTubeXStreamEngine.fetchAuthenticatedAccountProfile().getOrNull()?.let { profile ->
-                runCatching {
+                runCatchingCancellable {
                     preferencesDataStore.updateUserProfileIfMissing(
                         userName = profile.name,
                         userEmail = profile.email,
                         userAvatarUrl = profile.avatarUrl
                     )
+                }.onFailure {
+                    Log.w("YouTubeMusicClient", "Error actualizando perfil de cuenta: ${it.message}")
                 }
             }
         }
@@ -326,6 +350,22 @@ class YouTubeMusicClient @Inject constructor(
         innerTubeXStreamEngine.setArtistSubscription(
             channelId = channelId,
             subscribe = subscribe
+        ).also {
+            persistActiveVisitorDataIfNeeded()
+        }
+    }
+
+    /**
+     * Sincroniza "Me gusta" / "Ya no me gusta" en la cuenta autenticada de YouTube Music.
+     */
+    suspend fun setVideoLikeStatus(
+        videoId: String,
+        liked: Boolean
+    ): Result<Boolean> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.setVideoLikeStatus(
+            videoId = videoId,
+            liked = liked
         ).also {
             persistActiveVisitorDataIfNeeded()
         }
@@ -435,10 +475,10 @@ class YouTubeMusicClient @Inject constructor(
      */
     suspend fun prewarmStreamEngine() {
         refreshAuthSnapshotIfEmpty()
-        val visitor = innerTubeXStreamEngine.prewarmIfNeeded()
-        if (visitor.isNotBlank() && cachedVisitorData.isBlank()) {
-            cachedVisitorData = visitor
-            runCatching { preferencesDataStore.updateVisitorData(visitor) }
+        // Mantiene el visitorData anónimo de /player strictly en memoria, separado de la sesión autenticada
+        val anonymousVisitor = innerTubeXStreamEngine.prewarmIfNeeded()
+        if (anonymousVisitor.isNotBlank()) {
+            cachedAnonymousVisitorData = anonymousVisitor
         }
     }
 
@@ -530,20 +570,19 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     private suspend fun persistActiveVisitorDataIfNeeded() {
+        if (!hasPersistedAuthSession) return
         val activeVisitor = innerTubeXStreamEngine.getActiveVisitorData()
-        if (activeVisitor.isNotBlank() && activeVisitor != cachedVisitorData) {
+        if (activeVisitor.isNotBlank() &&
+            activeVisitor != cachedAnonymousVisitorData &&
+            activeVisitor != cachedVisitorData
+        ) {
             cachedVisitorData = activeVisitor
-            runCatching { preferencesDataStore.updateVisitorData(activeVisitor) }
+            runCatchingCancellable { preferencesDataStore.updateVisitorData(activeVisitor) }
+                .onFailure { Log.w("YouTubeMusicClient", "Error persistiendo visitorData: ${it.message}") }
         }
     }
 
-    /**
-     * Crea un [OkHttpClient] dedicado para `OkHttpDataSource.Factory` en Media3/ExoPlayer.
-     * Prioriza las cabeceras exactas emitidas por InnerTubeX (ya adjuntadas en el `DataSpec` o
-     * registradas para la URL/redirección) y completa cualquier cabecera faltante coherente con
-     * el parámetro `c=` del stream para evitar errores HTTP 403 y cortes de audio.
-     */
-    fun createPlaybackOkHttpClient(): OkHttpClient {
+    private val sharedPlaybackOkHttpClient: OkHttpClient by lazy {
         val playbackHeaderInterceptor = Interceptor { chain ->
             val original = chain.request()
             val urlStr = original.url.toString()
@@ -561,10 +600,12 @@ class YouTubeMusicClient @Inject constructor(
             chain.proceed(builder.build())
         }
 
-        return okHttpClient.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(35, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+        // Deriva del OkHttpClient singleton inyectado para compartir ConnectionPool y HTTP/2
+        okHttpClient.newBuilder()
+            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -573,16 +614,38 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     /**
+     * Devuelve la instancia única de [OkHttpClient] para `OkHttpDataSource.Factory` en
+     * Media3/ExoPlayer, compartiendo el [okhttp3.ConnectionPool] y soporte HTTP/2 del cliente base
+     * para reutilizar conexiones TLS/TCP abiertas entre canciones.
+     */
+    fun createPlaybackOkHttpClient(): OkHttpClient = sharedPlaybackOkHttpClient
+
+    private val anonymousPlayerDownloaderClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
+            .connectTimeout(4_500L, TimeUnit.MILLISECONDS)
+            .readTimeout(4_500L, TimeUnit.MILLISECONDS)
+            .writeTimeout(4_500L, TimeUnit.MILLISECONDS)
+            .callTimeout(5_000L, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    /**
      * Calcula las cabeceras HTTP exactas requeridas por una URL de reproducción de YouTube Music
-     * o de su CDN (`googlevideo.com`). Prioriza las cabeceras exactas generadas por InnerTubeX
-     * para la URL/videoId y alinea `User-Agent`, `Origin`, `Referer` y sesión autenticada (`Cookie`
-     * / `SAPISIDHASH`) para evitar bloqueos o errores HTTP 403.
+     * o de su CDN (`googlevideo.com`). Omite deliberadamente credenciales de sesión salvo que
+     * [includeSessionAuth] sea explícitamente `true` (p.ej. último recurso para edad/privado).
      */
     fun buildPlaybackHeadersForUrl(
         url: String,
-        videoId: String? = null
+        videoId: String? = null,
+        includeSessionAuth: Boolean = false
     ): Map<String, String> {
-        innerTubeXStreamEngine.lookupResolvedHeaders(url = url, videoId = videoId)
+        innerTubeXStreamEngine.lookupResolvedHeaders(
+            url = url,
+            videoId = videoId,
+            includeSessionAuth = includeSessionAuth
+        )
             ?.takeIf { it.isNotEmpty() }
             ?.let { return LinkedHashMap(it) }
 
@@ -621,7 +684,7 @@ class YouTubeMusicClient @Inject constructor(
             headers["Referer"] = "$origin/"
         }
 
-        if (isYouTubeHost && isWebClient) {
+        if (includeSessionAuth && isYouTubeHost && isWebClient) {
             attachSessionAuthHeaders(
                 targetHeaders = headers,
                 origin = if (host.contains("music.youtube.com")) YT_MUSIC_ORIGIN else YT_WEB_ORIGIN
@@ -632,13 +695,15 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     /**
-     * Garantiza una inicialización única y thread-safe de NewPipeExtractor con soporte de sesión.
+     * Garantiza una inicialización única y thread-safe de NewPipeExtractor con cliente de datos
+     * separado del cliente anónimo de timeouts cortos (4.5s/5s) usado en `/youtubei/v1/player`.
      */
     private fun ensureInitialized() {
         if (isInitialized.compareAndSet(false, true)) {
             NewPipe.init(
                 OkHttpNewPipeDownloader(
                     client = okHttpClient,
+                    playerClient = anonymousPlayerDownloaderClient,
                     authHeadersProvider = { origin ->
                         buildMap { attachSessionAuthHeaders(this, origin) }
                     }
@@ -670,9 +735,11 @@ class YouTubeMusicClient @Inject constructor(
             return
         }
 
-        runCatching {
+        runCatchingCancellable {
             val prefs = preferencesDataStore.preferencesFlow.first()
             applyPersistedSessionSnapshot(prefs, hydrateWebViewCookieManager = false)
+        }.onFailure {
+            Log.w("YouTubeMusicClient", "Error refrescando snapshot de sesión: ${it.message}")
         }
     }
 
@@ -688,7 +755,10 @@ class YouTubeMusicClient @Inject constructor(
         if (visitor.isNotBlank()) {
             targetHeaders["X-Goog-Visitor-Id"] = visitor
         }
-        val sapisid = cachedSapisid.ifBlank { extractCookieValue(cookies, "SAPISID") }
+        val sapisid = cachedSapisid
+            .ifBlank { extractCookieValue(cookies, "SAPISID") }
+            .ifBlank { extractCookieValue(cookies, "__Secure-3PAPISID") }
+            .ifBlank { extractCookieValue(cookies, "__Secure-1PAPISID") }
         if (sapisid.isNotBlank()) {
             buildSapisidHash(sapisid, origin)?.let { auth ->
                 targetHeaders["Authorization"] = auth
@@ -958,21 +1028,74 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     /**
-     * Extrae la URL directa verificada del mejor stream de audio estéreo sin anuncios:
-     * 1. Motor primario: **InnerTubeX** (`InnerTubeXStreamEngine`) con descifrado QuackJS,
-     *    sincronización de sesión autenticada, rotación multi-cliente anti-403 y cabeceras exactas.
-     * 2. Motor de respaldo automático: **NewPipeExtractor v0.27.1** con sonda HTTP de rango si
-     *    InnerTubeX no devuelve un stream alcanzable.
-     * 3. Consulta SponsorBlock en paralelo con ventana de gracia de 250 ms para no retrasar el inicio.
+     * Nivel 1 (en paralelo): Pista oficial de álbum (`MusicSong` / Topic) vía InnerTube anónimo.
+     */
+    suspend fun searchTier1AlbumSongs(query: String, limit: Int = 10): List<Track> =
+        withContext(ioDispatcher) {
+            innerTubeXStreamEngine.searchTracksSinglePass(
+                query = query,
+                strictSongsOnly = true,
+                limit = limit
+            )
+        }
+
+    /**
+     * Nivel 2 (en paralelo): Audio oficial o video musical oficial (`Official Audio`) vía InnerTube anónimo.
+     */
+    suspend fun searchTier2OfficialAudio(query: String, limit: Int = 10): List<Track> =
+        withContext(ioDispatcher) {
+            innerTubeXStreamEngine.searchTracksSinglePass(
+                query = query,
+                strictSongsOnly = false,
+                limit = limit
+            )
+        }
+
+    /**
+     * Nivel 3 (en paralelo): Enlace público alternativo de YouTube sin inicio de sesión (NewPipe).
+     */
+    suspend fun searchTier3PublicYouTube(query: String, limit: Int = 10): List<Track> =
+        withContext(ioDispatcher) {
+            val cleanedQuery = query.trim()
+            if (cleanedQuery.isEmpty()) return@withContext emptyList()
+            runCatching {
+                ensureInitialized()
+                val youtubeService = ServiceList.YouTube
+                val queryHandler = youtubeService.searchQHFactory.fromQuery(
+                    cleanedQuery,
+                    listOf(YoutubeSearchQueryHandlerFactory.MUSIC_VIDEOS),
+                    ""
+                )
+                val searchInfo = SearchInfo.getInfo(youtubeService, queryHandler)
+                searchInfo.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .filter { item ->
+                        (item.streamType == StreamType.AUDIO_STREAM || item.streamType == StreamType.VIDEO_STREAM) &&
+                            item.duration > 0L && !item.url.isNullOrBlank()
+                    }
+                    .mapNotNull { item -> mapSearchItemToTrack(item) }
+                    .distinctBy { it.id }
+                    .take(limit)
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+            }.getOrDefault(emptyList())
+        }
+
+    /**
+     * Extrae la URL directa verificada del mejor stream de audio estéreo sin anuncios lanzando en
+     * paralelo **InnerTubeX** y **NewPipeExtractor** (respaldo público sin login) bajo un límite
+     * estricto (`timeoutMs`, por defecto 3000 ms). El primer stream válido gana y cancela de inmediato
+     * la otra rama.
      */
     suspend fun resolveDirectAudioStream(
         videoIdOrUrl: String,
         preferOpus: Boolean = true,
         includeSponsorSegments: Boolean = true,
         forceAlternateFormat: Boolean = false,
-        qualityPreset: AudioQualityPreset = cachedAudioQuality
+        qualityPreset: AudioQualityPreset = cachedAudioQuality,
+        timeoutMs: Long = PARALLEL_STREAM_RACE_TIMEOUT_MS
     ): Result<ResolvedAudioStream> = withContext(ioDispatcher) {
-        runCatching {
+        try {
             refreshAuthSnapshotIfEmpty()
             cachedAudioQuality = qualityPreset
             val videoId = extractVideoId(videoIdOrUrl)
@@ -986,24 +1109,77 @@ class YouTubeMusicClient @Inject constructor(
                 null
             }
 
-            // 1. Resolución primaria vía InnerTubeX (con QuackJS + fallback multi-cliente + sonda HTTP)
-            val innerTubeResult = innerTubeXStreamEngine.extractDirectAudioStream(
-                videoId = videoId,
-                preferOpus = preferOpus,
-                qualityPreset = qualityPreset,
-                forceAlternateFormat = forceAlternateFormat
-            )
+            // Carrera concurrente: InnerTubeX anónimo vs NewPipeExtractor público sin login
+            val resolvedBase = withTimeoutOrNull(timeoutMs) {
+                supervisorScope {
+                    val resultChannel = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
+                    val remaining = AtomicInteger(2)
 
-            val resolvedBase = innerTubeResult.getOrNull()
-                ?: resolveWithNewPipeFallback(
-                    videoId = videoId,
-                    preferOpus = if (forceAlternateFormat) !preferOpus else preferOpus,
-                    qualityPreset = qualityPreset
-                )
+                    fun completeBranch() {
+                        if (remaining.decrementAndGet() == 0) {
+                            resultChannel.close()
+                        }
+                    }
+
+                    val innerTubeJob = launch(ioDispatcher) {
+                        try {
+                            val stream = innerTubeXStreamEngine.extractDirectAudioStream(
+                                videoId = videoId,
+                                preferOpus = preferOpus,
+                                qualityPreset = qualityPreset,
+                                forceAlternateFormat = forceAlternateFormat
+                            ).onFailure { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
+                            }.getOrNull()
+                            if (stream != null && stream.streamUrl.isNotBlank()) {
+                                resultChannel.trySend(stream)
+                            }
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            // Rama fallida: permite ganar a la otra rama concurrente
+                        } finally {
+                            completeBranch()
+                        }
+                    }
+
+                    val newPipeJob = launch(ioDispatcher) {
+                        try {
+                            val stream = resolveWithNewPipeFallback(
+                                videoId = videoId,
+                                preferOpus = if (forceAlternateFormat) !preferOpus else preferOpus,
+                                qualityPreset = qualityPreset
+                            )
+                            if (stream.streamUrl.isNotBlank()) {
+                                resultChannel.trySend(stream)
+                            }
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            // Rama fallida: permite ganar a la otra rama concurrente
+                        } finally {
+                            completeBranch()
+                        }
+                    }
+
+                    val winner = try {
+                        resultChannel.receiveCatching().getOrNull()
+                    } finally {
+                        innerTubeJob.cancel()
+                        newPipeJob.cancel()
+                        resultChannel.close()
+                    }
+                    winner
+                }
+            } ?: throw IOException("Timeout (${timeoutMs}ms) resolviendo stream paralelo para $videoId")
 
             // Asegura registro de cabeceras exactas para OkHttpDataSource y descargas offline
             val finalHeaders = resolvedBase.requestHeaders.ifEmpty {
-                buildPlaybackHeadersForUrl(resolvedBase.streamUrl, videoId = videoId)
+                buildPlaybackHeadersForUrl(
+                    url = resolvedBase.streamUrl,
+                    videoId = videoId,
+                    includeSessionAuth = false
+                )
             }
             innerTubeXStreamEngine.registerResolvedHeaders(
                 videoId = videoId,
@@ -1020,10 +1196,16 @@ class YouTubeMusicClient @Inject constructor(
                 sponsorSegmentsCache[videoId].orEmpty()
             }
 
-            resolvedBase.copy(
-                sponsorSegments = sponsorSegments,
-                requestHeaders = finalHeaders
+            Result.success(
+                resolvedBase.copy(
+                    sponsorSegments = sponsorSegments,
+                    requestHeaders = finalHeaders
+                )
             )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -1038,11 +1220,12 @@ class YouTubeMusicClient @Inject constructor(
     ): ResolvedAudioStream = coroutineScope {
         ensureInitialized()
         val watchUrl = buildWatchUrl(videoId)
-        val streamInfoDeferred = async(ioDispatcher) {
-            StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
-        }
+        val streamInfo = withTimeoutOrNull(NEWPIPE_FALLBACK_TIMEOUT_MS) {
+            async(ioDispatcher) {
+                StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+            }.await()
+        } ?: throw IOException("Timeout (${NEWPIPE_FALLBACK_TIMEOUT_MS}ms) en respaldo NewPipe para $videoId")
 
-        val streamInfo = streamInfoDeferred.await()
         val candidates = buildOrderedStreamCandidates(
             streamInfo = streamInfo,
             preferOpus = preferOpus,
@@ -1054,7 +1237,11 @@ class YouTubeMusicClient @Inject constructor(
 
         val verifiedCandidate = selectFirstReachableCandidate(candidates)
         val expiresAtEpochMs = extractExpiryEpochMs(verifiedCandidate.url)
-        val headers = buildPlaybackHeadersForUrl(verifiedCandidate.url)
+        val headers = buildPlaybackHeadersForUrl(
+            url = verifiedCandidate.url,
+            videoId = videoId,
+            includeSessionAuth = false
+        )
         val matchedUa = headers["User-Agent"]
 
         ResolvedAudioStream(
@@ -1074,6 +1261,13 @@ class YouTubeMusicClient @Inject constructor(
             rangeChunkSizeBytes = DEFAULT_FALLBACK_RANGE_CHUNK_BYTES,
             requireBoundedRange = false
         )
+    }
+
+    /**
+     * Limpia las cabeceras y firmas cacheadas para un `videoId` cuando su URL falla o devuelve 403/410.
+     */
+    fun clearCachedHeaders(videoId: String) {
+        innerTubeXStreamEngine.clearCachedHeadersForVideo(videoId)
     }
 
     /**
@@ -1144,7 +1338,7 @@ class YouTubeMusicClient @Inject constructor(
             sponsorSegmentsCache[cleanId]?.let { return@withContext it }
 
             withTimeoutOrNull(SPONSORBLOCK_HARD_TIMEOUT_MS) {
-                runCatching {
+                runCatchingCancellable {
                     val response = sponsorBlockClient.get(SPONSORBLOCK_API_URL) {
                         parameter("videoID", cleanId)
                         parameter("categories", SPONSORBLOCK_CATEGORIES_JSON)
@@ -1152,10 +1346,10 @@ class YouTubeMusicClient @Inject constructor(
 
                     if (response.status.value == 404) {
                         sponsorSegmentsCache[cleanId] = emptyList()
-                        return@runCatching emptyList()
+                        return@runCatchingCancellable emptyList()
                     }
                     if (!response.status.isSuccess()) {
-                        return@runCatching emptyList()
+                        return@runCatchingCancellable emptyList()
                     }
 
                     val dtoList: List<SponsorSegmentDto> = response.body()
@@ -1349,8 +1543,13 @@ class YouTubeMusicClient @Inject constructor(
                     rangeBonus + (260 - distanceFromTarget * 2).coerceIn(-220, 260)
                 }
                 AudioQualityPreset.HIGH -> {
-                    // Prioriza el mayor bitrate estéreo disponible (OPUS 160k / AAC 256k+)
-                    effectiveBitrate.coerceIn(0, 512) * 2
+                    // Prioriza streams ligeros y de bajo retardo de inicio: Opus/WebM (~128-160 kbps)
+                    // o AAC/M4A (~128 kbps), penalizando flujos innecesariamente pesados (>256 kbps).
+                    val targetKbps = if (preferOpus) 160 else 128
+                    val distanceFromTarget = kotlin.math.abs(effectiveBitrate - targetKbps)
+                    val sweetSpotBonus = if (effectiveBitrate in 96..192) 300 else 0
+                    val heavyPenalty = if (effectiveBitrate > 256) (effectiveBitrate - 256) else 0
+                    sweetSpotBonus + (260 - distanceFromTarget * 2).coerceIn(-220, 260) - heavyPenalty
                 }
             }
 
@@ -1411,39 +1610,49 @@ class YouTubeMusicClient @Inject constructor(
      * usará `OkHttpDataSource` en ExoPlayer. Si falla (403/404/410 o cuerpo vacío), prueba el
      * siguiente candidato (p. ej. cambiando automáticamente de OPUS a M4A/AAC).
      */
-    private fun selectFirstReachableCandidate(
+    private suspend fun selectFirstReachableCandidate(
         candidates: List<CandidateAudioSource>
     ): CandidateAudioSource {
-        val toProbe = candidates.take(MAX_CANDIDATE_PROBES)
+        val toProbe = candidates.take(minOf(MAX_CANDIDATE_PROBES, 2))
         for (candidate in toProbe) {
             if (probeAudioStreamUrl(candidate.url)) {
                 return candidate
             }
         }
-        return candidates.first()
+        throw IOException("Ningún stream candidato de respaldo respondió con audio válido")
     }
 
-    private fun probeAudioStreamUrl(url: String): Boolean {
-        return runCatching {
+    private suspend fun probeAudioStreamUrl(url: String): Boolean =
+        kotlinx.coroutines.suspendCancellableCoroutine { cont ->
             val reqBuilder = okhttp3.Request.Builder()
                 .url(url)
                 .get()
                 .header("Range", "bytes=0-2047")
 
-            buildPlaybackHeadersForUrl(url).forEach { (name, value) ->
+            buildPlaybackHeadersForUrl(url, includeSessionAuth = false).forEach { (name, value) ->
                 reqBuilder.header(name, value)
             }
 
-            probeOkHttpClient.newCall(reqBuilder.build()).execute().use { response ->
-                val okStatus = response.code == 200 || response.code == 206
-                if (!okStatus) return@runCatching false
-                val contentLength = response.body.contentLength()
-                if (contentLength == 0L) return@runCatching false
-                val firstByte = response.body.byteStream().read()
-                firstByte >= 0
-            }
-        }.getOrDefault(false)
-    }
+            val call = probeOkHttpClient.newCall(reqBuilder.build())
+            cont.invokeOnCancellation { call.cancel() }
+
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWith(Result.success(false))
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    val ok = response.use { res ->
+                        val okStatus = res.code == 200 || res.code == 206
+                        if (!okStatus) return@use false
+                        val contentLength = res.body.contentLength()
+                        if (contentLength == 0L) return@use false
+                        runCatching { res.body.byteStream().read() >= 0 }.getOrDefault(false)
+                    }
+                    if (cont.isActive) cont.resumeWith(Result.success(ok))
+                }
+            })
+        }
 
     private fun resolveCleanContainerMime(
         rawMime: String?,
@@ -1558,6 +1767,7 @@ class YouTubeMusicClient @Inject constructor(
      */
     private class OkHttpNewPipeDownloader(
         private val client: OkHttpClient,
+        private val playerClient: OkHttpClient,
         private val authHeadersProvider: (origin: String) -> Map<String, String>
     ) : Downloader() {
 
@@ -1574,6 +1784,11 @@ class YouTubeMusicClient @Inject constructor(
                 else -> null
             }
 
+            val parsedUri = runCatching { Uri.parse(url) }.getOrNull()
+            val host = parsedUri?.host?.lowercase(Locale.ROOT).orEmpty()
+            val path = parsedUri?.encodedPath.orEmpty()
+            val isPlayerEndpoint = path.contains("/youtubei/v1/player")
+
             val requestBuilder = okhttp3.Request.Builder()
                 .method(httpMethod, requestBody)
                 .url(url)
@@ -1582,6 +1797,16 @@ class YouTubeMusicClient @Inject constructor(
 
             var effectiveUserAgent = USER_AGENT
             headers.forEach { (headerName, headerValues) ->
+                // Omite deliberadamente credenciales de sesión en /youtubei/v1/player
+                if (isPlayerEndpoint && (
+                        headerName.equals("Cookie", ignoreCase = true) ||
+                            headerName.equals("Authorization", ignoreCase = true) ||
+                            headerName.equals("X-Goog-AuthUser", ignoreCase = true) ||
+                            headerName.equals("X-Origin", ignoreCase = true)
+                        )
+                ) {
+                    return@forEach
+                }
                 requestBuilder.removeHeader(headerName)
                 headerValues.forEach { value ->
                     requestBuilder.addHeader(headerName, value)
@@ -1591,14 +1816,13 @@ class YouTubeMusicClient @Inject constructor(
                 }
             }
 
-            // Inyectar Cookie + SAPISIDHASH únicamente en peticiones web de YouTube / YouTube Music
-            // (sin interferir con clientes móviles Android/iOS de InnerTube).
-            val host = runCatching { Uri.parse(url).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+            // Inyectar Cookie + SAPISIDHASH únicamente en peticiones web de datos de usuario
+            // (NUNCA en /youtubei/v1/player ni en clientes móviles Android/iOS).
             val isMobileInnerTubeUa = effectiveUserAgent.contains("com.google.android.apps.youtube", ignoreCase = true) ||
                 effectiveUserAgent.contains("com.google.ios.youtube", ignoreCase = true) ||
                 effectiveUserAgent.contains("OculusBrowser", ignoreCase = true)
             val isYouTubeHost = host.endsWith("youtube.com") || host.endsWith("youtubei.googleapis.com")
-            if (isYouTubeHost && !isMobileInnerTubeUa) {
+            if (!isPlayerEndpoint && isYouTubeHost && !isMobileInnerTubeUa) {
                 val origin = if (host.contains("music.youtube.com")) YT_MUSIC_ORIGIN else YT_WEB_ORIGIN
                 val hasExplicitCookie = headers.keys.any { it.equals("Cookie", ignoreCase = true) }
                 val hasExplicitAuth = headers.keys.any { it.equals("Authorization", ignoreCase = true) }
@@ -1611,7 +1835,8 @@ class YouTubeMusicClient @Inject constructor(
                 }
             }
 
-            client.newCall(requestBuilder.build()).execute().use { okResponse ->
+            val targetClient = if (isPlayerEndpoint) playerClient else client
+            targetClient.newCall(requestBuilder.build()).execute().use { okResponse ->
                 if (okResponse.code == 429) {
                     throw ReCaptchaException("reCaptcha Challenge requested", url)
                 }
@@ -1635,11 +1860,14 @@ class YouTubeMusicClient @Inject constructor(
         private val VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
 
         private const val DEFAULT_SEARCH_LIMIT = 25
-        private const val MAX_CANDIDATE_PROBES = 4
+        private const val MAX_CANDIDATE_PROBES = 2
+        private const val PARALLEL_STREAM_RACE_TIMEOUT_MS = 3_000L
+        private const val NEWPIPE_FALLBACK_TIMEOUT_MS = 2_800L
         private const val DEFAULT_FALLBACK_RANGE_CHUNK_BYTES = 1_048_576L
         private const val MIN_SPONSOR_SEGMENT_MS = 1_000L
         private const val SEGMENT_MERGE_GAP_MS = 500L
         private const val SPONSORBLOCK_JOIN_GRACE_MS = 250L
+        private const val MAX_SPONSOR_CACHE_ENTRIES = 128
         private const val SPONSORBLOCK_HARD_TIMEOUT_MS = 2_800L
         private const val UNKNOWN_TITLE = "Sin título"
         private const val UNKNOWN_ARTIST = "Artista desconocido"

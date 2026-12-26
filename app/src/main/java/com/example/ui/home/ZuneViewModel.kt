@@ -4,18 +4,20 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioOutputDeviceInfo
 import com.example.audio.AudioOutputMonitor
 import com.example.audio.AudioOutputState
 import com.example.audio.AudioSpectrumSnapshot
 import com.example.audio.ZuneFftAudioProcessor
 import com.example.data.local.database.FollowedArtistEntity
 import com.example.data.local.preferences.AudioQualityPreset
+import com.example.data.local.preferences.DownloadedPlaylistGroupPreference
 import com.example.data.local.preferences.FavoriteArtistPreference
-import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.local.preferences.ZunePreferencesDataStore
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.lyrics.LyricLine
@@ -33,11 +35,19 @@ import com.example.data.repository.MoodPlaylistItem
 import com.example.data.repository.MoodPlaylistSection
 import com.example.data.repository.OfflineLibraryEntry
 import com.example.data.repository.OfflineTrackOrigin
+import com.example.di.runCatchingCancellable
+import com.example.domain.model.ArtistNameNormalizer
 import com.example.domain.model.Track
 import com.example.playback.ZuneCastManager
 import com.example.playback.ZunePlaybackCache
 import com.example.playback.ZunePlayerController
+import com.example.ui.collection.CollectionAlbumItem
+import com.example.ui.collection.CollectionArtistSummary
 import com.example.ui.collection.PlaylistOrigin
+import com.example.ui.collection.buildCollectionAlbumRemovalKeys
+import com.example.ui.collection.buildCollectionArtistRemovalKeys
+import com.example.ui.collection.buildCollectionHistoryRemovalKey
+import com.example.ui.collection.buildCollectionRemotePlaylistRemovalKeys
 import com.example.ui.collection.buildPlaylistOriginTokens
 import com.example.ui.collection.classifyPlaylistOrigin
 import com.example.ui.collection.hasExplicitPlaylistOrigin
@@ -50,12 +60,15 @@ import com.example.ui.theme.ZuneThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -63,8 +76,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import com.example.data.remote.deezer.DeezerCatalogIds
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -107,6 +122,14 @@ enum class HeroSuggestionType {
  * Vincula cada portada (álbum local, artista favorito o sugerencia de YouTube Music) con su
  * pista o cola reproducible en `ZunePlayerController`.
  */
+@Immutable
+data class ZuneThemePrefs(
+    val themeMode: ZuneThemeMode = ZuneThemeMode.AMOLED,
+    val accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
+    val animationsEnabled: Boolean = true,
+    val animationSpeedMultiplier: Float = 1.0f
+)
+
 @Immutable
 data class CoverWallTileItem(
     val id: String,
@@ -188,7 +211,10 @@ data class PlaybackUiState(
     val repeatMode: ZuneRepeatMode = ZuneRepeatMode.OFF,
     val playbackError: String? = null,
     val isRemotePlayback: Boolean = false,
-    val activeOutputLabel: String? = null
+    val activeOutputLabel: String? = null,
+    val playbackContextType: String? = null,
+    val playbackContextId: String? = null,
+    val playbackContextTitle: String? = null
 ) {
     val progress: Float
         get() = if (durationMs > 0L) {
@@ -239,6 +265,18 @@ data class MoodPlaylistDetailUiState(
 ) {
     val totalDurationMs: Long get() = tracks.sumOf { it.durationMs }
 }
+
+/**
+ * Estado reactivo de descarga secuencial para una playlist completa.
+ */
+@Immutable
+data class PlaylistDownloadProgressState(
+    val playlistKey: String = "",
+    val playlistTitle: String = "",
+    val isDownloading: Boolean = false,
+    val completedCount: Int = 0,
+    val totalCount: Int = 0
+)
 
 const val LOCAL_PLAYLIST_BROWSE_PREFIX = "local_playlist_"
 const val LOCAL_ALBUM_BROWSE_PREFIX = "local_album_"
@@ -334,12 +372,20 @@ data class HomeUiState(
     val moodMoments: List<MoodMoment> = emptyList(),
     val isLoadingMoodCategories: Boolean = false,
     val moodCategoriesError: String? = null,
+    val globalChartPlaylists: List<MoodPlaylistItem> = emptyList(),
+    val isLoadingGlobalCharts: Boolean = false,
+    val globalChartsError: String? = null,
     val loadingMoodId: String? = null,
     val activeMoodTitle: String? = null,
     val activeMoodTracks: List<Track> = emptyList(),
     val playlists: List<HybridPlaylist> = emptyList(),
     val onlinePlaylistIds: Set<String> = emptySet(),
     val offlinePlaylistIds: Set<String> = emptySet(),
+    val removedCollectionAlbumKeys: Set<String> = emptySet(),
+    val removedCollectionArtistKeys: Set<String> = emptySet(),
+    val removedCollectionRemotePlaylistKeys: Set<String> = emptySet(),
+    val removedCollectionSongIds: Set<String> = emptySet(),
+    val downloadedPlaylistGroups: List<DownloadedPlaylistGroupPreference> = emptyList(),
     val downloadingTrackIds: Set<String> = emptySet(),
     val isLoadingFeed: Boolean = true,
     val hasAudioPermission: Boolean = false,
@@ -448,13 +494,27 @@ private fun computeFilteredOfflineEntries(
 }
 
 /**
+ * Acción contextual de eliminación disponible **exclusivamente** al abrir el menú inferior
+ * (`ZuneTrackOptionsSheet`) desde la pestaña **Colección**.
+ */
+@Immutable
+data class CollectionTrackDeleteAction(
+    val label: String,
+    val dialogTitle: String,
+    val dialogMessage: String,
+    val confirmLabel: String,
+    val onConfirm: () -> Unit
+)
+
+/**
  * Estado ligero y aislado del `ModalBottomSheet` contextual unificado de pistas,
  * desacoplado de [HomeUiState] para evitar recomposiciones en `HomeScreen`.
  */
 @Immutable
 data class TrackOptionsSheetUiState(
     val optionsTrack: Track? = null,
-    val pendingPlaylistTrack: Track? = null
+    val pendingPlaylistTrack: Track? = null,
+    val collectionDeleteAction: CollectionTrackDeleteAction? = null
 )
 
 /**
@@ -485,6 +545,39 @@ class ZuneViewModel @Inject constructor(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
             initialValue = ZuneUserPreferences()
+        )
+
+    /**
+     * Preferencias hidratadas de UI expuestas con `WhileSubscribed(5_000L)` para detener
+     * transformaciones innecesarias cuando la aplicación pasa a segundo plano.
+     */
+    val activeUserPreferences: StateFlow<ZuneUserPreferences> = _resolvedUserPreferences
+        .filterNotNull()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = ZuneUserPreferences()
+        )
+
+    /**
+     * Subconjunto mínimo de preferencias de tema/animación para evitar recomposiciones globales
+     * en `ZuneTheme` al modificar ajustes de audio, letras o cuenta.
+     */
+    val themePrefs: StateFlow<ZuneThemePrefs> = _resolvedUserPreferences
+        .filterNotNull()
+        .map { prefs ->
+            ZuneThemePrefs(
+                themeMode = prefs.themeMode,
+                accentColor = prefs.accentColor,
+                animationsEnabled = prefs.animationsEnabled,
+                animationSpeedMultiplier = prefs.animationSpeedMultiplier
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = ZuneThemePrefs()
         )
 
     val spectrumState: StateFlow<AudioSpectrumSnapshot> = fftAudioProcessor.spectrumFlow
@@ -529,6 +622,9 @@ class ZuneViewModel @Inject constructor(
     private val _moodPlaylistDetailState = MutableStateFlow(MoodPlaylistDetailUiState())
     val moodPlaylistDetailState: StateFlow<MoodPlaylistDetailUiState> = _moodPlaylistDetailState.asStateFlow()
 
+    private val _playlistDownloadState = MutableStateFlow(PlaylistDownloadProgressState())
+    val playlistDownloadState: StateFlow<PlaylistDownloadProgressState> = _playlistDownloadState.asStateFlow()
+
     private val _artistDetailState = MutableStateFlow(ArtistDetailUiState())
     val artistDetailState: StateFlow<ArtistDetailUiState> = _artistDetailState.asStateFlow()
 
@@ -543,17 +639,23 @@ class ZuneViewModel @Inject constructor(
     private val onlineAccountHistoryFlow = MutableStateFlow<List<Track>>(emptyList())
     private val onlineRecentFallbackPool = MutableStateFlow<List<Track>>(emptyList())
     private val offlineShuffledFallbackPool = MutableStateFlow<List<Track>>(emptyList())
+    private val pendingUnlikedTrackKeys = ConcurrentHashMap<String, Long>()
+    private val pendingLikedTrackKeys = ConcurrentHashMap<String, Long>()
     private val audioPermissionGrantedFlow = MutableStateFlow(checkAudioPermission())
     private val offlineTracksByArtistKey = MutableStateFlow<Map<String, List<Track>>>(emptyMap())
     private var lastLoadedSignature: String? = null
     private var lastSyncedAccountKey: String? = null
     private var lastRecordedPlaybackTrackId: String? = null
+    private var secondaryPlayHistoryJob: Job? = null
     private var moodCategoriesJob: Job? = null
+    private var globalChartsJob: Job? = null
     private var moodDetailJob: Job? = null
     private var moodPlaylistJob: Job? = null
+    private var playlistDownloadJob: Job? = null
     private var artistDetailJob: Job? = null
     private var shareLyricsJob: Job? = null
     private var songRadioJob: Job? = null
+    private var artistAvatarEnrichJob: Job? = null
     private val artistDetailBackStack = ArrayDeque<ArtistDetailUiState>()
 
     private fun isLocalOnlyMode(
@@ -601,10 +703,29 @@ class ZuneViewModel @Inject constructor(
                 _isAppReady.value = true
             }
 
-            // Mantenemos `_resolvedUserPreferences` sincronizado de forma continua tras el primer fotograma
+            // Mantenemos `_resolvedUserPreferences` y los registros de elementos eliminados de Colección sincronizados
             launch {
                 preferencesDataStore.preferencesFlow.collectLatest { updated ->
                     _resolvedUserPreferences.value = updated
+                    _uiState.update { state ->
+                        if (
+                            state.removedCollectionAlbumKeys == updated.removedCollectionAlbumKeys &&
+                            state.removedCollectionArtistKeys == updated.removedCollectionArtistKeys &&
+                            state.removedCollectionRemotePlaylistKeys == updated.removedCollectionRemotePlaylistKeys &&
+                            state.removedCollectionSongIds == updated.removedCollectionSongIds &&
+                            state.downloadedPlaylistGroups == updated.downloadedPlaylistGroups
+                        ) {
+                            state
+                        } else {
+                            state.copy(
+                                removedCollectionAlbumKeys = updated.removedCollectionAlbumKeys,
+                                removedCollectionArtistKeys = updated.removedCollectionArtistKeys,
+                                removedCollectionRemotePlaylistKeys = updated.removedCollectionRemotePlaylistKeys,
+                                removedCollectionSongIds = updated.removedCollectionSongIds,
+                                downloadedPlaylistGroups = updated.downloadedPlaylistGroups
+                            )
+                        }
+                    }
                 }
             }
 
@@ -624,6 +745,13 @@ class ZuneViewModel @Inject constructor(
             }
 
             // 3. Activamos observadores reactivos y refresco online en segundo plano
+            if (!initialPrefs.isDeezerConnected) {
+                launch(Dispatchers.IO) {
+                    runCatchingCancellable {
+                        preferencesDataStore.connectDeezer()
+                    }
+                }
+            }
             observeRoomRecentlyPlayed()
             observeRoomFavoriteTracks()
             observeRecentlyPlayedPriority()
@@ -636,6 +764,7 @@ class ZuneViewModel @Inject constructor(
             observeLocalMediaStoreRealtime()
             observeSearchQueries()
             loadMoodCategories(forceRefresh = false)
+            loadGlobalChartsPlaylists(forceRefresh = false)
             if (checkAudioPermission() && _uiState.value.localTracks.isEmpty()) {
                 refreshLocalLibrary()
             }
@@ -645,8 +774,40 @@ class ZuneViewModel @Inject constructor(
     private fun observeRoomFollowedArtists() {
         viewModelScope.launch {
             repository.observeFollowedArtists().collectLatest { followed ->
-                _uiState.update { state ->
-                    if (state.followedArtists == followed) state else state.copy(followedArtists = followed)
+                val stateBefore = _uiState.value
+                if (stateBefore.followedArtists == followed) return@collectLatest
+                if (stateBefore.isOnline && stateBefore.hasYouTubeSession) {
+                    val cachedAvatars = runCatchingCancellable {
+                        repository.getCachedArtistAvatarsMap()
+                    }.getOrDefault(emptyMap())
+                    _uiState.update { state ->
+                        val existingAvatars = buildExistingArtistAvatarsMap(state.artists + state.onlineSubscribedArtists) + cachedAvatars
+                        val refreshed = buildOnlineHomeArtists(
+                            subscribedArtists = state.onlineSubscribedArtists,
+                            historyTracks = (roomRecentHistoryFlow.value.filter { it.isRemote } + state.onlineHistoryTracks),
+                            likedSongs = state.onlineLikedSongs,
+                            librarySongs = state.onlineLibrarySongs,
+                            followedArtists = followed,
+                            cachedAvatars = existingAvatars
+                        )
+                        state.copy(
+                            followedArtists = followed,
+                            artists = refreshed
+                        )
+                    }
+                } else {
+                    _uiState.update { state ->
+                        state.copy(followedArtists = followed)
+                    }
+                    val allOffline = _uiState.value.allOfflineEntries.map { it.track }
+                    val refreshed = resolveArtistsForCurrentMode(
+                        allOfflineTracks = allOffline,
+                        prefs = userPreferences.value,
+                        recentHistory = roomRecentHistoryFlow.value.filter { it.isLocal }
+                    )
+                    _uiState.update { state ->
+                        state.copy(artists = refreshed)
+                    }
                 }
             }
         }
@@ -750,14 +911,20 @@ class ZuneViewModel @Inject constructor(
             if (track.id in favIds) track.copy(isFavorite = true) else track
         }
 
-        // Agrupación síncrona rápida de artistas locales (usada exclusivamente en modo Offline)
+        // Agrupación síncrona rápida de artistas locales (usada en modo Offline o sin sesión de YouTube Music)
+        val cachedAvatars = repository.getCachedArtistAvatarsMap()
         val quickLocalArtistGroups = repository.groupLocalArtists(allOfflineTracks, roomRecent.filter { it.isLocal })
         offlineTracksByArtistKey.value = quickLocalArtistGroups.associate { group ->
-            group.name.trim().lowercase() to group.tracks
+            (ArtistNameNormalizer.normalizationKey(group.name) ?: group.name.trim().lowercase(Locale.ROOT)) to group.tracks
         }
-        val mappedOfflineArtists = mapLocalArtistGroups(quickLocalArtistGroups)
-        // Separación estricta: en Online solo artistas suscritos de YouTube Music (se cargan desde cuenta online)
-        val hydratedArtists = if (localOnly) mappedOfflineArtists else emptyList()
+        val mappedOfflineArtists = mapLocalArtistGroups(quickLocalArtistGroups, cachedAvatars)
+        // Separación estricta: con sesión online se construyen desde la cuenta de YouTube Music;
+        // en modo Offline o sin sesión se muestran artistas extraídos de la biblioteca local.
+        val hydratedArtists = if (localOnly || !initialPrefs.hasPersistedYouTubeSession) {
+            mappedOfflineArtists
+        } else {
+            emptyList()
+        }
 
         val initialSlides = if (localOnly) {
             val localSeeds = repository.buildRandomLocalHeroSuggestions(
@@ -843,6 +1010,11 @@ class ZuneViewModel @Inject constructor(
                 playlists = playlists,
                 onlinePlaylistIds = initialPrefs.onlinePlaylistIds,
                 offlinePlaylistIds = initialPrefs.offlinePlaylistIds,
+                removedCollectionAlbumKeys = initialPrefs.removedCollectionAlbumKeys,
+                removedCollectionArtistKeys = initialPrefs.removedCollectionArtistKeys,
+                removedCollectionRemotePlaylistKeys = initialPrefs.removedCollectionRemotePlaylistKeys,
+                removedCollectionSongIds = initialPrefs.removedCollectionSongIds,
+                downloadedPlaylistGroups = initialPrefs.downloadedPlaylistGroups,
                 isLoadingFeed = hydratedRecent.isEmpty(),
                 hasAudioPermission = hasPermission
             ).withRecomputedOfflineEntries()
@@ -880,6 +1052,7 @@ class ZuneViewModel @Inject constructor(
             trackUris.filter { it.isNotBlank() }.distinct().take(12).forEach { uri ->
                 val request = ImageRequest.Builder(context)
                     .data(uri)
+                    .size(256)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.READ_ONLY)
                     .networkCachePolicy(CachePolicy.DISABLED)
@@ -1036,12 +1209,20 @@ class ZuneViewModel @Inject constructor(
     private fun observeRoomFavoriteTracks() {
         viewModelScope.launch {
             repository.observeFavoriteTracks().collectLatest { favorites ->
-                val cleanFavorites = favorites.filterIndividualRecentTracks()
+                pruneExpiredLikeOverrides()
+                val cleanFavorites = favorites
+                    .filterIndividualRecentTracks()
+                    .filterNot { isPendingUnliked(it) }
                 val favIds = cleanFavorites.map { it.id }.toSet()
+                val currentOnlineLikedIds = _uiState.value.onlineLikedSongs
+                    .filterNot { isPendingUnliked(it) }
+                    .map { it.id }
+                    .toSet()
+                val effectiveFavIds = favIds + currentOnlineLikedIds
 
                 val activePlaybackTrack = playerController.playbackState.value.currentTrack
                 if (activePlaybackTrack != null) {
-                    val shouldBeFav = activePlaybackTrack.id in favIds
+                    val shouldBeFav = activePlaybackTrack.id in effectiveFavIds
                     if (activePlaybackTrack.isFavorite != shouldBeFav) {
                         playerController.updateTrackFavoriteState(activePlaybackTrack.id, shouldBeFav)
                     }
@@ -1050,14 +1231,14 @@ class ZuneViewModel @Inject constructor(
                 _artistDetailState.update { detail ->
                     detail.copy(
                         topTracks = detail.topTracks.map {
-                            it.copy(isFavorite = it.id in favIds)
+                            it.copy(isFavorite = it.id in effectiveFavIds)
                         }
                     )
                 }
                 _moodPlaylistDetailState.update { detail ->
                     detail.copy(
                         tracks = detail.tracks.map {
-                            it.copy(isFavorite = it.id in favIds)
+                            it.copy(isFavorite = it.id in effectiveFavIds)
                         }
                     )
                 }
@@ -1065,10 +1246,10 @@ class ZuneViewModel @Inject constructor(
                     state.copy(
                         favoriteTracks = cleanFavorites,
                         recentlyPlayed = state.recentlyPlayed.map {
-                            it.copy(isFavorite = it.id in favIds)
+                            it.copy(isFavorite = it.id in effectiveFavIds)
                         },
                         mostPlayedTracks = state.mostPlayedTracks.map {
-                            it.copy(isFavorite = it.id in favIds)
+                            it.copy(isFavorite = it.id in effectiveFavIds)
                         },
                         localTracks = state.localTracks.map {
                             it.copy(isFavorite = it.id in favIds)
@@ -1151,22 +1332,34 @@ class ZuneViewModel @Inject constructor(
     }
 
     private fun observePlayerControllerState() {
+        var lastShownPlaybackErrorKey: String? = null
         viewModelScope.launch {
             playerController.playbackState.collectLatest { playback ->
                 val activeTrack = playback.currentTrack
                 val trackChangedWhilePlaying =
                     activeTrack != null && playback.isPlaying && activeTrack.id != lastRecordedPlaybackTrackId
                 if (trackChangedWhilePlaying) {
-                    lastRecordedPlaybackTrackId = activeTrack!!.id
+                    lastRecordedPlaybackTrackId = activeTrack.id
                     launch {
                         repository.recordRecentlyPlayed(activeTrack)
                     }
+                }
+                val errorText = playback.playbackError?.takeIf { it.isNotBlank() }
+                val errorKey = if (errorText != null) "${activeTrack?.id.orEmpty()}:$errorText" else null
+                val newErrorStatusMessage = if (errorKey != null && errorKey != lastShownPlaybackErrorKey) {
+                    lastShownPlaybackErrorKey = errorKey
+                    errorText
+                } else {
+                    if (errorKey == null) {
+                        lastShownPlaybackErrorKey = null
+                    }
+                    null
                 }
                 _uiState.update { state ->
                     val localOnly = isLocalOnlyMode()
                     val trackMatchesMode = activeTrack != null &&
                         if (localOnly) activeTrack.isLocal else activeTrack.isRemote
-                    val updatedRecent = if (trackChangedWhilePlaying && trackMatchesMode && activeTrack != null) {
+                    val updatedRecent = if (trackChangedWhilePlaying && trackMatchesMode) {
                         val baseHistory = if (localOnly) {
                             roomRecentHistoryFlow.value.filter { it.isLocal }
                         } else {
@@ -1185,7 +1378,8 @@ class ZuneViewModel @Inject constructor(
                     }
                     state.copy(
                         recentlyPlayed = updatedRecent,
-                        playback = playback
+                        playback = playback,
+                        statusMessage = newErrorStatusMessage ?: state.statusMessage
                     )
                 }
             }
@@ -1197,7 +1391,16 @@ class ZuneViewModel @Inject constructor(
         viewModelScope.launch {
             preferencesDataStore.setInitialHomeTab(tab.name)
         }
-        if (tab == HomeTab.LOCAL && checkAudioPermission()) {
+        if (tab == HomeTab.MUSIC) {
+            val current = _uiState.value
+            if (current.isOnline &&
+                userPreferences.value.isDeezerConnected &&
+                current.globalChartPlaylists.isEmpty() &&
+                !current.isLoadingGlobalCharts
+            ) {
+                loadGlobalChartsPlaylists(forceRefresh = true)
+            }
+        } else if (tab == HomeTab.LOCAL && checkAudioPermission()) {
             refreshLocalLibrary()
         } else if (tab == HomeTab.MOMENTOS) {
             val current = _uiState.value
@@ -1390,6 +1593,119 @@ class ZuneViewModel @Inject constructor(
     }
 
     /**
+     * Carga los elementos de "Éxitos Globales" desde el endpoint público de Deezer
+     * (`GET https://api.deezer.com/chart/0/tracks?limit=25` con respaldo automático a
+     * `GET https://api.deezer.com/playlist/3155776842/tracks?limit=25` y caché local en DataStore).
+     * Respeta estrictamente la separación Online/Offline y el estado activo de Deezer.
+     */
+    fun loadGlobalChartsPlaylists(forceRefresh: Boolean = false) {
+        val current = _uiState.value
+        val deezerActive = userPreferences.value.isDeezerConnected
+        if (isLocalOnlyMode() || !deezerActive) {
+            globalChartsJob?.cancel()
+            _uiState.update { state ->
+                state.copy(
+                    globalChartPlaylists = emptyList(),
+                    isLoadingGlobalCharts = false,
+                    globalChartsError = null
+                )
+            }
+            return
+        }
+        if (!forceRefresh && (current.isLoadingGlobalCharts || current.globalChartPlaylists.isNotEmpty())) {
+            return
+        }
+
+        globalChartsJob?.cancel()
+        globalChartsJob = viewModelScope.launch {
+            if (_uiState.value.globalChartPlaylists.isEmpty()) {
+                val cachedCards = repository.getCachedGlobalHitsCards()
+                if (cachedCards.isNotEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            globalChartPlaylists = cachedCards,
+                            globalChartsError = null
+                        )
+                    }
+                }
+            }
+            _uiState.update { state ->
+                state.copy(
+                    isLoadingGlobalCharts = true,
+                    globalChartsError = null
+                )
+            }
+            repository.fetchGlobalChartsPlaylists(
+                limit = 25,
+                forceRefresh = forceRefresh
+            ).fold(
+                onSuccess = { playlists ->
+                    _uiState.update { state ->
+                        state.copy(
+                            globalChartPlaylists = playlists,
+                            isLoadingGlobalCharts = false,
+                            globalChartsError = null
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _uiState.update { state ->
+                        state.copy(
+                            isLoadingGlobalCharts = false,
+                            globalChartsError = error.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "No se pudieron cargar las canciones de Éxitos Globales de Deezer."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Reproduce una pista seleccionada del carrusel «Éxitos Globales» manteniendo la lista
+     * completa (hasta 25 pistas) como cola de reproducción.
+     */
+    fun playGlobalHitTrack(item: MoodPlaylistItem) {
+        val deezerTrackId = com.example.data.remote.deezer.DeezerCatalogIds.extractTrackItemId(item.browseId)
+            ?: return
+        val expectedId = com.example.data.remote.deezer.DeezerCatalogIds.trackId(deezerTrackId)
+        viewModelScope.launch {
+            val cachedTracks = repository.getCachedGlobalHitsTracks()
+            val selected = cachedTracks.firstOrNull { it.id == expectedId }
+            if (selected != null) {
+                playTrack(track = selected, queue = cachedTracks)
+            } else {
+                openMoodPlaylist(item)
+            }
+        }
+    }
+
+    /**
+     * Abre la vista completa de "Éxitos Globales" con todas las playlists oficiales de Deezer Charts.
+     */
+    fun openGlobalChartsCatalog() {
+        val existingMood = _uiState.value.moodMoments.firstOrNull {
+            it.browseId == com.example.data.remote.deezer.DeezerCatalogIds.MOOD_CHARTS_BROWSE_ID
+        }
+        val targetMood = existingMood ?: MoodMoment(
+            id = "dz_mood_global_charts",
+            title = "Éxitos Globales",
+            ytMusicQuery = "Top Hits",
+            pastelLightHex = 0xFFFCEEF5,
+            pastelDarkHex = 0xFF2D1A26,
+            primaryStyleIndex = 0,
+            secondaryStyleIndex = 1,
+            primaryArtworkUri = _uiState.value.globalChartPlaylists.firstOrNull()?.artworkUri,
+            secondaryArtworkUri = _uiState.value.globalChartPlaylists.getOrNull(1)?.artworkUri,
+            browseId = com.example.data.remote.deezer.DeezerCatalogIds.MOOD_CHARTS_BROWSE_ID,
+            params = "",
+            sectionTitle = "Deezer Charts",
+            stripeColorArgb = 0xFFEC008CL
+        )
+        openMoodCategory(targetMood)
+    }
+
+    /**
      * Abre la pantalla de detalle de un estado de ánimo seleccionado y consulta en YouTube Music
      * todas las playlists oficiales, mezclas curadas y selecciones asociadas a ese momento.
      */
@@ -1461,7 +1777,26 @@ class ZuneViewModel @Inject constructor(
         }
 
         if (isLocalOnlyMode()) {
-            val localTracksOnly = localSavedCopy?.tracks?.filter { it.isLocal }.orEmpty()
+            val offlinePool = _uiState.value.allOfflineEntries.map { it.track }
+            val localTracksOnly = localSavedCopy?.tracks?.mapNotNull { savedTrack ->
+                if (savedTrack.isLocal) {
+                    savedTrack
+                } else {
+                    val targetSig = repository.buildTrackMatchSignature(savedTrack.title, savedTrack.artist)
+                    if (targetSig.isEmpty()) {
+                        null
+                    } else {
+                        offlinePool.firstOrNull { localCandidate ->
+                            repository.buildTrackMatchSignature(localCandidate.title, localCandidate.artist) == targetSig
+                        }?.let { matchedLocal ->
+                            matchedLocal.copy(
+                                artworkUri = savedTrack.artworkUri?.takeIf { it.isNotBlank() } ?: matchedLocal.artworkUri
+                            )
+                        }
+                    }
+                }
+            }.orEmpty().distinctBy { it.id }
+
             if (localSavedCopy != null && localTracksOnly.isNotEmpty()) {
                 _moodPlaylistDetailState.value = MoodPlaylistDetailUiState(
                     playlist = playlist.copy(
@@ -1485,7 +1820,7 @@ class ZuneViewModel @Inject constructor(
                 artworkUri = playlist.artworkUri,
                 isLoading = false,
                 tracks = emptyList(),
-                errorMessage = "Sin conexión activa. Conéctate a internet para abrir esta playlist de YouTube Music."
+                errorMessage = "Sin conexión activa. Conéctate a internet para abrir esta playlist."
             )
             return
         }
@@ -1611,8 +1946,16 @@ class ZuneViewModel @Inject constructor(
                         sourceBrowseId.isNotEmpty() ||
                         detailState.tracks.any { it.isRemote }
                     )
+                val fallbackProviderLabel = if (
+                    sourceBrowseId.startsWith(com.example.data.remote.deezer.DeezerCatalogIds.PLAYLIST_PREFIX) ||
+                    sourceBrowseId.startsWith(com.example.data.remote.deezer.DeezerCatalogIds.ALBUM_PREFIX)
+                ) {
+                    "Deezer"
+                } else {
+                    "YouTube Music"
+                }
                 val description = detailState.subtitle.trim().ifBlank {
-                    playlistItem?.sectionTitle?.trim().orEmpty().ifBlank { "YouTube Music" }
+                    playlistItem?.sectionTitle?.trim().orEmpty().ifBlank { fallbackProviderLabel }
                 }
                 val savedId = repository.savePlaylistToLibrary(
                     sourceBrowseId = sourceBrowseId,
@@ -1707,9 +2050,12 @@ class ZuneViewModel @Inject constructor(
     }
 
     /**
-     * Alterna el seguimiento/suscripción de un artista directamente en la cuenta online de YouTube Music
-     * (`subscription/subscribe` / `subscription/unsubscribe`), reflejando el cambio al instante en
-     * `ArtistDetailScreen`, `Colección -> Artistas` y `Artistas >` en Home sin reiniciar la app.
+     * Alterna el seguimiento de un artista de forma híbrida (local-first en Room + sincronización
+     * opcional en YouTube Music):
+     * - Actualiza la UI y `followed_artists` al instante (optimista y persistente).
+     * - Funciona sin errores tanto sin sesión de YouTube Music, en modo offline o con artistas de Deezer.
+     * - Si hay sesión activa online, resuelve el `channelId` (`UC...`) cuando haga falta, lo guarda
+     *   en Room y sincroniza `subscription/subscribe` / `unsubscribe` tolerando fallos de red/API.
      */
     fun toggleFollowArtist(
         artistId: String,
@@ -1720,79 +2066,116 @@ class ZuneViewModel @Inject constructor(
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         val prefs = userPreferences.value
-
-        if (isLocalOnlyMode(prefs)) {
-            _uiState.update {
-                it.copy(statusMessage = "Conéctate a internet para seguir artistas en YouTube Music")
-            }
-            return
-        }
-        if (!prefs.hasPersistedYouTubeSession) {
-            _uiState.update {
-                it.copy(statusMessage = "Inicia sesión en YouTube Music desde Configuración para seguir artistas")
-            }
-            return
-        }
-
         val detailState = _artistDetailState.value
-        val candidateChannelId = listOfNotNull(
+        val previousLocalFollowed = _uiState.value.followedArtists
+        val previousSubscribed = _uiState.value.onlineSubscribedArtists
+
+        val cleanBrowseId = browseId?.trim()?.removePrefix("MPLA")?.takeIf { it.isNotBlank() }
+        val cleanArtistId = artistId.trim().removePrefix("MPLA").takeIf { it.isNotBlank() }
+        val matchingLocalEntry = previousLocalFollowed.firstOrNull { entry ->
+            (cleanArtistId != null && entry.artistId.removePrefix("MPLA").equals(cleanArtistId, ignoreCase = true)) ||
+                (cleanBrowseId != null && entry.browseId?.removePrefix("MPLA")?.equals(cleanBrowseId, ignoreCase = true) == true) ||
+                entry.name.trim().equals(cleanName, ignoreCase = true)
+        }
+
+        val knownChannelId = listOfNotNull(
             detailState.channelId?.takeIf { it.isNotBlank() },
-            browseId?.trim()?.takeIf { it.isNotBlank() },
-            artistId.trim().takeIf { it.isNotBlank() }
+            cleanBrowseId,
+            cleanArtistId,
+            matchingLocalEntry?.browseId?.takeIf { it.isNotBlank() }
         ).map { it.removePrefix("MPLA") }
             .firstOrNull { it.startsWith("UC", ignoreCase = true) }
-            ?: browseId?.trim()?.removePrefix("MPLA")?.takeIf { it.isNotBlank() }
-            ?: artistId.trim().removePrefix("MPLA")
 
-        if (candidateChannelId.isBlank() || candidateChannelId.startsWith("local_artist_", ignoreCase = true)) {
-            _uiState.update {
-                it.copy(statusMessage = "No se encontró el canal de YouTube Music para $cleanName")
-            }
-            return
-        }
+        val effectiveLocalId = knownChannelId
+            ?: cleanBrowseId
+            ?: cleanArtistId
+            ?: matchingLocalEntry?.artistId
+            ?: "artist_${cleanName.lowercase(Locale.ROOT)}"
 
-        val previousSubscribed = _uiState.value.onlineSubscribedArtists
-        val alreadyFollowed = previousSubscribed.any { item ->
-            item.id.removePrefix("MPLA").equals(candidateChannelId, ignoreCase = true) ||
-                item.name.trim().equals(cleanName, ignoreCase = true)
-        } || (detailState.name.equals(cleanName, ignoreCase = true) && detailState.isSubscribed == true)
+        val effectiveAvatar = thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: detailState.avatarUrl?.takeIf { it.isNotBlank() }
+            ?: matchingLocalEntry?.thumbnailUrl
+
+        val alreadyFollowed = matchingLocalEntry != null ||
+            previousSubscribed.any { item ->
+                val itemId = item.id.removePrefix("MPLA")
+                (knownChannelId != null && itemId.equals(knownChannelId, ignoreCase = true)) ||
+                    (cleanBrowseId != null && itemId.equals(cleanBrowseId, ignoreCase = true)) ||
+                    item.name.trim().equals(cleanName, ignoreCase = true)
+            } ||
+            (detailState.name.equals(cleanName, ignoreCase = true) && detailState.isSubscribed == true)
         val nextFollowed = !alreadyFollowed
 
-        val optimisticList = if (nextFollowed) {
+        val optimisticLocalFollowed = if (nextFollowed) {
+            val newEntity = FollowedArtistEntity(
+                artistId = matchingLocalEntry?.artistId ?: effectiveLocalId,
+                name = cleanName,
+                thumbnailUrl = effectiveAvatar,
+                browseId = knownChannelId ?: cleanBrowseId ?: matchingLocalEntry?.browseId,
+                followedAt = matchingLocalEntry?.followedAt ?: System.currentTimeMillis()
+            )
+            listOf(newEntity) + previousLocalFollowed.filterNot { entry ->
+                entry.artistId.equals(newEntity.artistId, ignoreCase = true) ||
+                    entry.name.trim().equals(cleanName, ignoreCase = true)
+            }
+        } else {
+            previousLocalFollowed.filterNot { entry ->
+                entry.artistId.removePrefix("MPLA").equals(effectiveLocalId, ignoreCase = true) ||
+                    (knownChannelId != null && entry.browseId?.removePrefix("MPLA")?.equals(knownChannelId, ignoreCase = true) == true) ||
+                    entry.name.trim().equals(cleanName, ignoreCase = true)
+            }
+        }
+
+        val optimisticOnlineList = if (nextFollowed) {
             val accents = listOf(0xFFEC008C, 0xFF3949AB, 0xFFF7941D, 0xFF00695C, 0xFF5E35B1, 0xFFD81B60)
             val newArtist = HomeArtistItem(
-                id = candidateChannelId,
+                id = knownChannelId ?: effectiveLocalId,
                 name = cleanName,
-                genre = detailState.subtitle.ifBlank { "YouTube Music" },
-                avatarUrl = thumbnailUrl?.takeIf { it.isNotBlank() } ?: detailState.avatarUrl,
+                genre = detailState.subtitle.ifBlank { "Artista" },
+                avatarUrl = effectiveAvatar,
                 accentHex = accents[previousSubscribed.size % accents.size]
             )
             listOf(newArtist) + previousSubscribed.filterNot { item ->
-                item.id.removePrefix("MPLA").equals(candidateChannelId, ignoreCase = true) ||
+                val itemId = item.id.removePrefix("MPLA")
+                (knownChannelId != null && itemId.equals(knownChannelId, ignoreCase = true)) ||
                     item.name.trim().equals(cleanName, ignoreCase = true)
             }
         } else {
             previousSubscribed.filterNot { item ->
-                item.id.removePrefix("MPLA").equals(candidateChannelId, ignoreCase = true) ||
+                val itemId = item.id.removePrefix("MPLA")
+                (knownChannelId != null && itemId.equals(knownChannelId, ignoreCase = true)) ||
+                    (cleanBrowseId != null && itemId.equals(cleanBrowseId, ignoreCase = true)) ||
                     item.name.trim().equals(cleanName, ignoreCase = true)
             }
         }
 
         _artistDetailState.update { current ->
             if (current.name.equals(cleanName, ignoreCase = true) ||
-                current.channelId?.removePrefix("MPLA")?.equals(candidateChannelId, ignoreCase = true) == true
+                (knownChannelId != null && current.channelId?.removePrefix("MPLA")?.equals(knownChannelId, ignoreCase = true) == true)
             ) {
-                current.copy(isSubscribed = nextFollowed)
+                current.copy(
+                    channelId = knownChannelId ?: current.channelId,
+                    isSubscribed = nextFollowed
+                )
             } else {
                 current
             }
         }
         _uiState.update { state ->
             state.copy(
-                onlineSubscribedArtists = optimisticList,
-                artists = if (state.isOnline) optimisticList else state.artists,
+                followedArtists = optimisticLocalFollowed,
+                onlineSubscribedArtists = if (state.isOnline && prefs.hasPersistedYouTubeSession) {
+                    optimisticOnlineList
+                } else {
+                    state.onlineSubscribedArtists
+                },
+                artists = if (state.isOnline && prefs.hasPersistedYouTubeSession) {
+                    optimisticOnlineList
+                } else {
+                    state.artists
+                },
                 statusMessage = if (nextFollowed) {
-                    "Siguiendo a $cleanName en YouTube Music"
+                    "Siguiendo a $cleanName"
                 } else {
                     "Dejaste de seguir a $cleanName"
                 }
@@ -1800,8 +2183,60 @@ class ZuneViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
+            if (nextFollowed) {
+                val restoreKeys = buildCollectionArtistRemovalKeys(
+                    artistId = effectiveLocalId,
+                    artistName = cleanName
+                )
+                preferencesDataStore.unmarkCollectionArtistRemoved(restoreKeys)
+            }
+            // Persistencia local garantizada primero (sin errores para modo sin sesión/offline/Deezer)
+            runCatching {
+                repository.setArtistFollowed(
+                    artistId = effectiveLocalId,
+                    name = cleanName,
+                    thumbnailUrl = effectiveAvatar,
+                    browseId = knownChannelId ?: cleanBrowseId ?: matchingLocalEntry?.browseId,
+                    followed = nextFollowed
+                )
+            }.onFailure { localErr ->
+                Log.w("ZuneFollow", "Error al guardar seguimiento local de $cleanName", localErr)
+            }
+
+            // Sincronización opcional con YouTube Music solo si hay red y sesión vinculada
+            if (isLocalOnlyMode(prefs) || !prefs.hasPersistedYouTubeSession) {
+                return@launch
+            }
+
+            val resolvedChannelId = knownChannelId ?: runCatching {
+                repository.resolveYouTubeArtistChannelId(cleanName)
+            }.getOrNull()
+
+            if (resolvedChannelId.isNullOrBlank()) {
+                return@launch
+            }
+
+            if (resolvedChannelId != knownChannelId) {
+                if (nextFollowed) {
+                    runCatching {
+                        repository.updateFollowedArtistChannelId(
+                            artistId = effectiveLocalId,
+                            name = cleanName,
+                            channelId = resolvedChannelId
+                        )
+                    }
+                }
+                _artistDetailState.update { current ->
+                    if (current.name.equals(cleanName, ignoreCase = true)) {
+                        current.copy(channelId = resolvedChannelId)
+                    } else {
+                        current
+                    }
+                }
+            }
+
             val result = repository.setOnlineArtistSubscription(
-                channelId = candidateChannelId,
+                channelId = resolvedChannelId,
                 subscribe = nextFollowed
             )
             result.fold(
@@ -1810,14 +2245,14 @@ class ZuneViewModel @Inject constructor(
                     if (refreshedRemote != null) {
                         val refreshedMapped = mapRemoteSubscribedArtists(refreshedRemote)
                         val ensuredList = if (nextFollowed && refreshedMapped.none {
-                                it.id.removePrefix("MPLA").equals(candidateChannelId, ignoreCase = true) ||
+                                it.id.removePrefix("MPLA").equals(resolvedChannelId, ignoreCase = true) ||
                                     it.name.trim().equals(cleanName, ignoreCase = true)
                             }
                         ) {
-                            (optimisticList.take(1) + refreshedMapped).distinctBy { it.id }
+                            (optimisticOnlineList.take(1) + refreshedMapped).distinctBy { it.id }
                         } else if (!nextFollowed) {
                             refreshedMapped.filterNot {
-                                it.id.removePrefix("MPLA").equals(candidateChannelId, ignoreCase = true) ||
+                                it.id.removePrefix("MPLA").equals(resolvedChannelId, ignoreCase = true) ||
                                     it.name.trim().equals(cleanName, ignoreCase = true)
                             }
                         } else {
@@ -1831,21 +2266,12 @@ class ZuneViewModel @Inject constructor(
                         }
                     }
                 },
-                onFailure = {
-                    _artistDetailState.update { current ->
-                        if (current.name.equals(cleanName, ignoreCase = true)) {
-                            current.copy(isSubscribed = alreadyFollowed)
-                        } else {
-                            current
-                        }
-                    }
-                    _uiState.update { state ->
-                        state.copy(
-                            onlineSubscribedArtists = previousSubscribed,
-                            artists = if (state.isOnline) previousSubscribed else state.artists,
-                            statusMessage = "No se pudo actualizar la suscripción de $cleanName en YouTube Music"
-                        )
-                    }
+                onFailure = { remoteErr ->
+                    // Tolerancia total a fallos de red/HTTP (400/401/403): se mantiene el estado local
+                    Log.w(
+                        "ZuneFollow",
+                        "No se pudo sincronizar suscripción de '$cleanName' ($resolvedChannelId) en YouTube Music; se conserva el estado local: ${remoteErr.message}"
+                    )
                 }
             )
         }
@@ -1876,6 +2302,15 @@ class ZuneViewModel @Inject constructor(
         val favoriteIds = _uiState.value.favoriteTracks.map { it.id }.toSet()
         val localOnly = isLocalOnlyMode()
 
+        val matchingLocalFollow = _uiState.value.followedArtists.firstOrNull { entry ->
+            entry.artistId.removePrefix("MPLA").equals(artist.browseId.removePrefix("MPLA"), ignoreCase = true) ||
+                (entry.browseId != null && entry.browseId.removePrefix("MPLA").equals(artist.browseId.removePrefix("MPLA"), ignoreCase = true)) ||
+                entry.name.trim().equals(artist.name.trim(), ignoreCase = true)
+        }
+        val cachedLocalChannelId = matchingLocalFollow?.browseId
+            ?.removePrefix("MPLA")
+            ?.takeIf { it.startsWith("UC", ignoreCase = true) }
+
         if (localOnly) {
             val localMatches = findLocalTracksForArtist(artist.name).map { track ->
                 if (track.id in favoriteIds) track.copy(isFavorite = true) else track
@@ -1893,6 +2328,7 @@ class ZuneViewModel @Inject constructor(
                     )
                 }
             val resolvedCover = artist.avatarUrl
+                ?: matchingLocalFollow?.thumbnailUrl
                 ?: localMatches.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
             _artistDetailState.value = ArtistDetailUiState(
                 artist = artist,
@@ -1914,8 +2350,8 @@ class ZuneViewModel @Inject constructor(
                 } else {
                     null
                 },
-                channelId = null,
-                isSubscribed = false
+                channelId = cachedLocalChannelId,
+                isSubscribed = matchingLocalFollow != null
             )
             return
         }
@@ -1924,21 +2360,23 @@ class ZuneViewModel @Inject constructor(
             item.id.removePrefix("MPLA").equals(artist.browseId.removePrefix("MPLA"), ignoreCase = true) ||
                 item.name.trim().equals(artist.name.trim(), ignoreCase = true)
         }
+        val alreadyFollowed = matchingLocalFollow != null || alreadyInOnlineList
 
         _artistDetailState.value = ArtistDetailUiState(
             artist = artist,
             name = artist.name,
             subtitle = artist.subtitle.ifBlank { "Artista" },
-            avatarUrl = artist.avatarUrl,
-            heroBannerUrl = artist.avatarUrl,
+            avatarUrl = artist.avatarUrl ?: matchingLocalFollow?.thumbnailUrl,
+            heroBannerUrl = artist.avatarUrl ?: matchingLocalFollow?.thumbnailUrl,
             isLoading = true,
             topTracks = emptyList(),
             albums = emptyList(),
             relatedArtists = emptyList(),
             playlists = emptyList(),
             errorMessage = null,
-            channelId = artist.browseId.removePrefix("MPLA").takeIf { it.startsWith("UC", ignoreCase = true) },
-            isSubscribed = alreadyInOnlineList
+            channelId = artist.browseId.removePrefix("MPLA").takeIf { it.startsWith("UC", ignoreCase = true) }
+                ?: cachedLocalChannelId,
+            isSubscribed = alreadyFollowed
         )
 
         artistDetailJob = viewModelScope.launch {
@@ -1993,7 +2431,13 @@ class ZuneViewModel @Inject constructor(
                     val resolvedChannelId = detail.channelId?.removePrefix("MPLA")
                         ?: detail.browseId.removePrefix("MPLA").takeIf { it.startsWith("UC", ignoreCase = true) }
                         ?: artist.browseId.removePrefix("MPLA").takeIf { it.startsWith("UC", ignoreCase = true) }
-                    val resolvedIsSubscribed = detail.isSubscribed ?: _uiState.value.onlineSubscribedArtists.any { item ->
+                        ?: cachedLocalChannelId
+                    val isLocallyFollowed = _uiState.value.followedArtists.any { entry ->
+                        (resolvedChannelId != null && entry.browseId?.removePrefix("MPLA")?.equals(resolvedChannelId, ignoreCase = true) == true) ||
+                            entry.artistId.removePrefix("MPLA").equals(artist.browseId.removePrefix("MPLA"), ignoreCase = true) ||
+                            entry.name.trim().equals(detail.name.trim(), ignoreCase = true)
+                    }
+                    val resolvedIsSubscribed = (detail.isSubscribed == true) || isLocallyFollowed || _uiState.value.onlineSubscribedArtists.any { item ->
                         (resolvedChannelId != null && item.id.removePrefix("MPLA").equals(resolvedChannelId, ignoreCase = true)) ||
                             item.name.trim().equals(detail.name.trim(), ignoreCase = true)
                     }
@@ -2062,8 +2506,9 @@ class ZuneViewModel @Inject constructor(
                         playlists = emptyList(),
                         errorMessage = error.localizedMessage?.takeIf { it.isNotBlank() }
                             ?: "No se pudo cargar el perfil online de ${artist.name}. Revisa tu conexión.",
-                        channelId = artist.browseId.removePrefix("MPLA").takeIf { it.startsWith("UC", ignoreCase = true) },
-                        isSubscribed = alreadyInOnlineList
+                        channelId = artist.browseId.removePrefix("MPLA").takeIf { it.startsWith("UC", ignoreCase = true) }
+                            ?: cachedLocalChannelId,
+                        isSubscribed = alreadyFollowed
                     )
                 }
             )
@@ -2299,18 +2744,228 @@ class ZuneViewModel @Inject constructor(
 
     fun deletePlaylist(playlist: HybridPlaylist) {
         viewModelScope.launch {
-            repository.deletePlaylist(playlist.id)
-            preferencesDataStore.unregisterPlaylistOrigin(
-                playlistId = playlist.id,
-                sourceBrowseId = playlist.sourceBrowseId
+            if (playlist.id > 0L) {
+                repository.deletePlaylist(playlist.id)
+                preferencesDataStore.unregisterPlaylistOrigin(
+                    playlistId = playlist.id,
+                    sourceBrowseId = playlist.sourceBrowseId
+                )
+            }
+            val remoteKeys = buildCollectionRemotePlaylistRemovalKeys(playlist)
+            if (playlist.id <= 0L || !playlist.sourceBrowseId.isNullOrBlank()) {
+                preferencesDataStore.markCollectionRemotePlaylistRemoved(remoteKeys)
+            }
+            preferencesDataStore.removeDownloadedPlaylistGroup(
+                playlistKey = playlist.sourceBrowseId,
+                playlistTitle = playlist.name
             )
             val removedTokens = buildPlaylistOriginTokens(playlist)
             _uiState.update { state ->
                 state.copy(
+                    onlinePlaylists = state.onlinePlaylists.filterNot { candidate ->
+                        candidate.id == playlist.id ||
+                            (remoteKeys.isNotEmpty() && buildCollectionRemotePlaylistRemovalKeys(candidate).any { it in remoteKeys })
+                    },
                     onlinePlaylistIds = state.onlinePlaylistIds - removedTokens,
                     offlinePlaylistIds = state.offlinePlaylistIds - removedTokens,
-                    statusMessage = "Playlist \"${playlist.name}\" eliminada"
+                    removedCollectionRemotePlaylistKeys = if (playlist.id <= 0L || !playlist.sourceBrowseId.isNullOrBlank()) {
+                        state.removedCollectionRemotePlaylistKeys + remoteKeys
+                    } else {
+                        state.removedCollectionRemotePlaylistKeys
+                    },
+                    statusMessage = "Playlist \"${playlist.name}\" eliminada de la colección"
                 )
+            }
+        }
+    }
+
+    /**
+     * Quita una pista de "Tus me gusta" (favoritos en Room y colección online) desde Colección.
+     */
+    fun removeTrackFromLikedCollection(track: Track) {
+        val trackId = track.id
+        if (trackId.isBlank()) return
+        markTrackPendingFavoriteState(trackId = trackId, videoId = track.videoId, liked = false)
+        playerController.updateTrackFavoriteState(trackId, false)
+        val prefs = userPreferences.value
+        viewModelScope.launch {
+            repository.setTrackFavorite(track, false)
+            if (track.isRemote && !isLocalOnlyMode(prefs) && prefs.hasPersistedYouTubeSession) {
+                repository.syncTrackLikeWithYouTubeMusic(track = track, liked = false)
+                    .onFailure { remoteErr ->
+                        Log.w(
+                            "ZuneLikeSync",
+                            "No se pudo quitar Me gusta en YouTube Music para '${track.title}'; se conserva estado local: ${remoteErr.message}"
+                        )
+                    }
+            }
+        }
+        _artistDetailState.update { detail ->
+            detail.copy(
+                topTracks = detail.topTracks.map {
+                    if (it.id == trackId) it.copy(isFavorite = false) else it
+                }
+            )
+        }
+        _moodPlaylistDetailState.update { detail ->
+            detail.copy(
+                tracks = detail.tracks.map {
+                    if (it.id == trackId) it.copy(isFavorite = false) else it
+                }
+            )
+        }
+        _uiState.update { state ->
+            state.copy(
+                favoriteTracks = state.favoriteTracks.filterNot { it.id == trackId },
+                onlineLikedSongs = state.onlineLikedSongs.filterNot { it.id == trackId },
+                onlineLibrarySongs = state.onlineLibrarySongs.map {
+                    if (it.id == trackId) it.copy(isFavorite = false) else it
+                },
+                onlineHistoryTracks = state.onlineHistoryTracks.map {
+                    if (it.id == trackId) it.copy(isFavorite = false) else it
+                },
+                listeningHistory = state.listeningHistory.map {
+                    if (it.id == trackId) it.copy(isFavorite = false) else it
+                },
+                recentlyPlayed = state.recentlyPlayed.map {
+                    if (it.id == trackId) it.copy(isFavorite = false) else it
+                },
+                localTracks = state.localTracks.map {
+                    if (it.id == trackId) it.copy(isFavorite = false) else it
+                },
+                downloadedEntries = state.downloadedEntries.map { entry ->
+                    if (entry.track.id == trackId) entry.copy(track = entry.track.copy(isFavorite = false)) else entry
+                },
+                statusMessage = "\"${track.title}\" eliminada de Tus \"me gusta\""
+            ).withRecomputedOfflineEntries()
+        }
+    }
+
+    /**
+     * Quita una pista de las vistas de Canciones, Añadido recientemente o Historial en Colección.
+     */
+    fun removeTrackFromCollectionLibrary(
+        track: Track,
+        isHistoryCategory: Boolean = false
+    ) {
+        val trackId = track.id
+        if (trackId.isBlank()) return
+        viewModelScope.launch {
+            if (isHistoryCategory) {
+                val historyKey = buildCollectionHistoryRemovalKey(trackId)
+                preferencesDataStore.markCollectionSongRemoved(historyKey)
+                _uiState.update { state ->
+                    state.copy(
+                        onlineHistoryTracks = state.onlineHistoryTracks.filterNot { it.id == trackId },
+                        listeningHistory = state.listeningHistory.filterNot { it.id == trackId },
+                        removedCollectionSongIds = state.removedCollectionSongIds + historyKey,
+                        statusMessage = "\"${track.title}\" eliminada del historial"
+                    )
+                }
+            } else {
+                val matchedDownload = _uiState.value.downloadedEntries.firstOrNull { entry ->
+                    entry.track.id == trackId ||
+                        (!track.videoId.isNullOrBlank() && entry.track.videoId == track.videoId)
+                }
+                if (matchedDownload != null) {
+                    repository.deleteDownloadedTrack(matchedDownload.track.id)
+                }
+                preferencesDataStore.markCollectionSongRemoved(trackId)
+                _uiState.update { state ->
+                    state.copy(
+                        onlineLibrarySongs = state.onlineLibrarySongs.filterNot { it.id == trackId },
+                        downloadedEntries = if (matchedDownload != null) {
+                            state.downloadedEntries.filterNot { it.track.id == matchedDownload.track.id }
+                        } else {
+                            state.downloadedEntries
+                        },
+                        removedCollectionSongIds = state.removedCollectionSongIds + trackId,
+                        statusMessage = "\"${track.title}\" eliminada de la colección"
+                    ).withRecomputedOfflineEntries()
+                }
+            }
+        }
+    }
+
+    /**
+     * Quita un álbum guardado de la pestaña Colección (tanto en modo Online como Offline).
+     */
+    fun removeAlbumFromCollection(album: CollectionAlbumItem) {
+        val keys = buildCollectionAlbumRemovalKeys(album)
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            preferencesDataStore.markCollectionAlbumRemoved(keys)
+            _uiState.update { state ->
+                val filteredSavedAlbums = state.onlineSavedAlbums.filterNot { saved ->
+                    val savedBrowse = saved.browseId.trim().lowercase(Locale.ROOT)
+                    val savedTitle = saved.title.trim().lowercase(Locale.ROOT)
+                    (savedBrowse.isNotEmpty() && "browse:$savedBrowse" in keys) ||
+                        (savedTitle.isNotEmpty() && "title:$savedTitle" in keys)
+                }
+                state.copy(
+                    onlineSavedAlbums = filteredSavedAlbums,
+                    removedCollectionAlbumKeys = state.removedCollectionAlbumKeys + keys,
+                    statusMessage = "Álbum \"${album.title}\" quitado de la colección"
+                )
+            }
+        }
+    }
+
+    /**
+     * Quita un artista guardado/seguido de la pestaña Colección (en Room, cuenta YouTube Music
+     * online y caché local de Colección).
+     */
+    fun removeArtistFromCollection(artist: CollectionArtistSummary) {
+        val cleanName = artist.name.trim()
+        val keys = buildCollectionArtistRemovalKeys(artist)
+        if (keys.isEmpty()) return
+
+        val candidateChannelId = artist.id.trim().removePrefix("MPLA")
+        val shouldSyncUnsubscribeOnline = _uiState.value.isOnline &&
+            userPreferences.value.hasPersistedYouTubeSession &&
+            candidateChannelId.startsWith("UC", ignoreCase = true)
+
+        _artistDetailState.update { detail ->
+            if (
+                detail.name.trim().equals(cleanName, ignoreCase = true) ||
+                detail.channelId?.removePrefix("MPLA")?.equals(candidateChannelId, ignoreCase = true) == true
+            ) {
+                detail.copy(isSubscribed = false)
+            } else {
+                detail
+            }
+        }
+
+        _uiState.update { state ->
+            val filteredOnlineArtists = state.onlineSubscribedArtists.filterNot { entry ->
+                buildCollectionArtistRemovalKeys(entry.id, entry.name).any { it in keys }
+            }
+            val filteredFollowedArtists = state.followedArtists.filterNot { entry ->
+                buildCollectionArtistRemovalKeys(entry.artistId, entry.name).any { it in keys }
+            }
+            state.copy(
+                followedArtists = filteredFollowedArtists,
+                onlineSubscribedArtists = filteredOnlineArtists,
+                artists = if (state.isOnline) filteredOnlineArtists else state.artists,
+                removedCollectionArtistKeys = state.removedCollectionArtistKeys + keys,
+                statusMessage = "Artista \"$cleanName\" quitado de la colección"
+            )
+        }
+
+        viewModelScope.launch {
+            preferencesDataStore.markCollectionArtistRemoved(keys)
+            repository.unfollowArtistIfPresent(
+                artistId = artist.id,
+                name = cleanName,
+                browseId = candidateChannelId.takeIf { it.startsWith("UC", ignoreCase = true) }
+            )
+            if (shouldSyncUnsubscribeOnline) {
+                runCatching {
+                    repository.setOnlineArtistSubscription(
+                        channelId = candidateChannelId,
+                        subscribe = false
+                    )
+                }
             }
         }
     }
@@ -2351,6 +3006,227 @@ class ZuneViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Cancela de inmediato la descarga masiva de playlist en curso, deteniendo el [Job] activo
+     * y restaurando el botón al estado listo/parcial conservando las canciones ya descargadas.
+     */
+    fun cancelPlaylistDownload() {
+        val activeJob = playlistDownloadJob
+        val currentProgress = _playlistDownloadState.value
+        if (activeJob?.isActive != true && !currentProgress.isDownloading) return
+
+        playlistDownloadJob = null
+        activeJob?.cancel(CancellationException("Descarga masiva cancelada por el usuario"))
+
+        val savedCount = currentProgress.completedCount
+        val titleSuffix = currentProgress.playlistTitle
+            .takeIf { it.isNotBlank() }
+            ?.let { " de \"$it\"" }
+            .orEmpty()
+        val statusText = if (savedCount > 0) {
+            val label = if (savedCount == 1) "1 canción descargada" else "$savedCount canciones descargadas"
+            "Descarga cancelada$titleSuffix · Se conservaron $label"
+        } else {
+            "Descarga cancelada$titleSuffix"
+        }
+
+        _playlistDownloadState.value = PlaylistDownloadProgressState()
+        _uiState.update { state ->
+            state.copy(
+                downloadingTrackIds = emptySet(),
+                statusMessage = statusText
+            )
+        }
+    }
+
+    /**
+     * Descarga secuencialmente todas las pistas remotas de una playlist que aún no están
+     * almacenadas localmente, actualizando el progreso (X/Y) en tiempo real y vinculando las
+     * canciones descargadas a la agrupación offline de esa misma playlist en Local / Modo Offline.
+     */
+    fun downloadPlaylistOffline(
+        playlistKey: String,
+        playlistTitle: String,
+        tracks: List<Track>,
+        playlistArtworkUri: String? = null
+    ) {
+        if (tracks.isEmpty()) return
+        val activeProgress = _playlistDownloadState.value
+        if (playlistDownloadJob?.isActive == true) {
+            if (activeProgress.playlistKey == playlistKey) {
+                cancelPlaylistDownload()
+            } else {
+                _uiState.update { state ->
+                    state.copy(statusMessage = "Ya hay una descarga de playlist en curso")
+                }
+            }
+            return
+        }
+
+        val cleanKey = playlistKey.trim().ifBlank { playlistTitle.trim() }
+        val cleanTitle = playlistTitle.trim().ifBlank { "Playlist sin conexión" }
+        val resolvedArtwork = playlistArtworkUri?.takeIf { it.isNotBlank() }
+            ?: tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+        val orderedTrackIds = tracks.map { it.id }
+        val orderedVideoIds = tracks.map { it.videoId.orEmpty() }
+
+        val existingEntries = _uiState.value.downloadedEntries
+        val downloadedIds = existingEntries.mapTo(HashSet(existingEntries.size)) { it.track.id }
+        val downloadedVideoIds = existingEntries.mapNotNullTo(HashSet(existingEntries.size)) { it.track.videoId }
+
+        val pendingTracks = tracks
+            .filter { track ->
+                track.isRemote &&
+                    track.id !in downloadedIds &&
+                    (track.videoId == null || track.videoId !in downloadedVideoIds)
+            }
+            .distinctBy { it.videoId ?: it.id }
+
+        if (pendingTracks.isEmpty()) {
+            viewModelScope.launch {
+                preferencesDataStore.upsertDownloadedPlaylistGroup(
+                    DownloadedPlaylistGroupPreference(
+                        playlistKey = cleanKey,
+                        title = cleanTitle,
+                        artworkUri = resolvedArtwork,
+                        orderedTrackIds = orderedTrackIds,
+                        orderedVideoIds = orderedVideoIds,
+                        updatedAtEpochMs = System.currentTimeMillis()
+                    )
+                )
+            }
+            _uiState.update { state ->
+                state.copy(statusMessage = "Todas las canciones disponibles ya están descargadas")
+            }
+            return
+        }
+
+        val total = pendingTracks.size
+        var launchedJob: Job? = null
+        launchedJob = viewModelScope.launch {
+            var successCount = 0
+            var groupPersisted = false
+            val touchedIds = mutableSetOf<String>()
+            val resolvedIdsForGroup = orderedTrackIds.toMutableList()
+            val resolvedVideoIdsForGroup = orderedVideoIds.toMutableList()
+
+            _playlistDownloadState.value = PlaylistDownloadProgressState(
+                playlistKey = cleanKey,
+                playlistTitle = cleanTitle,
+                isDownloading = true,
+                completedCount = 0,
+                totalCount = total
+            )
+            try {
+                pendingTracks.forEachIndexed { index, track ->
+                    ensureActive()
+                    touchedIds += track.id
+                    _uiState.update { state ->
+                        state.copy(downloadingTrackIds = state.downloadingTrackIds + track.id)
+                    }
+                    val prefs = userPreferences.value
+                    val result = repository.downloadYouTubeTrackOffline(
+                        track = track,
+                        preferOpus = prefs.preferOpusAudio,
+                        qualityPreset = prefs.audioQuality
+                    )
+                    ensureActive()
+                    result.onSuccess { localTrack ->
+                        successCount++
+                        val slot = resolvedIdsForGroup.indexOf(track.id)
+                        if (slot >= 0) {
+                            resolvedIdsForGroup[slot] = localTrack.id
+                            if (!localTrack.videoId.isNullOrBlank()) {
+                                resolvedVideoIdsForGroup[slot] = localTrack.videoId
+                            }
+                        }
+                        if (!groupPersisted || successCount == 1) {
+                            groupPersisted = true
+                            preferencesDataStore.upsertDownloadedPlaylistGroup(
+                                DownloadedPlaylistGroupPreference(
+                                    playlistKey = cleanKey,
+                                    title = cleanTitle,
+                                    artworkUri = resolvedArtwork ?: localTrack.artworkUri,
+                                    orderedTrackIds = resolvedIdsForGroup.toList(),
+                                    orderedVideoIds = resolvedVideoIdsForGroup.toList(),
+                                    updatedAtEpochMs = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                    _uiState.update { state ->
+                        state.copy(downloadingTrackIds = state.downloadingTrackIds - track.id)
+                    }
+                    _playlistDownloadState.value = PlaylistDownloadProgressState(
+                        playlistKey = cleanKey,
+                        playlistTitle = cleanTitle,
+                        isDownloading = true,
+                        completedCount = index + 1,
+                        totalCount = total
+                    )
+                }
+
+                if (successCount > 0) {
+                    preferencesDataStore.upsertDownloadedPlaylistGroup(
+                        DownloadedPlaylistGroupPreference(
+                            playlistKey = cleanKey,
+                            title = cleanTitle,
+                            artworkUri = resolvedArtwork,
+                            orderedTrackIds = resolvedIdsForGroup.toList(),
+                            orderedVideoIds = resolvedVideoIdsForGroup.toList(),
+                            updatedAtEpochMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+
+                val summaryMessage = when {
+                    successCount == total -> {
+                        val songsLabel = if (successCount == 1) "1 canción" else "$successCount canciones"
+                        "\"$cleanTitle\" descargada ($songsLabel)"
+                    }
+                    successCount > 0 -> {
+                        "Descargadas $successCount de $total canciones de \"$cleanTitle\""
+                    }
+                    else -> {
+                        "No se pudieron descargar las canciones de \"$cleanTitle\""
+                    }
+                }
+                _uiState.update { state ->
+                    state.copy(statusMessage = summaryMessage)
+                }
+            } catch (cancelled: CancellationException) {
+                if (successCount > 0) {
+                    runCatching {
+                        preferencesDataStore.upsertDownloadedPlaylistGroup(
+                            DownloadedPlaylistGroupPreference(
+                                playlistKey = cleanKey,
+                                title = cleanTitle,
+                                artworkUri = resolvedArtwork,
+                                orderedTrackIds = resolvedIdsForGroup.toList(),
+                                orderedVideoIds = resolvedVideoIdsForGroup.toList(),
+                                updatedAtEpochMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                }
+                throw cancelled
+            } finally {
+                if (playlistDownloadJob === launchedJob) {
+                    playlistDownloadJob = null
+                }
+                if (_playlistDownloadState.value.playlistKey == cleanKey) {
+                    _playlistDownloadState.value = PlaylistDownloadProgressState()
+                }
+                if (touchedIds.isNotEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(downloadingTrackIds = state.downloadingTrackIds - touchedIds)
+                    }
+                }
+            }
+        }
+        playlistDownloadJob = launchedJob
+    }
+
     fun deleteDownloadedTrack(track: Track) {
         viewModelScope.launch {
             repository.deleteDownloadedTrack(track.id)
@@ -2358,7 +3234,7 @@ class ZuneViewModel @Inject constructor(
                 state.copy(
                     downloadedEntries = state.downloadedEntries.filterNot { it.track.id == track.id },
                     statusMessage = "Descarga eliminada · Espacio liberado (${track.title})"
-                )
+                ).withRecomputedOfflineEntries()
             }
         }
     }
@@ -2370,6 +3246,7 @@ class ZuneViewModel @Inject constructor(
         if (trackIds.isEmpty()) return
         viewModelScope.launch {
             val deletedCount = repository.deleteDownloadedTracksForPlaylist(trackIds)
+            preferencesDataStore.removeDownloadedPlaylistGroup(playlistTitle = playlistTitle)
             val idSet = trackIds.toSet()
             _uiState.update { state ->
                 val message = if (deletedCount > 0) {
@@ -2385,7 +3262,7 @@ class ZuneViewModel @Inject constructor(
                 state.copy(
                     downloadedEntries = state.downloadedEntries.filterNot { it.track.id in idSet },
                     statusMessage = message
-                )
+                ).withRecomputedOfflineEntries()
             }
         }
     }
@@ -2400,19 +3277,49 @@ class ZuneViewModel @Inject constructor(
             currentState.favoriteTracks.any { it.id == track.id } ||
             currentState.onlineLikedSongs.any { it.id == track.id }
         _trackOptionsState.update { state ->
-            state.copy(optionsTrack = track.copy(isFavorite = isFav))
+            state.copy(
+                optionsTrack = track.copy(isFavorite = isFav),
+                collectionDeleteAction = null
+            )
+        }
+    }
+
+    /**
+     * Abre el mismo `ModalBottomSheet` contextual unificado desde la pestaña **Colección**,
+     * habilitando de forma exclusiva la acción destructiva [deleteAction] ("Eliminar").
+     */
+    fun openCollectionTrackOptions(
+        track: Track,
+        deleteAction: CollectionTrackDeleteAction
+    ) {
+        val currentState = _uiState.value
+        val isFav = track.isFavorite ||
+            currentState.favoriteTracks.any { it.id == track.id } ||
+            currentState.onlineLikedSongs.any { it.id == track.id }
+        _trackOptionsState.update { state ->
+            state.copy(
+                optionsTrack = track.copy(isFavorite = isFav),
+                collectionDeleteAction = deleteAction
+            )
         }
     }
 
     fun dismissTrackOptions() {
         _trackOptionsState.update { state ->
-            state.copy(optionsTrack = null)
+            state.copy(
+                optionsTrack = null,
+                collectionDeleteAction = null
+            )
         }
     }
 
     fun openPlaylistPickerForTrack(track: Track) {
         _trackOptionsState.update { state ->
-            state.copy(optionsTrack = null, pendingPlaylistTrack = track)
+            state.copy(
+                optionsTrack = null,
+                collectionDeleteAction = null,
+                pendingPlaylistTrack = track
+            )
         }
     }
 
@@ -2652,14 +3559,18 @@ class ZuneViewModel @Inject constructor(
             else -> listOf(track) + _uiState.value.recentlyPlayed
         }
 
-        lastRecordedPlaybackTrackId = track.id
-        viewModelScope.launch {
-            repository.recordRecentlyPlayed(track)
-        }
+        // Prioridad absoluta: cancela cualquier resolución previa y dispara setMediaItems + prepare() + play()
+        repository.cancelPendingStreamResolution()
+        playerController.playTrack(track, effectiveQueue)
 
+        lastRecordedPlaybackTrackId = track.id
+        secondaryPlayHistoryJob?.cancel()
         val localOnly = isLocalOnlyMode()
         val trackMatchesMode = if (localOnly) track.isLocal else track.isRemote
-        if (trackMatchesMode) {
+        secondaryPlayHistoryJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(250L)
+            repository.recordRecentlyPlayed(track)
+            if (!trackMatchesMode) return@launch
             val activeFallback = if (localOnly) {
                 offlineShuffledFallbackPool.value.filter { it.isLocal }
             } else {
@@ -2682,7 +3593,6 @@ class ZuneViewModel @Inject constructor(
                 state.copy(recentlyPlayed = updatedRecent)
             }
         }
-        playerController.playTrack(track, effectiveQueue)
     }
 
     fun playHeroSuggestion(suggestion: HeroSlide.Suggestion) {
@@ -2703,8 +3613,10 @@ class ZuneViewModel @Inject constructor(
 
     fun playArtistTopTracks(artist: HomeArtistItem) {
         if (isLocalOnlyMode()) {
-            val artistKey = artist.name.trim().lowercase()
-            val metadataMatches = offlineTracksByArtistKey.value[artistKey].orEmpty()
+            val artistKey = ArtistNameNormalizer.normalizationKey(artist.name)
+                ?: artist.name.trim().lowercase(Locale.ROOT)
+            val metadataMatches = offlineTracksByArtistKey.value[artistKey]
+                ?: offlineTracksByArtistKey.value[artist.name.trim().lowercase(Locale.ROOT)].orEmpty()
             val directOfflineMatches = _uiState.value.allOfflineEntries
                 .map { it.track }
                 .filter {
@@ -2857,6 +3769,54 @@ class ZuneViewModel @Inject constructor(
         castManager.disconnectCast()
     }
 
+    fun selectAudioOutputDevice(device: AudioOutputDeviceInfo) {
+        if (device.isRemoteCast) return
+        val wasCasting = audioOutputState.value.isCasting || audioOutputState.value.isCastConnecting
+        val selected = audioOutputMonitor.selectOutputDevice(device)
+        val effectiveId = if (selected) audioOutputMonitor.preferredDeviceId.value else null
+        playerController.setPreferredAudioOutputDevice(effectiveId)
+        if (wasCasting) {
+            castManager.disconnectCast()
+        }
+    }
+
+    fun isDeezerTrackItem(browseId: String): Boolean {
+        return DeezerCatalogIds.extractTrackItemId(browseId) != null
+    }
+
+    fun isArtistCurrentlyFollowed(
+        uiState: HomeUiState,
+        artistState: ArtistDetailUiState
+    ): Boolean {
+        val activeArtistBrowseId = artistState.artist?.browseId?.trim()?.takeIf { it.isNotBlank() }
+        val activeChannelId = artistState.channelId?.trim()?.removePrefix("MPLA")?.takeIf { it.isNotBlank() }
+            ?: activeArtistBrowseId?.removePrefix("MPLA")
+        val activeArtistName = artistState.name.trim()
+        if (activeArtistName.isEmpty()) return false
+        if (artistState.isSubscribed == true) return true
+        val matchedLocal = uiState.followedArtists.any { entry ->
+            val entryId = entry.artistId.removePrefix("MPLA")
+            val entryBrowse = entry.browseId?.removePrefix("MPLA")
+            (activeChannelId != null && (entryId.equals(activeChannelId, ignoreCase = true) || entryBrowse?.equals(activeChannelId, ignoreCase = true) == true)) ||
+                (activeArtistBrowseId != null && (entryId.equals(activeArtistBrowseId, ignoreCase = true) || entryBrowse?.equals(activeArtistBrowseId, ignoreCase = true) == true)) ||
+                entry.name.trim().equals(activeArtistName, ignoreCase = true)
+        }
+        if (matchedLocal) return true
+        return uiState.isOnline && uiState.onlineSubscribedArtists.any { entry ->
+            (activeChannelId != null && entry.id.removePrefix("MPLA").equals(activeChannelId, ignoreCase = true)) ||
+                entry.name.trim().equals(activeArtistName, ignoreCase = true)
+        }
+    }
+
+    fun buildCreatePlaylistAvailableTracks(uiState: HomeUiState): List<Track> {
+        return if (uiState.isOnline) {
+            (uiState.recentlyPlayed.filter { it.isRemote } + uiState.onlineLibrarySongs.filter { it.isRemote })
+                .distinctBy { it.id }
+        } else {
+            uiState.allOfflineEntries.map { it.track }.filter { it.isLocal }.distinctBy { it.id }
+        }
+    }
+
     fun toggleFavorite(trackId: String) {
         val currentState = _uiState.value
         val candidateTrack = currentState.playback.currentTrack?.takeIf { it.id == trackId }
@@ -2882,10 +3842,28 @@ class ZuneViewModel @Inject constructor(
             currentState.onlineLikedSongs.any { it.id == trackId }
         val nextFav = !currentlyFav
 
+        markTrackPendingFavoriteState(
+            trackId = trackId,
+            videoId = candidateTrack?.videoId,
+            liked = nextFav
+        )
         playerController.updateTrackFavoriteState(trackId, nextFav)
+        val prefs = userPreferences.value
         viewModelScope.launch {
+            if (nextFav) {
+                preferencesDataStore.unmarkCollectionSongRemoved(trackId)
+            }
             if (candidateTrack != null) {
                 repository.setTrackFavorite(candidateTrack, nextFav)
+                if (candidateTrack.isRemote && !isLocalOnlyMode(prefs) && prefs.hasPersistedYouTubeSession) {
+                    repository.syncTrackLikeWithYouTubeMusic(track = candidateTrack, liked = nextFav)
+                        .onFailure { remoteErr ->
+                            Log.w(
+                                "ZuneLikeSync",
+                                "No se pudo sincronizar like=$nextFav en YouTube Music para '${candidateTrack.title}'; se conserva estado local: ${remoteErr.message}"
+                            )
+                        }
+                }
             } else {
                 repository.updateHistoryFavorite(trackId, nextFav)
             }
@@ -3029,14 +4007,6 @@ class ZuneViewModel @Inject constructor(
         viewModelScope.launch { preferencesDataStore.setShowPlayerBottomBar(enabled) }
     }
 
-    fun setSwipeRightAction(action: TrackSwipeAction) {
-        viewModelScope.launch { preferencesDataStore.setSwipeRightAction(action) }
-    }
-
-    fun setSwipeLeftAction(action: TrackSwipeAction) {
-        viewModelScope.launch { preferencesDataStore.setSwipeLeftAction(action) }
-    }
-
     fun setSwipeDownToDismissPlayer(enabled: Boolean) {
         viewModelScope.launch { preferencesDataStore.setSwipeDownToDismissPlayer(enabled) }
     }
@@ -3088,11 +4058,25 @@ class ZuneViewModel @Inject constructor(
 
     fun signOutAccount() {
         viewModelScope.launch {
+            artistAvatarEnrichJob?.cancel()
             lastSyncedAccountKey = null
             lastLoadedSignature = null
             onlineAccountHistoryFlow.value = emptyList()
             repository.clearYouTubeSessionCookies()
             preferencesDataStore.clearSession()
+            val localFallbackArtists = runCatchingCancellable {
+                val allOffline = _uiState.value.allOfflineEntries.map { it.track }
+                if (allOffline.isEmpty()) {
+                    emptyList()
+                } else {
+                    resolveArtistsForCurrentMode(
+                        allOfflineTracks = allOffline,
+                        prefs = userPreferences.value.copy(isSignedIn = false),
+                        recentHistory = roomRecentHistoryFlow.value.filter { it.isLocal },
+                        networkOnline = isNetworkOnline.value
+                    )
+                }
+            }.getOrDefault(emptyList())
             _uiState.update { state ->
                 state.copy(
                     hasYouTubeSession = false,
@@ -3103,15 +4087,168 @@ class ZuneViewModel @Inject constructor(
                     onlineHistoryTracks = emptyList(),
                     onlineSavedAlbums = emptyList(),
                     onlineSubscribedArtists = emptyList(),
-                    artists = if (state.isOnline) emptyList() else state.artists,
+                    artists = localFallbackArtists,
                     statusMessage = "Sesión cerrada"
                 )
             }
         }
     }
 
+    /**
+     * Importa una playlist pública de **Spotify** (por enlace `open.spotify.com/playlist/…` o
+     * `spotify.link/…`) sin login ni API keys, guardándola localmente en Room (`accountKey = "shared"`).
+     * La reproducción de cada pista se resuelve dinámicamente mediante YouTube Music.
+     */
+    fun importSpotifyPlaylist(
+        rawUrl: String,
+        onResult: (success: Boolean, message: String) -> Unit = { _, _ -> }
+    ) {
+        val cleanInput = rawUrl.trim()
+        if (cleanInput.isEmpty()) {
+            onResult(false, "Ingresa un enlace público de playlist de Spotify.")
+            return
+        }
+        viewModelScope.launch {
+            if (isLocalOnlyMode()) {
+                onResult(
+                    false,
+                    "Desactiva el modo sin conexión y verifica tu red para importar desde Spotify."
+                )
+                return@launch
+            }
+
+            repository.importSpotifyPublicPlaylist(cleanInput).fold(
+                onSuccess = { summary ->
+                    val ref = summary.playlist
+                    preferencesDataStore.registerPlaylistOrigin(
+                        playlistId = ref.savedPlaylistId,
+                        isOnlineOrigin = true,
+                        sourceBrowseId = ref.sourceBrowseId
+                    )
+                    val addedTokens = buildSet {
+                        if (ref.savedPlaylistId > 0L) add(ref.savedPlaylistId.toString())
+                        if (ref.sourceBrowseId.isNotBlank()) add("browse:${ref.sourceBrowseId}")
+                    }
+                    val message = "\"${ref.title}\" (${ref.trackCount} pistas) guardada en tu colección"
+                    _uiState.update { state ->
+                        state.copy(
+                            onlinePlaylistIds = state.onlinePlaylistIds + addedTokens,
+                            offlinePlaylistIds = state.offlinePlaylistIds - addedTokens,
+                            statusMessage = message
+                        )
+                    }
+                    onResult(true, message)
+                },
+                onFailure = { error ->
+                    val errMsg = error.message?.takeIf { it.isNotBlank() }
+                        ?: "No se pudo importar. Solo se admiten listas públicas de Spotify."
+                    onResult(false, errMsg)
+                }
+            )
+        }
+    }
+
+    /**
+     * Importa una lista de reproducción o usuario público de Deezer (por ID o URL)
+     * y la guarda localmente en Room (`accountKey = "shared"`) sin requerir login.
+     */
+    fun importDeezerPlaylist(
+        rawPublicIdOrUrl: String,
+        onResult: (success: Boolean, message: String) -> Unit = { _, _ -> }
+    ) {
+        val cleanInput = rawPublicIdOrUrl.trim()
+        if (cleanInput.isEmpty()) {
+            onResult(false, "Ingresa un ID o enlace público de Deezer.")
+            return
+        }
+        connectDeezer(rawPublicIdOrUrl = cleanInput, onResult = onResult)
+    }
+
+    /**
+     * Activa la sincronización del catálogo público de Deezer (sin OAuth) y, si el usuario ingresa
+     * un ID o enlace público de usuario/playlist de Deezer, importa sus listas públicas a Colección
+     * usando Room (`accountKey = "shared"`).
+     */
+    fun connectDeezer(
+        rawPublicIdOrUrl: String = "",
+        onResult: (success: Boolean, message: String) -> Unit = { _, _ -> }
+    ) {
+        val cleanInput = rawPublicIdOrUrl.trim()
+        viewModelScope.launch {
+            if (cleanInput.isEmpty()) {
+                preferencesDataStore.connectDeezer()
+                lastLoadedSignature = null
+                if (!isLocalOnlyMode()) {
+                    loadMoodCategories(forceRefresh = true)
+                    loadGlobalChartsPlaylists(forceRefresh = true)
+                }
+                val message = "Catálogo público de Deezer activo"
+                _uiState.update { it.copy(statusMessage = message) }
+                onResult(true, message)
+                return@launch
+            }
+
+            if (isLocalOnlyMode()) {
+                onResult(
+                    false,
+                    "Desactiva el modo sin conexión y verifica tu red para importar desde Deezer."
+                )
+                return@launch
+            }
+
+            repository.importDeezerPublicSource(cleanInput).fold(
+                onSuccess = { summary ->
+                    val addedTokens = mutableSetOf<String>()
+                    summary.importedPlaylists.forEach { ref ->
+                        preferencesDataStore.registerPlaylistOrigin(
+                            playlistId = ref.savedPlaylistId,
+                            isOnlineOrigin = true,
+                            sourceBrowseId = ref.sourceBrowseId
+                        )
+                        if (ref.savedPlaylistId > 0L) addedTokens.add(ref.savedPlaylistId.toString())
+                        if (ref.sourceBrowseId.isNotBlank()) addedTokens.add("browse:${ref.sourceBrowseId}")
+                    }
+
+                    preferencesDataStore.connectDeezer(
+                        userId = summary.userId,
+                        displayName = summary.displayName,
+                        avatarUrl = summary.avatarUrl,
+                        importedPlaylistCount = summary.importedPlaylists.size
+                    )
+                    lastLoadedSignature = null
+                    if (!isLocalOnlyMode()) {
+                        loadMoodCategories(forceRefresh = true)
+                        loadGlobalChartsPlaylists(forceRefresh = true)
+                    }
+
+                    val count = summary.importedPlaylists.size
+                    val message = when {
+                        count == 1 -> "\"${summary.importedPlaylists.first().title}\" importada a tu colección"
+                        count > 1 -> "$count listas públicas importadas a tu colección"
+                        summary.displayName.isNotBlank() -> "Listas de ${summary.displayName} sincronizadas"
+                        else -> "Lista importada a tu colección"
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            onlinePlaylistIds = state.onlinePlaylistIds + addedTokens,
+                            offlinePlaylistIds = state.offlinePlaylistIds - addedTokens,
+                            statusMessage = message
+                        )
+                    }
+                    onResult(true, message)
+                },
+                onFailure = { error ->
+                    val errMsg = error.message?.takeIf { it.isNotBlank() }
+                        ?: "No se pudo importar desde Deezer. Verifica el ID o enlace público."
+                    onResult(false, errMsg)
+                }
+            )
+        }
+    }
+
     fun resetSession(onReset: () -> Unit) {
         viewModelScope.launch {
+            artistAvatarEnrichJob?.cancel()
             playerController.stopAndClear()
             lastSyncedAccountKey = null
             lastLoadedSignature = null
@@ -3237,6 +4374,8 @@ class ZuneViewModel @Inject constructor(
             append("|")
             append(prefs.hasPersistedYouTubeSession)
             append("|")
+            append(prefs.isDeezerConnected)
+            append("|")
             append(resolveAccountKey(prefs))
             append("|")
             append(prefs.favoriteArtists.joinToString(",") { "${it.id}:${it.name}:${it.avatarUrl.orEmpty()}" })
@@ -3266,6 +4405,8 @@ class ZuneViewModel @Inject constructor(
                         append("|")
                         append(prefs.hasPersistedYouTubeSession)
                         append("|")
+                        append(prefs.isDeezerConnected)
+                        append("|")
                         append(resolveAccountKey(prefs))
                         append("|")
                         append(prefs.favoriteArtists.joinToString(",") { it.id })
@@ -3274,17 +4415,26 @@ class ZuneViewModel @Inject constructor(
                     }
 
                     val currentOfflineTracks = _uiState.value.allOfflineEntries.map { it.track }
-                    val immediateArtists = if (localOnly) {
+                    val immediateArtists = if (localOnly || !prefs.hasPersistedYouTubeSession) {
                         resolveArtistsForCurrentMode(
                             allOfflineTracks = currentOfflineTracks,
                             prefs = prefs,
                             recentHistory = roomRecentHistoryFlow.value.filter { it.isLocal },
                             networkOnline = netOnline
                         )
-                    } else if (prefs.hasPersistedYouTubeSession) {
-                        _uiState.value.onlineSubscribedArtists
                     } else {
-                        emptyList()
+                        val snapshotState = _uiState.value
+                        val existingAvatars = buildExistingArtistAvatarsMap(
+                            snapshotState.artists + snapshotState.onlineSubscribedArtists
+                        ) + repository.getCachedArtistAvatarsMap()
+                        buildOnlineHomeArtists(
+                            subscribedArtists = snapshotState.onlineSubscribedArtists,
+                            historyTracks = (roomRecentHistoryFlow.value.filter { it.isRemote } + snapshotState.onlineHistoryTracks),
+                            likedSongs = snapshotState.onlineLikedSongs,
+                            librarySongs = snapshotState.onlineLibrarySongs,
+                            followedArtists = snapshotState.followedArtists,
+                            cachedAvatars = existingAvatars
+                        )
                     }
                     _uiState.update { state ->
                         state.copy(
@@ -3296,6 +4446,20 @@ class ZuneViewModel @Inject constructor(
 
                     if (onlineActive && _uiState.value.moodMoments.isEmpty() && !_uiState.value.isLoadingMoodCategories) {
                         loadMoodCategories(forceRefresh = false)
+                    }
+                    if (onlineActive && prefs.isDeezerConnected) {
+                        if (_uiState.value.globalChartPlaylists.isEmpty() && !_uiState.value.isLoadingGlobalCharts) {
+                            loadGlobalChartsPlaylists(forceRefresh = false)
+                        }
+                    } else if (_uiState.value.globalChartPlaylists.isNotEmpty() || _uiState.value.isLoadingGlobalCharts) {
+                        globalChartsJob?.cancel()
+                        _uiState.update { state ->
+                            state.copy(
+                                globalChartPlaylists = emptyList(),
+                                isLoadingGlobalCharts = false,
+                                globalChartsError = null
+                            )
+                        }
                     }
 
                     if (signature == lastLoadedSignature) return@collectLatest
@@ -3377,7 +4541,11 @@ class ZuneViewModel @Inject constructor(
             )
         }
 
-        val favIds = _uiState.value.favoriteTracks.map { it.id }.toSet()
+        pruneExpiredLikeOverrides()
+        val favIds = _uiState.value.favoriteTracks
+            .filterNot { isPendingUnliked(it) }
+            .map { it.id }
+            .toSet()
         val resolvedOnlinePlaylists = when {
             !hasSession -> emptyList()
             onlineBundle != null -> onlineBundle.playlists
@@ -3385,9 +4553,17 @@ class ZuneViewModel @Inject constructor(
         }
         val resolvedOnlineLiked = when {
             !hasSession -> emptyList()
-            onlineBundle != null -> onlineBundle.likedSongs.filter { it.isRemote }.filterIndividualRecentTracks()
-            else -> _uiState.value.onlineLikedSongs
+            onlineBundle != null -> {
+                val remoteLiked = onlineBundle.likedSongs
+                    .filter { it.isRemote && !isPendingUnliked(it) }
+                    .filterIndividualRecentTracks()
+                val preservedLocalLiked = _uiState.value.onlineLikedSongs
+                    .filter { it.isRemote && isPendingLiked(it) && !isPendingUnliked(it) }
+                (preservedLocalLiked + remoteLiked).distinctBy { it.id }
+            }
+            else -> _uiState.value.onlineLikedSongs.filterNot { isPendingUnliked(it) }
         }
+        val effectiveLikedIds = favIds + resolvedOnlineLiked.map { it.id }.toSet()
         val resolvedOnlineHistory = when {
             !hasSession -> emptyList()
             onlineBundle != null -> onlineBundle.historyTracks.filter { it.isRemote }.filterIndividualRecentTracks()
@@ -3398,7 +4574,13 @@ class ZuneViewModel @Inject constructor(
             onlineBundle != null -> onlineBundle.librarySongs
                 .filter { it.isRemote }
                 .filterIndividualRecentTracks()
-                .map { if (it.id in favIds) it.copy(isFavorite = true) else it }
+                .map { track ->
+                    when {
+                        isPendingUnliked(track) -> track.copy(isFavorite = false)
+                        track.id in effectiveLikedIds || isPendingLiked(track) -> track.copy(isFavorite = true)
+                        else -> track
+                    }
+                }
             else -> _uiState.value.onlineLibrarySongs
         }
         val resolvedOnlineAlbums: List<ArtistAlbumItem> = when {
@@ -3460,6 +4642,38 @@ class ZuneViewModel @Inject constructor(
             regionalTopTracks.filter { it.isRemote }.filterIndividualRecentTracks() + onlineRecommendations
             ).distinctBy { it.id }.take(24)
 
+        val cachedAvatars = repository.getCachedArtistAvatarsMap()
+        val resolvedHomeArtists: List<HomeArtistItem> = if (hasSession) {
+            val fromUserAccount = buildOnlineHomeArtists(
+                subscribedArtists = resolvedOnlineArtists,
+                historyTracks = combinedOnlineHistory,
+                likedSongs = resolvedOnlineLiked,
+                librarySongs = resolvedOnlineLibrarySongs,
+                followedArtists = _uiState.value.followedArtists,
+                cachedAvatars = cachedAvatars
+            )
+            if (fromUserAccount.isNotEmpty()) {
+                fromUserAccount
+            } else {
+                buildOnlineHomeArtists(
+                    subscribedArtists = emptyList(),
+                    historyTracks = emptyList(),
+                    likedSongs = emptyList(),
+                    librarySongs = emptyList(),
+                    followedArtists = emptyList(),
+                    fallbackTracks = resolvedMostPlayed,
+                    cachedAvatars = cachedAvatars
+                )
+            }
+        } else {
+            resolveArtistsForCurrentMode(
+                allOfflineTracks = allOfflineTracks.filter { it.isLocal },
+                prefs = prefs.copy(isSignedIn = false),
+                recentHistory = roomRecentHistoryFlow.value.filter { it.isLocal },
+                networkOnline = networkOnline
+            )
+        }
+
         val allRemoteTracks = (
             resolvedOnlineLibrarySongs + recommendationBundle.groupedBySeed.flatMap { it.second }.filter { it.isRemote }
             ).filterIndividualRecentTracks().distinctBy { it.id }
@@ -3470,7 +4684,7 @@ class ZuneViewModel @Inject constructor(
             suggestionsSource = allRemoteTracks.ifEmpty {
                 mergedRecentlyPlayed.ifEmpty { resolvedMostPlayed }
             },
-            artists = resolvedOnlineArtists,
+            artists = resolvedHomeArtists,
             favoriteGenres = prefs.favoriteGenres,
             groupedBySeed = recommendationBundle.groupedBySeed
         )
@@ -3480,8 +4694,13 @@ class ZuneViewModel @Inject constructor(
             recentTracks = mergedRecentlyPlayed,
             mostPlayedTracks = resolvedMostPlayed,
             slides = slides,
-            artists = resolvedOnlineArtists,
+            artists = resolvedHomeArtists,
             isOnlineMode = true
+        )
+
+        enrichHomeArtistsAvatarsAsync(
+            artists = resolvedHomeArtists,
+            allowNetwork = networkOnline
         )
     }
 
@@ -3495,6 +4714,7 @@ class ZuneViewModel @Inject constructor(
         deviceTracks: List<Track>,
         allOfflineTracks: List<Track>
     ) {
+        artistAvatarEnrichJob?.cancel()
         val localOnlyTracks = allOfflineTracks.filter { it.isLocal }
         val localOnlyHistory = roomRecentHistoryFlow.value.filter { it.isLocal }
         updateOfflineFallbackPool(localOnlyTracks)
@@ -3539,9 +4759,12 @@ class ZuneViewModel @Inject constructor(
     }
 
     /**
-     * Resuelve los artistas visibles en "Artistas >" respetando separación estricta Online vs. Offline:
-     * - Modo Offline: exclusivamente artistas extraídos de metadatos de canciones locales/descargadas.
-     * - Modo Online: exclusivamente artistas seguidos/suscritos en YouTube Music (cero artistas locales).
+     * Resuelve los artistas visibles en "Artistas >" según el estado de sesión y conectividad:
+     * - Modo Offline o sin sesión de YouTube Music: exclusivamente artistas extraídos de pistas
+     *   locales (`MediaStore` / caché local), normalizados y con fotos cacheadas de Deezer.
+     * - Modo Online con sesión de YouTube Music: prioriza artistas reales del historial de
+     *   reproducción, biblioteca, me gusta y suscripciones del usuario, ordenados por frecuencia
+     *   y recencia, evitando duplicados y relleno genérico cuando existen datos reales.
      */
     private suspend fun resolveArtistsForCurrentMode(
         allOfflineTracks: List<Track>,
@@ -3555,18 +4778,309 @@ class ZuneViewModel @Inject constructor(
             recentHistory = recentHistory.filter { it.isLocal }
         )
         offlineTracksByArtistKey.value = localArtistGroups.associate { group ->
-            group.name.trim().lowercase() to group.tracks
+            (ArtistNameNormalizer.normalizationKey(group.name) ?: group.name.trim().lowercase(Locale.ROOT)) to group.tracks
         }
-        val mappedOfflineArtists = mapLocalArtistGroups(localArtistGroups)
+        val cachedAvatars = repository.getCachedArtistAvatarsMap()
+        val mappedOfflineArtists = mapLocalArtistGroups(localArtistGroups, cachedAvatars)
 
-        if (isLocalOnlyMode(prefs, networkOnline)) {
-            return mappedOfflineArtists
+        if (isLocalOnlyMode(prefs, networkOnline) || !prefs.hasPersistedYouTubeSession) {
+            return mergeFollowedArtistsWithLocal(
+                localArtists = mappedOfflineArtists,
+                followedArtists = _uiState.value.followedArtists,
+                cachedAvatars = cachedAvatars
+            )
         }
 
-        return if (prefs.hasPersistedYouTubeSession) {
-            _uiState.value.onlineSubscribedArtists
-        } else {
-            emptyList()
+        val stateSnapshot = _uiState.value
+        val existingAvatars = buildExistingArtistAvatarsMap(
+            stateSnapshot.artists + stateSnapshot.onlineSubscribedArtists
+        ) + cachedAvatars
+        return buildOnlineHomeArtists(
+            subscribedArtists = stateSnapshot.onlineSubscribedArtists,
+            historyTracks = (roomRecentHistoryFlow.value.filter { it.isRemote } + stateSnapshot.onlineHistoryTracks),
+            likedSongs = stateSnapshot.onlineLikedSongs,
+            librarySongs = stateSnapshot.onlineLibrarySongs,
+            followedArtists = stateSnapshot.followedArtists,
+            cachedAvatars = existingAvatars
+        )
+    }
+
+    private fun mergeFollowedArtistsWithLocal(
+        localArtists: List<HomeArtistItem>,
+        followedArtists: List<FollowedArtistEntity>,
+        cachedAvatars: Map<String, String>
+    ): List<HomeArtistItem> {
+        if (followedArtists.isEmpty()) return localArtists
+        val accents = listOf(0xFFEC008C, 0xFF3949AB, 0xFFF7941D, 0xFF00695C, 0xFF5E35B1, 0xFFD81B60)
+        val seenKeys = HashSet<String>(followedArtists.size + localArtists.size)
+        val merged = ArrayList<HomeArtistItem>(followedArtists.size + localArtists.size)
+        followedArtists.forEachIndexed { idx, followed ->
+            val key = ArtistNameNormalizer.normalizationKey(followed.name) ?: return@forEachIndexed
+            if (!seenKeys.add(key)) return@forEachIndexed
+            val effectiveId = followed.browseId?.takeIf { it.isNotBlank() } ?: followed.artistId
+            val avatar = followed.thumbnailUrl?.takeIf { it.startsWith("http") } ?: cachedAvatars[key]
+            merged.add(
+                HomeArtistItem(
+                    id = effectiveId,
+                    name = followed.name,
+                    genre = "Siguiendo",
+                    avatarUrl = avatar,
+                    accentHex = accents[idx % accents.size]
+                )
+            )
+        }
+        localArtists.forEach { local ->
+            val key = ArtistNameNormalizer.normalizationKey(local.name)
+            if (key == null || seenKeys.add(key)) {
+                merged.add(local)
+            }
+        }
+        return merged.take(MAX_HOME_ARTISTS_COUNT)
+    }
+
+    private fun buildExistingArtistAvatarsMap(artists: List<HomeArtistItem>): Map<String, String> {
+        if (artists.isEmpty()) return emptyMap()
+        val result = HashMap<String, String>(artists.size)
+        for (artist in artists) {
+            val url = artist.avatarUrl?.takeIf { it.startsWith("http") } ?: continue
+            val key = ArtistNameNormalizer.normalizationKey(artist.name) ?: continue
+            result.putIfAbsent(key, url)
+        }
+        return result
+    }
+
+    private fun buildOnlineHomeArtists(
+        subscribedArtists: List<HomeArtistItem>,
+        historyTracks: List<Track>,
+        likedSongs: List<Track>,
+        librarySongs: List<Track>,
+        followedArtists: List<FollowedArtistEntity>,
+        fallbackTracks: List<Track> = emptyList(),
+        cachedAvatars: Map<String, String> = emptyMap()
+    ): List<HomeArtistItem> {
+        data class MutableArtistCandidate(
+            val key: String,
+            var displayName: String,
+            var hasOfficialName: Boolean,
+            var browseId: String?,
+            var genre: String,
+            var avatarUrl: String?,
+            var score: Double,
+            var playCount: Int,
+            var isSubscribedOrFollowed: Boolean
+        )
+
+        val candidates = LinkedHashMap<String, MutableArtistCandidate>()
+
+        fun upsert(
+            rawName: String?,
+            weight: Double,
+            browseId: String? = null,
+            genre: String? = null,
+            avatarUrl: String? = null,
+            isOfficialSource: Boolean = false,
+            countAsPlay: Boolean = false
+        ) {
+            val cleanName = ArtistNameNormalizer.extractPrimaryDisplayName(rawName) ?: return
+            val key = ArtistNameNormalizer.normalizationKey(cleanName) ?: return
+            val cleanBrowseId = browseId?.removePrefix("MPLA")?.takeIf { it.isNotBlank() }
+            val validAvatar = avatarUrl?.takeIf { it.startsWith("http") } ?: cachedAvatars[key]
+
+            val existing = candidates[key]
+            if (existing == null) {
+                candidates[key] = MutableArtistCandidate(
+                    key = key,
+                    displayName = cleanName,
+                    hasOfficialName = isOfficialSource,
+                    browseId = cleanBrowseId,
+                    genre = genre?.takeIf { it.isNotBlank() } ?: "YouTube Music",
+                    avatarUrl = validAvatar,
+                    score = weight,
+                    playCount = if (countAsPlay) 1 else 0,
+                    isSubscribedOrFollowed = isOfficialSource
+                )
+            } else {
+                existing.score += weight
+                if (countAsPlay) existing.playCount += 1
+                if (isOfficialSource && !existing.hasOfficialName) {
+                    existing.displayName = cleanName
+                    existing.hasOfficialName = true
+                }
+                if (isOfficialSource) {
+                    existing.isSubscribedOrFollowed = true
+                }
+                if (existing.browseId.isNullOrBlank() && cleanBrowseId != null) {
+                    existing.browseId = cleanBrowseId
+                }
+                if (existing.avatarUrl.isNullOrBlank() && validAvatar != null) {
+                    existing.avatarUrl = validAvatar
+                }
+                if (isOfficialSource && !genre.isNullOrBlank()) {
+                    existing.genre = genre
+                }
+            }
+        }
+
+        // 1. Historial real de reproducción (mayor peso a los más recientes y frecuentes)
+        historyTracks.forEachIndexed { index, track ->
+            val recencyBonus = (12 - index).coerceAtLeast(0) * 0.5
+            upsert(
+                rawName = track.artist,
+                weight = 3.0 + recencyBonus,
+                genre = "Escuchado recientemente",
+                countAsPlay = true
+            )
+        }
+
+        // 2. Canciones marcadas con Me gusta en YouTube Music
+        likedSongs.forEach { track ->
+            upsert(
+                rawName = track.artist,
+                weight = 4.0,
+                genre = "De tus Me gusta",
+                countAsPlay = true
+            )
+        }
+
+        // 3. Biblioteca sincronizada de YouTube Music
+        librarySongs.forEach { track ->
+            upsert(
+                rawName = track.artist,
+                weight = 2.5,
+                genre = "Tu biblioteca",
+                countAsPlay = true
+            )
+        }
+
+        // 4. Artistas suscritos en YouTube Music
+        subscribedArtists.forEachIndexed { index, artist ->
+            val orderBonus = (10 - index).coerceAtLeast(0) * 0.15
+            upsert(
+                rawName = artist.name,
+                weight = 5.0 + orderBonus,
+                browseId = artist.id,
+                genre = artist.genre.ifBlank { "Suscrito" },
+                avatarUrl = artist.avatarUrl,
+                isOfficialSource = true
+            )
+        }
+
+        // 5. Artistas seguidos en Room
+        followedArtists.forEach { followed ->
+            upsert(
+                rawName = followed.name,
+                weight = 4.5,
+                browseId = followed.browseId?.takeIf { it.isNotBlank() } ?: followed.artistId,
+                genre = "Siguiendo",
+                avatarUrl = followed.thumbnailUrl,
+                isOfficialSource = true
+            )
+        }
+
+        // Solo si todas las fuentes reales del usuario están vacías, usar pistas populares cacheadas/locales
+        if (candidates.isEmpty() && fallbackTracks.isNotEmpty()) {
+            fallbackTracks.forEachIndexed { index, track ->
+                val bonus = (8 - index).coerceAtLeast(0) * 0.25
+                upsert(
+                    rawName = track.artist,
+                    weight = 1.0 + bonus,
+                    genre = "Destacado"
+                )
+            }
+        }
+
+        val accents = listOf(0xFFEC008C, 0xFF3949AB, 0xFFF7941D, 0xFF00695C, 0xFF5E35B1, 0xFFD81B60)
+        return candidates.values
+            .sortedWith(
+                compareByDescending<MutableArtistCandidate> { it.score }
+                    .thenByDescending { it.playCount }
+                    .thenByDescending { it.isSubscribedOrFollowed }
+                    .thenBy { it.displayName.lowercase(Locale.ROOT) }
+            )
+            .take(MAX_HOME_ARTISTS_COUNT)
+            .mapIndexed { index, candidate ->
+                val stableId = candidate.browseId?.takeIf { it.isNotBlank() }
+                    ?: "artist_${candidate.key.replace(' ', '_')}"
+                val subtitle = when {
+                    candidate.playCount >= 2 && candidate.isSubscribedOrFollowed -> "Siguiendo · ${candidate.playCount} pistas"
+                    candidate.playCount >= 2 -> "${candidate.playCount} pistas"
+                    else -> candidate.genre
+                }
+                HomeArtistItem(
+                    id = stableId,
+                    name = candidate.displayName,
+                    genre = subtitle,
+                    avatarUrl = candidate.avatarUrl,
+                    accentHex = accents[index % accents.size]
+                )
+            }
+    }
+
+    private fun enrichHomeArtistsAvatarsAsync(
+        artists: List<HomeArtistItem>,
+        allowNetwork: Boolean
+    ) {
+        artistAvatarEnrichJob?.cancel()
+        if (!allowNetwork || artists.isEmpty()) return
+
+        val missing = artists
+            .filter { it.avatarUrl.isNullOrBlank() || !it.avatarUrl.startsWith("http") }
+            .take(MAX_HOME_ARTISTS_COUNT)
+        if (missing.isEmpty()) return
+
+        artistAvatarEnrichJob = viewModelScope.launch(Dispatchers.IO) {
+            val resolvedMap = HashMap<String, String>()
+            for (batch in missing.chunked(2)) {
+                ensureActive()
+                val batchResults = coroutineScope {
+                    batch.map { artist ->
+                        async {
+                            val key = ArtistNameNormalizer.normalizationKey(artist.name) ?: return@async null
+                            val url = repository.resolveArtistAvatarUrl(
+                                rawArtistName = artist.name,
+                                allowNetwork = true
+                            )
+                            if (!url.isNullOrBlank()) key to url else null
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                if (batchResults.isNotEmpty()) {
+                    for ((key, url) in batchResults) {
+                        resolvedMap[key] = url
+                    }
+                    _uiState.update { state ->
+                        var changed = false
+                        val updatedArtists = state.artists.map { item ->
+                            val key = ArtistNameNormalizer.normalizationKey(item.name)
+                            val newUrl = if (key != null) resolvedMap[key] else null
+                            if (newUrl != null && (item.avatarUrl.isNullOrBlank() || !item.avatarUrl.startsWith("http"))) {
+                                changed = true
+                                item.copy(avatarUrl = newUrl)
+                            } else {
+                                item
+                            }
+                        }
+                        val updatedSubscribed = state.onlineSubscribedArtists.map { item ->
+                            val key = ArtistNameNormalizer.normalizationKey(item.name)
+                            val newUrl = if (key != null) resolvedMap[key] else null
+                            if (newUrl != null && (item.avatarUrl.isNullOrBlank() || !item.avatarUrl.startsWith("http"))) {
+                                changed = true
+                                item.copy(avatarUrl = newUrl)
+                            } else {
+                                item
+                            }
+                        }
+                        if (changed) {
+                            state.copy(
+                                artists = updatedArtists,
+                                onlineSubscribedArtists = updatedSubscribed
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -3575,29 +5089,35 @@ class ZuneViewModel @Inject constructor(
     ): List<HomeArtistItem> {
         if (artists.isEmpty()) return emptyList()
         val accents = listOf(0xFFEC008C, 0xFF3949AB, 0xFFF7941D, 0xFF00695C, 0xFF5E35B1, 0xFFD81B60)
-        return artists
-            .distinctBy { remote ->
-                remote.browseId.removePrefix("MPLA").ifBlank { remote.name.trim().lowercase(Locale.ROOT) }
-            }
-            .mapIndexed { index, remote ->
-                HomeArtistItem(
-                    id = remote.browseId.removePrefix("MPLA").ifBlank { "yt_artist_$index" },
-                    name = remote.name,
-                    genre = remote.subtitle.ifBlank { "YouTube Music" },
-                    avatarUrl = remote.avatarUrl,
-                    accentHex = accents[index % accents.size]
-                )
-            }
+        val seenKeys = HashSet<String>(artists.size)
+        return artists.mapIndexedNotNull { index, remote ->
+            val cleanName = ArtistNameNormalizer.extractPrimaryDisplayName(remote.name) ?: return@mapIndexedNotNull null
+            val key = ArtistNameNormalizer.normalizationKey(cleanName) ?: return@mapIndexedNotNull null
+            if (!seenKeys.add(key)) return@mapIndexedNotNull null
+            HomeArtistItem(
+                id = remote.browseId.removePrefix("MPLA").ifBlank { "yt_artist_${key.replace(' ', '_')}" },
+                name = cleanName,
+                genre = remote.subtitle.ifBlank { "YouTube Music" },
+                avatarUrl = remote.avatarUrl?.takeIf { it.startsWith("http") },
+                accentHex = accents[index % accents.size]
+            )
+        }
     }
 
-    private fun mapLocalArtistGroups(groups: List<LocalArtistGroup>): List<HomeArtistItem> {
+    private fun mapLocalArtistGroups(
+        groups: List<LocalArtistGroup>,
+        cachedAvatars: Map<String, String> = emptyMap()
+    ): List<HomeArtistItem> {
         val accents = listOf(0xFFEC008C, 0xFF3949AB, 0xFFF7941D, 0xFF00695C, 0xFF5E35B1, 0xFFD81B60)
         return groups.mapIndexed { index, group ->
+            val key = ArtistNameNormalizer.normalizationKey(group.name)
+            val resolvedAvatar = (if (key != null) cachedAvatars[key] else null)
+                ?: group.artworkUri?.takeIf { it.isNotBlank() }
             HomeArtistItem(
                 id = group.id,
                 name = group.name,
                 genre = group.genre,
-                avatarUrl = group.artworkUri,
+                avatarUrl = resolvedAvatar,
                 accentHex = accents[index % accents.size]
             )
         }
@@ -3806,44 +5326,85 @@ class ZuneViewModel @Inject constructor(
                         )
                     }
 
-                    val (officialSongs, remotePlaylists, remoteArtists) = coroutineScope {
+                    val (hybridOnlineSongs, deezerPlaylists, deezerAlbums, ytPlaylists, deezerArtists, ytArtists) = coroutineScope {
                         val songsDeferred = async {
-                            repository.searchYouTubeTracks(query = query, limit = 20)
+                            repository.searchHybridOnlineTracks(query = query, limit = 24)
                                 .getOrDefault(emptyList())
                         }
-                        val playlistsDeferred = async {
-                            repository.searchYouTubePlaylists(query = query, limit = 18)
+                        val dzPlaylistsDeferred = async {
+                            repository.searchDeezerPlaylists(query = query, limit = 12)
                                 .getOrDefault(emptyList())
                         }
-                        val artistsDeferred = async {
-                            repository.searchYouTubeArtists(query = query, limit = 18)
+                        val dzAlbumsDeferred = async {
+                            repository.searchDeezerAlbums(query = query, limit = 8)
                                 .getOrDefault(emptyList())
                         }
-                        Triple(
-                            songsDeferred.await(),
-                            playlistsDeferred.await(),
-                            artistsDeferred.await()
+                        val ytPlaylistsDeferred = async {
+                            repository.searchYouTubePlaylists(query = query, limit = 12)
+                                .getOrDefault(emptyList())
+                        }
+                        val dzArtistsDeferred = async {
+                            repository.searchDeezerArtists(query = query, limit = 12)
+                                .getOrDefault(emptyList())
+                        }
+                        val ytArtistsDeferred = async {
+                            repository.searchYouTubeArtists(query = query, limit = 12)
+                                .getOrDefault(emptyList())
+                        }
+                        SearchParallelBundle(
+                            onlineSongs = songsDeferred.await(),
+                            deezerPlaylists = dzPlaylistsDeferred.await(),
+                            deezerAlbums = dzAlbumsDeferred.await(),
+                            ytPlaylists = ytPlaylistsDeferred.await(),
+                            deezerArtists = dzArtistsDeferred.await(),
+                            ytArtists = ytArtistsDeferred.await()
                         )
                     }
 
-                    val hydratedSongs = officialSongs
+                    // Combina resultados Locales (prioritarios) + metadatos de Deezer y respaldo YT Music sin duplicados
+                    val seenSongSignatures = HashSet<String>(localMatches.size + hybridOnlineSongs.size)
+                    val combinedSongs = ArrayList<Track>(localMatches.size + hybridOnlineSongs.size)
+                    localMatches.forEach { localTrack ->
+                        val sig = repository.buildTrackMatchSignature(localTrack.title, localTrack.artist)
+                        if (sig.isNotEmpty()) seenSongSignatures.add(sig)
+                        combinedSongs.add(localTrack)
+                    }
+                    hybridOnlineSongs.forEach { remoteTrack ->
+                        val sig = repository.buildTrackMatchSignature(remoteTrack.title, remoteTrack.artist)
+                        if (sig.isEmpty() || seenSongSignatures.add(sig)) {
+                            combinedSongs.add(remoteTrack)
+                        }
+                    }
+
+                    val hydratedSongs = combinedSongs
                         .distinctBy { it.id }
                         .map { track -> if (track.id in favoriteIds) track.copy(isFavorite = true) else track }
 
-                    val mappedArtists = remoteArtists.map { artist ->
-                        SearchArtistResult(
-                            browseId = artist.browseId,
-                            name = artist.name,
-                            subtitle = artist.subtitle,
-                            avatarUrl = artist.avatarUrl
-                        )
+                    val combinedRemotePlaylists = (deezerPlaylists + deezerAlbums + ytPlaylists)
+                        .distinctBy { it.browseId }
+
+                    val seenArtistNames = HashSet<String>(deezerArtists.size + ytArtists.size)
+                    val mappedArtists = buildList {
+                        (deezerArtists + ytArtists).forEach { artist ->
+                            val key = artist.name.trim().lowercase(Locale.ROOT)
+                            if (key.isNotEmpty() && seenArtistNames.add(key)) {
+                                add(
+                                    SearchArtistResult(
+                                        browseId = artist.browseId,
+                                        name = artist.name,
+                                        subtitle = artist.subtitle,
+                                        avatarUrl = artist.avatarUrl
+                                    )
+                                )
+                            }
+                        }
                     }
 
                     _uiState.update { state ->
                         state.copy(
                             isSearching = false,
                             searchResults = hydratedSongs,
-                            searchRemotePlaylists = remotePlaylists,
+                            searchRemotePlaylists = combinedRemotePlaylists,
                             searchLocalPlaylists = localPlaylistMatches,
                             searchArtists = mappedArtists,
                             searchLocalResults = localMatches
@@ -3852,6 +5413,15 @@ class ZuneViewModel @Inject constructor(
                 }
         }
     }
+
+    private data class SearchParallelBundle(
+        val onlineSongs: List<Track>,
+        val deezerPlaylists: List<MoodPlaylistItem>,
+        val deezerAlbums: List<MoodPlaylistItem>,
+        val ytPlaylists: List<MoodPlaylistItem>,
+        val deezerArtists: List<com.example.data.remote.ytmusic.RemoteSearchArtist>,
+        val ytArtists: List<com.example.data.remote.ytmusic.RemoteSearchArtist>
+    )
 
     private fun buildFavoriteArtistItems(favorites: List<FavoriteArtistPreference>): List<HomeArtistItem> {
         if (favorites.isEmpty()) return emptyList()
@@ -4155,5 +5725,70 @@ class ZuneViewModel @Inject constructor(
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
         return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun favoriteSyncKeysFor(trackId: String, videoId: String?): List<String> = buildList {
+        val cleanId = trackId.trim()
+        if (cleanId.isNotEmpty()) {
+            add(cleanId)
+            val stripped = cleanId.removePrefix("ytm:")
+            if (stripped.isNotEmpty() && stripped != cleanId) {
+                add(stripped)
+            }
+        }
+        val cleanVideo = videoId?.trim().orEmpty()
+        if (cleanVideo.isNotEmpty()) {
+            add(cleanVideo)
+            add("ytm:$cleanVideo")
+        }
+    }
+
+    private fun markTrackPendingFavoriteState(trackId: String, videoId: String?, liked: Boolean) {
+        val expiresAt = System.currentTimeMillis() + PENDING_LIKE_OVERRIDE_TTL_MS
+        val keys = favoriteSyncKeysFor(trackId, videoId)
+        if (liked) {
+            keys.forEach {
+                pendingUnlikedTrackKeys.remove(it)
+                pendingLikedTrackKeys[it] = expiresAt
+            }
+        } else {
+            keys.forEach {
+                pendingLikedTrackKeys.remove(it)
+                pendingUnlikedTrackKeys[it] = expiresAt
+            }
+        }
+    }
+
+    private fun isPendingUnliked(track: Track): Boolean {
+        val now = System.currentTimeMillis()
+        return favoriteSyncKeysFor(track.id, track.videoId).any { key ->
+            val expires = pendingUnlikedTrackKeys[key] ?: return@any false
+            if (expires > now) true else {
+                pendingUnlikedTrackKeys.remove(key)
+                false
+            }
+        }
+    }
+
+    private fun isPendingLiked(track: Track): Boolean {
+        val now = System.currentTimeMillis()
+        return favoriteSyncKeysFor(track.id, track.videoId).any { key ->
+            val expires = pendingLikedTrackKeys[key] ?: return@any false
+            if (expires > now) true else {
+                pendingLikedTrackKeys.remove(key)
+                false
+            }
+        }
+    }
+
+    private fun pruneExpiredLikeOverrides() {
+        val now = System.currentTimeMillis()
+        pendingUnlikedTrackKeys.entries.removeIf { it.value <= now }
+        pendingLikedTrackKeys.entries.removeIf { it.value <= now }
+    }
+
+    private companion object {
+        private const val PENDING_LIKE_OVERRIDE_TTL_MS = 60_000L
+        private const val MAX_HOME_ARTISTS_COUNT = 20
     }
 }

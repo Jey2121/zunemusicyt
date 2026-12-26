@@ -2,12 +2,12 @@ package com.example.ui.nowplaying
 
 import android.content.Intent
 import android.provider.Settings
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,10 +32,11 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.SettingsBluetooth
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speaker
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,64 +61,95 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
+import com.example.audio.AudioOutputDeviceInfo
 import com.example.audio.AudioOutputState
 import com.example.audio.AudioOutputType
-import com.example.data.local.preferences.TrackSwipeAction
 import com.example.domain.model.Track
-import com.example.ui.components.SwipeableTrackRow
-import com.example.ui.components.executeTrackListSwipeAction
+import com.example.ui.components.LocalTrackOptionsOpener
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.AnimatedZuneEqualizer
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
-import kotlinx.coroutines.delay
+
+private data class QueueDisplayItem(
+    val originalIndex: Int,
+    val track: Track
+)
 
 /**
  * Hoja modal de Cola de Reproducción desde `NowPlayingScreen`.
- * Cada pista (incluida la que está reproduciéndose actualmente en magenta) está envuelta en un
- * `SwipeToDismissBox` de Material 3 conectado a las acciones de Gestos de Configuración.
+ * - Posiciona siempre la pista actualmente en reproducción en la primera fila superior con resalte
+ *   visual continuo y autoscroll automático al abrir la cola o cambiar de canción.
+ * - Habilita pulsación larga (`combinedClickable`) en cada fila para abrir el menú contextual
+ *   unificado de Zune Music (`ZuneTrackOptionsSheet`).
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun PlaybackQueueSheet(
     queue: List<Track>,
     currentIndex: Int,
     isPlaying: Boolean,
-    swipeRightAction: TrackSwipeAction = TrackSwipeAction.NONE,
-    swipeLeftAction: TrackSwipeAction = TrackSwipeAction.NONE,
     onSelectIndex: (Int) -> Unit,
     onRemoveIndex: (Int) -> Unit,
-    onEnqueueTrack: (Track) -> Unit = {},
-    onPlayNextTrack: (Track) -> Unit = {},
-    onAddToPlaylist: (Track) -> Unit = {},
-    onToggleFavorite: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
+    val openTrackOptions = LocalTrackOptionsOpener.current
     val zuneColors = ZuneTheme.colors
-    var inlineFeedbackMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(inlineFeedbackMessage) {
-        if (inlineFeedbackMessage != null) {
-            delay(2_200L)
-            inlineFeedbackMessage = null
+    val activeBorderBrush = remember {
+        Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+    }
+
+    val validCurrentIndex = currentIndex.takeIf { it in queue.indices } ?: 0
+    val activeTrackKey = queue.getOrNull(validCurrentIndex)?.id
+    val orderedQueue = remember(queue, validCurrentIndex) {
+        if (queue.isEmpty()) {
+            emptyList()
+        } else {
+            buildList(queue.size) {
+                for (idx in validCurrentIndex until queue.size) {
+                    add(QueueDisplayItem(originalIndex = idx, track = queue[idx]))
+                }
+                for (idx in 0 until validCurrentIndex) {
+                    add(QueueDisplayItem(originalIndex = idx, track = queue[idx]))
+                }
+            }
+        }
+    }
+
+    var hasPerformedInitialScroll by remember { mutableStateOf(false) }
+
+    LaunchedEffect(validCurrentIndex, activeTrackKey) {
+        if (orderedQueue.isNotEmpty()) {
+            if (!hasPerformedInitialScroll) {
+                hasPerformedInitialScroll = true
+                listState.scrollToItem(0)
+            } else {
+                listState.animateScrollToItem(0)
+            }
         }
     }
 
@@ -156,39 +189,9 @@ internal fun PlaybackQueueSheet(
                 }
             }
 
-            AnimatedVisibility(
-                visible = inlineFeedbackMessage != null,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                inlineFeedbackMessage?.let { feedback ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .padding(top = 10.dp)
-                            .testTag("queue_swipe_feedback_banner"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = zuneColors.softPink,
-                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                    ) {
-                        Text(
-                            text = feedback,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.5.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-            }
-
             Spacer(modifier = Modifier.height(14.dp))
 
-            if (queue.isEmpty()) {
+            if (orderedQueue.isEmpty()) {
                 Text(
                     text = stringResource(R.string.now_playing_queue_empty),
                     style = MaterialTheme.typography.bodyMedium,
@@ -197,18 +200,23 @@ internal fun PlaybackQueueSheet(
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
+                        .heightIn(max = 420.dp)
+                        .testTag("queue_lazy_column"),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(
-                        items = queue,
-                        key = { index, track -> "${index}_${track.id}" },
+                        items = orderedQueue,
+                        key = { _, entry -> "${entry.originalIndex}_${entry.track.id}" },
                         contentType = { _, _ -> "queue_track_row" }
-                    ) { index, track ->
-                        val isCurrent = index == currentIndex
+                    ) { _, entry ->
+                        val originalIndex = entry.originalIndex
+                        val track = entry.track
+                        val isCurrent = originalIndex == currentIndex
+                        val rowShape = RoundedCornerShape(16.dp)
                         val bgColor = if (isCurrent) {
                             zuneColors.softPink
                         } else {
@@ -220,130 +228,115 @@ internal fun PlaybackQueueSheet(
                             MaterialTheme.colorScheme.onSurface
                         }
 
-                        SwipeableTrackRow(
-                            trackId = "queue_${index}_${track.id}",
-                            swipeRightAction = swipeRightAction,
-                            swipeLeftAction = swipeLeftAction,
-                            isFavorite = track.isFavorite,
-                            canRemove = !isCurrent,
-                            shape = RoundedCornerShape(16.dp),
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            onExecuteAction = { action ->
-                                executeTrackListSwipeAction(
-                                    action = action,
-                                    onEnqueue = {
-                                        onEnqueueTrack(track)
-                                        inlineFeedbackMessage = "Añadida a la cola: ${track.title}"
-                                    },
-                                    onPlayNext = {
-                                        onPlayNextTrack(track)
-                                        inlineFeedbackMessage = "Siguiente en cola: ${track.title}"
-                                    },
-                                    onAddToPlaylist = {
-                                        onAddToPlaylist(track)
-                                    },
-                                    onToggleFavorite = {
-                                        val willBeFavorite = !track.isFavorite
-                                        onToggleFavorite(track.id)
-                                        inlineFeedbackMessage = if (action == TrackSwipeAction.LIBRARY_TOGGLE) {
-                                            if (willBeFavorite) "Añadida a tu biblioteca: ${track.title}"
-                                            else "Quitada de tu biblioteca: ${track.title}"
-                                        } else {
-                                            if (willBeFavorite) "Marcada como favorita: ${track.title}"
-                                            else "Quitada de favoritas: ${track.title}"
-                                        }
-                                    },
-                                    onRemove = if (!isCurrent) {
-                                        {
-                                            onRemoveIndex(index)
-                                            inlineFeedbackMessage = "Eliminada de la cola: ${track.title}"
-                                        }
-                                    } else null,
-                                    onRemoveUnavailable = {
-                                        inlineFeedbackMessage = "La pista en reproducción continúa activa"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .background(bgColor)
+                                .then(
+                                    if (isCurrent) {
+                                        Modifier.border(
+                                            width = 1.dp,
+                                            brush = activeBorderBrush,
+                                            shape = rowShape
+                                        )
+                                    } else {
+                                        Modifier
                                     }
                                 )
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(bgColor)
-                                    .clickable {
-                                        onSelectIndex(index)
+                                .semantics { selected = isCurrent }
+                                .combinedClickable(
+                                    onClick = {
+                                        onSelectIndex(originalIndex)
                                         onDismiss()
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        openTrackOptions(track)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    .testTag("queue_item_$index"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("queue_item_$originalIndex"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (isCurrent) {
+                                            Modifier.border(
+                                                width = 1.5.dp,
+                                                brush = activeBorderBrush,
+                                                shape = CircleShape
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                ) {
-                                    EditorialArtworkCanvas(
-                                        styleIndex = index,
+                                EditorialArtworkCanvas(
+                                    styleIndex = originalIndex,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (!track.artworkUri.isNullOrBlank()) {
+                                    val artworkRequest = rememberZuneImageRequest(
+                                        data = track.artworkUri,
+                                        width = 44.dp,
+                                        crossfadeMs = 140
+                                    )
+                                    AsyncImage(
+                                        model = artworkRequest,
+                                        contentDescription = track.title,
+                                        contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
-                                    if (!track.artworkUri.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = ImageRequest.Builder(context)
-                                                .data(track.artworkUri)
-                                                .crossfade(true)
-                                                .build(),
-                                            contentDescription = track.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
                                 }
+                            }
 
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = track.title,
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                    fontSize = 14.5.sp,
+                                    color = titleColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${track.artist} · ${track.album}",
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontSize = 12.sp,
+                                    color = zuneColors.mutedMeta,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (isCurrent) {
+                                AnimatedZuneEqualizer(isPlaying = isPlaying)
+                            } else {
+                                Text(
+                                    text = track.formattedDuration,
+                                    fontFamily = ZuneMonoFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = zuneColors.mutedMeta
+                                )
+                                IconButton(
+                                    onClick = { onRemoveIndex(originalIndex) },
+                                    modifier = Modifier.size(48.dp)
                                 ) {
-                                    Text(
-                                        text = track.title,
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 14.5.sp,
-                                        color = titleColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.content_desc_remove_from_queue),
+                                        tint = zuneColors.mutedMeta,
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                    Text(
-                                        text = "${track.artist} · ${track.album}",
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontSize = 12.sp,
-                                        color = zuneColors.mutedMeta,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                if (isCurrent) {
-                                    AnimatedZuneEqualizer(isPlaying = isPlaying)
-                                } else {
-                                    Text(
-                                        text = track.formattedDuration,
-                                        fontFamily = ZuneMonoFontFamily,
-                                        fontSize = 11.5.sp,
-                                        color = zuneColors.mutedMeta
-                                    )
-                                    IconButton(
-                                        onClick = { onRemoveIndex(index) },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = stringResource(R.string.content_desc_remove_from_queue),
-                                            tint = zuneColors.mutedMeta,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -363,6 +356,7 @@ internal fun PlaybackQueueSheet(
 @Composable
 internal fun AudioOutputSheet(
     outputState: AudioOutputState,
+    onSelectOutputDevice: (AudioOutputDeviceInfo) -> Unit = {},
     onStartCastDiscovery: () -> Unit = {},
     onStopCastDiscovery: () -> Unit = {},
     onSelectCastRoute: (String) -> Unit = {},
@@ -422,18 +416,14 @@ internal fun AudioOutputSheet(
             }
 
             displayedLocalDevices.forEach { device ->
-                val canReturnToLocal = !device.isRemoteCast && (outputState.isCasting || outputState.isCastConnecting)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .then(
-                            if (canReturnToLocal) {
-                                Modifier.clickable { onDisconnectCast() }
-                            } else {
-                                Modifier
-                            }
-                        ),
+                        .clickable(enabled = !device.isRemoteCast) {
+                            onSelectOutputDevice(device)
+                        }
+                        .testTag("audio_output_device_${device.id}"),
                     shape = RoundedCornerShape(16.dp),
                     color = if (device.isActive) {
                         zuneColors.softPink
@@ -736,20 +726,24 @@ internal fun AudioOutputSheet(
 
 internal fun audioOutputIconFor(type: AudioOutputType): ImageVector = when (type) {
     AudioOutputType.CAST -> Icons.Rounded.CastConnected
+    AudioOutputType.CAR -> Icons.Rounded.DirectionsCar
     AudioOutputType.BLUETOOTH -> Icons.Rounded.Headphones
     AudioOutputType.WIRED_HEADSET -> Icons.Rounded.Headphones
     AudioOutputType.USB_AUDIO -> Icons.Rounded.Usb
-    AudioOutputType.HDMI_OR_CAST -> Icons.Rounded.Tv
+    AudioOutputType.HDMI_OR_CAST -> Icons.Rounded.Cast
     AudioOutputType.SPEAKER -> Icons.Rounded.Speaker
+    AudioOutputType.PHONE -> Icons.Rounded.Smartphone
 }
 
 internal fun audioOutputCompactIconFor(type: AudioOutputType): ImageVector = when (type) {
     AudioOutputType.CAST -> Icons.Rounded.CastConnected
+    AudioOutputType.CAR -> Icons.Rounded.DirectionsCar
     AudioOutputType.BLUETOOTH -> Icons.Rounded.Headphones
     AudioOutputType.WIRED_HEADSET -> Icons.Rounded.Headphones
-    AudioOutputType.USB_AUDIO -> Icons.Rounded.Usb
-    AudioOutputType.HDMI_OR_CAST -> Icons.Rounded.Tv
+    AudioOutputType.USB_AUDIO -> Icons.Rounded.Headphones
+    AudioOutputType.HDMI_OR_CAST -> Icons.Rounded.Cast
     AudioOutputType.SPEAKER -> Icons.Rounded.Speaker
+    AudioOutputType.PHONE -> Icons.Rounded.Smartphone
 }
 
 @Suppress("unused")

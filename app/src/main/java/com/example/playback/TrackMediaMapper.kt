@@ -2,16 +2,24 @@ package com.example.playback
 
 import android.net.Uri
 import android.os.Bundle
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaConstants
+import com.example.data.cache.BoundedLruCache
+import com.example.domain.model.ArtistNameNormalizer
 import com.example.domain.model.AudioFormat
 import com.example.domain.model.ResolvedAudioStream
 import com.example.domain.model.Track
 import com.example.domain.model.TrackSource
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,6 +30,7 @@ import javax.inject.Singleton
  */
 object TrackMediaMapper {
     const val EXTRA_SOURCE = "zune_source"
+    const val EXTRA_TRACK_ID = "zune_track_id"
     const val EXTRA_VIDEO_ID = "zune_video_id"
     const val EXTRA_MEDIA_URI = "zune_media_uri"
     const val EXTRA_ARTWORK_URI = "zune_artwork_uri"
@@ -29,60 +38,115 @@ object TrackMediaMapper {
     const val EXTRA_AUDIO_FORMAT = "zune_audio_format"
     const val EXTRA_BITRATE_KBPS = "zune_bitrate_kbps"
     const val EXTRA_IS_FAVORITE = "zune_is_favorite"
+    const val EXTRA_CONTEXT_TYPE = "zune_context_type"
+    const val EXTRA_CONTEXT_ID = "zune_context_id"
+    const val EXTRA_CONTEXT_TITLE = "zune_context_title"
 
+    @OptIn(UnstableApi::class)
     fun Track.toMediaItem(
         resolvedUri: String? = null,
         resolvedMimeType: String? = null,
-        forCastRemote: Boolean = false
+        forCastRemote: Boolean = false,
+        groupTitle: String? = null,
+        contentStyleHint: Int? = null,
+        subtitleOverride: String? = null,
+        qualityBadge: String? = null,
+        mediaIdOverride: String? = null,
+        artworkUriOverride: String? = null,
+        playbackContextType: String? = null,
+        playbackContextId: String? = null,
+        playbackContextTitle: String? = null
     ): MediaItem {
+        val effectiveArtworkUri = artworkUriOverride ?: artworkUri
         val extras = Bundle().apply {
             putString(EXTRA_SOURCE, source.name)
+            putString(EXTRA_TRACK_ID, id)
             putString(EXTRA_VIDEO_ID, videoId)
             putString(EXTRA_MEDIA_URI, mediaUri)
-            putString(EXTRA_ARTWORK_URI, artworkUri)
+            putString(EXTRA_ARTWORK_URI, effectiveArtworkUri)
             putLong(EXTRA_DURATION_MS, durationMs)
             putString(EXTRA_AUDIO_FORMAT, audioFormat.name)
             putInt(EXTRA_BITRATE_KBPS, bitrateKbps ?: -1)
             putBoolean(EXTRA_IS_FAVORITE, isFavorite)
+            playbackContextType?.takeIf { it.isNotBlank() }?.let {
+                putString(EXTRA_CONTEXT_TYPE, it)
+            }
+            playbackContextId?.takeIf { it.isNotBlank() }?.let {
+                putString(EXTRA_CONTEXT_ID, it)
+            }
+            playbackContextTitle?.takeIf { it.isNotBlank() }?.let {
+                putString(EXTRA_CONTEXT_TITLE, it)
+            }
+            groupTitle?.takeIf { it.isNotBlank() }?.let {
+                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, it)
+            }
+            contentStyleHint?.let {
+                putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_SINGLE_ITEM, it)
+            }
         }
+
+        val effectiveSubtitle = subtitleOverride?.takeIf { it.isNotBlank() }
+            ?: if (!qualityBadge.isNullOrBlank()) "$artist · $qualityBadge" else artist
 
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album)
             .setDisplayTitle(title)
-            .setSubtitle(artist)
+            .setSubtitle(effectiveSubtitle)
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .setExtras(extras)
 
-        artworkUri?.takeIf { it.isNotBlank() }?.let { art ->
+        effectiveArtworkUri?.takeIf { it.isNotBlank() }?.let { art ->
             runCatching { Uri.parse(art) }.getOrNull()?.let { metadataBuilder.setArtworkUri(it) }
         }
 
-        val isResolvedLocalFile = resolvedUri != null &&
-            (resolvedUri.startsWith("file://") || resolvedUri.startsWith("content://"))
+        val safeResolvedUri = resolvedUri?.takeUnless { isBlockedDeezerPreviewUrl(it) }
+        val safeStreamUrl = streamUrl?.takeUnless { isBlockedDeezerPreviewUrl(it) }
+        val isResolvedLocalFile = safeResolvedUri != null &&
+            (safeResolvedUri.startsWith("file://") || safeResolvedUri.startsWith("content://"))
         val effectiveUri = when {
-            forCastRemote -> resolvedUri?.takeIf { it.startsWith("http") }
-                ?: streamUrl?.takeIf { it.startsWith("http") }
+            forCastRemote -> safeResolvedUri?.takeIf { it.startsWith("http") }
+                ?: safeStreamUrl?.takeIf { it.startsWith("http") }
                 ?: ""
-            isResolvedLocalFile -> resolvedUri!!
-            isLocal -> resolvedUri?.takeIf { it.isNotBlank() } ?: mediaUri
+            isResolvedLocalFile -> safeResolvedUri
+            isLocal -> safeResolvedUri?.takeIf { it.isNotBlank() } ?: mediaUri
             !videoId.isNullOrBlank() -> ZuneStreamUri.buildVirtualUri(videoId)
-            else -> resolvedUri
-                ?: streamUrl?.takeIf { it.isNotBlank() }
+            isDeezerCatalog -> ZuneStreamUri.buildDeezerVirtualUri(
+                trackId = id,
+                title = title,
+                artist = artist,
+                durationMs = durationMs,
+                album = album
+            )
+            isSpotifyCatalog -> ZuneStreamUri.buildSpotifyVirtualUri(
+                trackId = id,
+                title = title,
+                artist = artist,
+                durationMs = durationMs,
+                album = album
+            )
+            else -> safeResolvedUri
+                ?: safeStreamUrl?.takeIf { it.isNotBlank() }
                 ?: ""
         }
 
+        val effectiveMediaId = mediaIdOverride?.takeIf { it.isNotBlank() } ?: id
         val itemBuilder = MediaItem.Builder()
-            .setMediaId(id)
+            .setMediaId(effectiveMediaId)
             .setMediaMetadata(metadataBuilder.build())
 
         if (effectiveUri.isNotBlank()) {
             itemBuilder.setUri(effectiveUri)
             if (!forCastRemote && !videoId.isNullOrBlank() && effectiveUri.startsWith(ZuneStreamUri.SCHEME)) {
                 itemBuilder.setCustomCacheKey(videoId)
+            } else if (
+                !forCastRemote &&
+                (effectiveUri.startsWith(ZuneStreamUri.SCHEME_DEEZER) || effectiveUri.startsWith(ZuneStreamUri.SCHEME_SPOTIFY))
+            ) {
+                itemBuilder.setCustomCacheKey(id)
             }
             val rawMime = (resolvedMimeType ?: mimeType)
                 ?.substringBefore(';')
@@ -114,16 +178,18 @@ object TrackMediaMapper {
     fun MediaItem.toTrack(): Track {
         val meta = mediaMetadata
         val extras = meta.extras
+        val resolvedTrackId = extras?.getString(EXTRA_TRACK_ID)?.takeIf { it.isNotBlank() }
+            ?: mediaId.ifBlank { "zune:${System.identityHashCode(this)}" }
         val sourceName = extras?.getString(EXTRA_SOURCE)
         val source = when {
             !sourceName.isNullOrBlank() -> runCatching { TrackSource.valueOf(sourceName) }
-                .getOrDefault(if (mediaId.startsWith("local:")) TrackSource.LOCAL else TrackSource.YOUTUBE_MUSIC)
-            mediaId.startsWith("local:") -> TrackSource.LOCAL
+                .getOrDefault(if (resolvedTrackId.startsWith("local:")) TrackSource.LOCAL else TrackSource.YOUTUBE_MUSIC)
+            resolvedTrackId.startsWith("local:") -> TrackSource.LOCAL
             else -> TrackSource.YOUTUBE_MUSIC
         }
 
-        val videoId = extras?.getString(EXTRA_VIDEO_ID)
-            ?: mediaId.removePrefix("ytm:").takeIf { mediaId.startsWith("ytm:") }
+        val videoId = extras?.getString(EXTRA_VIDEO_ID)?.takeIf { it.isNotBlank() }
+            ?: resolvedTrackId.removePrefix("ytm:").takeIf { resolvedTrackId.startsWith("ytm:") }
         val localUri = localConfiguration?.uri?.toString().orEmpty()
         val storedMediaUri = extras?.getString(EXTRA_MEDIA_URI).orEmpty()
         val formatName = extras?.getString(EXTRA_AUDIO_FORMAT)
@@ -133,7 +199,7 @@ object TrackMediaMapper {
         val bitrate = extras?.getInt(EXTRA_BITRATE_KBPS, -1)?.takeIf { it > 0 }
 
         return Track(
-            id = mediaId.ifBlank { "zune:${System.identityHashCode(this)}" },
+            id = resolvedTrackId,
             title = meta.title?.toString()?.ifBlank { "Pista sin título" } ?: "Pista sin título",
             artist = meta.artist?.toString()?.ifBlank { "Artista desconocido" } ?: "Artista desconocido",
             album = meta.albumTitle?.toString()?.ifBlank { "Álbum desconocido" } ?: "Álbum desconocido",
@@ -149,13 +215,32 @@ object TrackMediaMapper {
         )
     }
 
+    @OptIn(UnstableApi::class)
     fun buildBrowsableFolder(
         mediaId: String,
         title: String,
         subtitle: String? = null,
         mediaType: Int = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
-        artworkUri: String? = null
+        artworkUri: String? = null,
+        groupTitle: String? = null,
+        browsableContentStyle: Int? = null,
+        playableContentStyle: Int? = null,
+        singleItemContentStyle: Int? = null
     ): MediaItem {
+        val extras = Bundle().apply {
+            groupTitle?.takeIf { it.isNotBlank() }?.let {
+                putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, it)
+            }
+            browsableContentStyle?.let {
+                putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, it)
+            }
+            playableContentStyle?.let {
+                putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, it)
+            }
+            singleItemContentStyle?.let {
+                putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_SINGLE_ITEM, it)
+            }
+        }
         val meta = MediaMetadata.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
@@ -163,6 +248,7 @@ object TrackMediaMapper {
             .setIsPlayable(false)
             .setMediaType(mediaType)
             .apply {
+                if (!extras.isEmpty) setExtras(extras)
                 artworkUri?.takeIf { it.isNotBlank() }?.let { art ->
                     runCatching { Uri.parse(art) }.getOrNull()?.let { setArtworkUri(it) }
                 }
@@ -174,6 +260,19 @@ object TrackMediaMapper {
             .setMediaMetadata(meta)
             .build()
     }
+
+    /**
+     * Detecta URLs de vista previa de 30s de Deezer (`cdns-preview` / `dzcdn.net/audio`) que nunca
+     * deben pasarse a ExoPlayer en lugar del stream completo resuelto.
+     */
+    fun isBlockedDeezerPreviewUrl(url: String?): Boolean {
+        val clean = url?.trim()?.lowercase() ?: return false
+        if (clean.isEmpty()) return false
+        return clean.contains("cdns-preview") ||
+            clean.contains("dzcdn.net/audio") ||
+            clean.contains("dzcdn.net/stream") ||
+            (clean.contains("deezer.com") && clean.contains("/preview"))
+    }
 }
 
 /**
@@ -183,16 +282,41 @@ object TrackMediaMapper {
  */
 @Singleton
 class ZunePlaybackCache @Inject constructor() {
-    private val resolvedStreams = ConcurrentHashMap<String, ResolvedAudioStream>()
+    private val resolvedStreams = BoundedLruCache<String, ResolvedAudioStream>(MAX_RESOLVED_STREAMS)
+    private val deezerToYouTubeVideoIds = BoundedLruCache<String, String>(MAX_MAPPED_VIDEO_IDS)
+    private val signatureToYouTubeVideoIds = BoundedLruCache<String, String>(MAX_MAPPED_VIDEO_IDS)
     private val _recentTracks = MutableStateFlow<List<Track>>(emptyList())
     val recentTracks: StateFlow<List<Track>> = _recentTracks.asStateFlow()
+    private val _playbackNotice = MutableSharedFlow<String>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val playbackNotice: SharedFlow<String> = _playbackNotice.asSharedFlow()
+
+    fun emitPlaybackNotice(message: String) {
+        if (message.isNotBlank()) {
+            _playbackNotice.tryEmit(message)
+        }
+    }
 
     fun getValidStream(videoId: String): ResolvedAudioStream? {
         val stream = resolvedStreams[videoId] ?: return null
-        return stream.takeUnless { it.isExpired() }
+        if (stream.isExpired()) {
+            resolvedStreams.remove(videoId)
+            return null
+        }
+        return stream
+    }
+
+    fun getValidStreamByTrack(trackId: String, title: String, artist: String): ResolvedAudioStream? {
+        val mappedVideoId = getMappedYouTubeVideoId(trackId)
+            ?: getMappedYouTubeVideoIdBySignature(title, artist)
+            ?: return null
+        return getValidStream(mappedVideoId)
     }
 
     fun putStream(stream: ResolvedAudioStream) {
+        resolvedStreams.removeIf { _, existing -> existing.isExpired() }
         resolvedStreams[stream.videoId] = stream
     }
 
@@ -204,6 +328,58 @@ class ZunePlaybackCache @Inject constructor() {
         resolvedStreams.clear()
     }
 
+    fun trimMemory(aggressive: Boolean = false) {
+        resolvedStreams.removeIf { _, existing -> existing.isExpired() }
+        if (aggressive) {
+            resolvedStreams.trimToSize(4)
+            deezerToYouTubeVideoIds.trimToSize(64)
+            signatureToYouTubeVideoIds.trimToSize(64)
+        } else {
+            resolvedStreams.trimToSize(MAX_RESOLVED_STREAMS / 2)
+            deezerToYouTubeVideoIds.trimToSize(MAX_MAPPED_VIDEO_IDS / 2)
+            signatureToYouTubeVideoIds.trimToSize(MAX_MAPPED_VIDEO_IDS / 2)
+        }
+    }
+
+    fun getMappedYouTubeVideoId(catalogTrackId: String): String? =
+        deezerToYouTubeVideoIds[catalogTrackId]
+
+    fun getMappedYouTubeVideoIdBySignature(title: String, artist: String): String? {
+        val signature = ArtistNameNormalizer.buildStreamMatchSignature(artist = artist, title = title)
+        if (signature.isEmpty()) return null
+        return signatureToYouTubeVideoIds[signature]
+    }
+
+    fun putMappedYouTubeVideoId(
+        catalogTrackId: String,
+        videoId: String,
+        title: String = "",
+        artist: String = ""
+    ) {
+        if (videoId.isBlank()) return
+        if (catalogTrackId.isNotBlank()) {
+            deezerToYouTubeVideoIds[catalogTrackId] = videoId
+        }
+        val signature = ArtistNameNormalizer.buildStreamMatchSignature(artist = artist, title = title)
+        if (signature.isNotEmpty()) {
+            signatureToYouTubeVideoIds[signature] = videoId
+        }
+    }
+
+    fun invalidateMappedYouTubeVideoId(
+        catalogTrackId: String,
+        title: String = "",
+        artist: String = ""
+    ) {
+        if (catalogTrackId.isNotBlank()) {
+            deezerToYouTubeVideoIds.remove(catalogTrackId)
+        }
+        val signature = ArtistNameNormalizer.buildStreamMatchSignature(artist = artist, title = title)
+        if (signature.isNotEmpty()) {
+            signatureToYouTubeVideoIds.remove(signature)
+        }
+    }
+
     fun recordPlayedTrack(track: Track) {
         val updated = (listOf(track) + _recentTracks.value.filterNot { it.id == track.id }).take(25)
         _recentTracks.value = updated
@@ -213,5 +389,10 @@ class ZunePlaybackCache @Inject constructor() {
         if (_recentTracks.value.isEmpty() && tracks.isNotEmpty()) {
             _recentTracks.value = tracks.take(25)
         }
+    }
+
+    companion object {
+        private const val MAX_RESOLVED_STREAMS = 64
+        private const val MAX_MAPPED_VIDEO_IDS = 512
     }
 }

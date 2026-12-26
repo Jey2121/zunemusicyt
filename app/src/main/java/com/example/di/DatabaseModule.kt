@@ -29,7 +29,11 @@ object DatabaseModule {
         )
             // Migraciones explícitas obligatorias para preservar playlists guardadas (`accountKey = "shared"`),
             // artistas seguidos, favoritos, historial y descargas locales sin destrucción de tablas.
-            .addMigrations(ZuneDatabase.MIGRATION_3_4, ZuneDatabase.MIGRATION_4_5)
+            .addMigrations(
+                ZuneDatabase.MIGRATION_3_4,
+                ZuneDatabase.MIGRATION_4_5,
+                ZuneDatabase.MIGRATION_5_6
+            )
             .build()
     }
 

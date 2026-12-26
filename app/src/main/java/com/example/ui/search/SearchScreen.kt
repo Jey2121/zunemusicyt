@@ -80,12 +80,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.example.R
-import com.example.data.local.preferences.TrackSwipeAction
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodPlaylistItem
 import com.example.domain.model.Track
-import com.example.ui.components.SwipeableTrackRow
-import com.example.ui.components.executeTrackListSwipeAction
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
@@ -104,7 +101,7 @@ import kotlinx.coroutines.launch
 /**
  * Pantalla de Búsqueda Zune (`SearchScreen`) organizada por 4 categorías instantáneas:
  * **Canciones**, **Playlists**, **Artistas** y **Local**, con búsqueda paralela en segundo plano,
- * acciones por pista, gestos de deslizamiento y mini-reproductor inferior persistente.
+ * acciones por pista y mini-reproductor inferior persistente.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -121,8 +118,6 @@ fun SearchScreen(
     playback: PlaybackUiState,
     swipeUpMiniPlayerEnabled: Boolean = true,
     isOfflineMode: Boolean,
-    swipeRightAction: TrackSwipeAction = TrackSwipeAction.NONE,
-    swipeLeftAction: TrackSwipeAction = TrackSwipeAction.NONE,
     playlists: List<HybridPlaylist> = emptyList(),
     statusMessage: String? = null,
     onQueryChange: (String) -> Unit,
@@ -351,18 +346,14 @@ fun SearchScreen(
                                 songResults = songResults,
                                 activeTrackId = activeTrackId,
                                 isPlaying = isPlaying,
-                                swipeRightAction = swipeRightAction,
-                                swipeLeftAction = swipeLeftAction,
                                 onPlayTrack = { track, queue ->
                                     keyboardController?.hide()
                                     onPlayTrack(track, queue)
                                 },
                                 onEnqueueTrack = onEnqueueTrack,
-                                onPlayNextTrack = onPlayNextTrack,
                                 onAddToPlaylist = { pendingTrackForPlaylist = it },
                                 onDownloadOffline = onDownloadOffline,
                                 onToggleFavorite = onToggleFavorite,
-                                onNotifyMessage = onNotifyMessage,
                                 onSwitchToLocal = { onSelectFilter(SearchSourceFilter.LOCAL) },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -417,17 +408,13 @@ fun SearchScreen(
                                 localTracks = localTrackResults,
                                 activeTrackId = activeTrackId,
                                 isPlaying = isPlaying,
-                                swipeRightAction = swipeRightAction,
-                                swipeLeftAction = swipeLeftAction,
                                 onPlayTrack = { track, queue ->
                                     keyboardController?.hide()
                                     onPlayTrack(track, queue)
                                 },
                                 onEnqueueTrack = onEnqueueTrack,
-                                onPlayNextTrack = onPlayNextTrack,
                                 onAddToPlaylist = { pendingTrackForPlaylist = it },
                                 onToggleFavorite = onToggleFavorite,
-                                onNotifyMessage = onNotifyMessage,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
@@ -749,15 +736,11 @@ private fun SearchSongsTabContent(
     songResults: List<Track>,
     activeTrackId: String?,
     isPlaying: Boolean,
-    swipeRightAction: TrackSwipeAction,
-    swipeLeftAction: TrackSwipeAction,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onEnqueueTrack: (Track) -> Unit,
-    onPlayNextTrack: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onDownloadOffline: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
-    onNotifyMessage: (String) -> Unit,
     onSwitchToLocal: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -879,41 +862,19 @@ private fun SearchSongsTabContent(
                     ) { index, entry ->
                         val track = entry.item
                         val isCurrent = track.id == activeTrackId
-                        SwipeableTrackRow(
-                            trackId = "search_${entry.key}",
-                            swipeRightAction = swipeRightAction,
-                            swipeLeftAction = swipeLeftAction,
-                            isFavorite = track.isFavorite,
-                            canRemove = false,
-                            shape = RoundedCornerShape(16.dp),
-                            onExecuteAction = { action ->
-                                executeTrackListSwipeAction(
-                                    action = action,
-                                    onEnqueue = { onEnqueueTrack(track) },
-                                    onPlayNext = { onPlayNextTrack(track) },
-                                    onAddToPlaylist = { onAddToPlaylist(track) },
-                                    onToggleFavorite = { onToggleFavorite(track.id) },
-                                    onRemove = null,
-                                    onRemoveUnavailable = {
-                                        onNotifyMessage("Solo puedes eliminar pistas desde una playlist o descargas")
-                                    }
-                                )
-                            }
-                        ) {
-                            SearchResultRow(
-                                track = track,
-                                index = index + 1,
-                                isActive = isCurrent,
-                                isPlaying = isCurrent && isPlaying,
-                                onPlay = { onPlayTrack(track, songResults) },
-                                onEnqueue = { onEnqueueTrack(track) },
-                                onAddToPlaylist = { onAddToPlaylist(track) },
-                                onDownloadOffline = if (track.isRemote) {
-                                    { onDownloadOffline(track) }
-                                } else null,
-                                onToggleFavorite = { onToggleFavorite(track.id) }
-                            )
-                        }
+                        SearchResultRow(
+                            track = track,
+                            index = index + 1,
+                            isActive = isCurrent,
+                            isPlaying = isCurrent && isPlaying,
+                            onPlay = { onPlayTrack(track, songResults) },
+                            onEnqueue = { onEnqueueTrack(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            onDownloadOffline = if (track.isRemote) {
+                                { onDownloadOffline(track) }
+                            } else null,
+                            onToggleFavorite = { onToggleFavorite(track.id) }
+                        )
                     }
                 }
             }
@@ -1062,14 +1023,10 @@ private fun SearchLocalTabContent(
     localTracks: List<Track>,
     activeTrackId: String?,
     isPlaying: Boolean,
-    swipeRightAction: TrackSwipeAction,
-    swipeLeftAction: TrackSwipeAction,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onEnqueueTrack: (Track) -> Unit,
-    onPlayNextTrack: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
-    onNotifyMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
@@ -1106,39 +1063,17 @@ private fun SearchLocalTabContent(
             ) { index, entry ->
                 val track = entry.item
                 val isCurrent = track.id == activeTrackId
-                SwipeableTrackRow(
-                    trackId = "search_${entry.key}",
-                    swipeRightAction = swipeRightAction,
-                    swipeLeftAction = swipeLeftAction,
-                    isFavorite = track.isFavorite,
-                    canRemove = false,
-                    shape = RoundedCornerShape(16.dp),
-                    onExecuteAction = { action ->
-                        executeTrackListSwipeAction(
-                            action = action,
-                            onEnqueue = { onEnqueueTrack(track) },
-                            onPlayNext = { onPlayNextTrack(track) },
-                            onAddToPlaylist = { onAddToPlaylist(track) },
-                            onToggleFavorite = { onToggleFavorite(track.id) },
-                            onRemove = null,
-                            onRemoveUnavailable = {
-                                onNotifyMessage("Solo puedes eliminar pistas desde una playlist o descargas")
-                            }
-                        )
-                    }
-                ) {
-                    SearchResultRow(
-                        track = track,
-                        index = index,
-                        isActive = isCurrent,
-                        isPlaying = isCurrent && isPlaying,
-                        onPlay = { onPlayTrack(track, localTracks) },
-                        onEnqueue = { onEnqueueTrack(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) },
-                        onDownloadOffline = null,
-                        onToggleFavorite = { onToggleFavorite(track.id) }
-                    )
-                }
+                SearchResultRow(
+                    track = track,
+                    index = index,
+                    isActive = isCurrent,
+                    isPlaying = isCurrent && isPlaying,
+                    onPlay = { onPlayTrack(track, localTracks) },
+                    onEnqueue = { onEnqueueTrack(track) },
+                    onAddToPlaylist = { onAddToPlaylist(track) },
+                    onDownloadOffline = null,
+                    onToggleFavorite = { onToggleFavorite(track.id) }
+                )
             }
         }
     }

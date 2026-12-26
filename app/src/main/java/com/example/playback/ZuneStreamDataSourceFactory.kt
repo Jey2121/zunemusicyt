@@ -15,11 +15,32 @@ import java.io.IOException
 import java.util.Locale
 
 /**
- * Esquema virtual interno para pistas online de YouTube Music que delega la extracción justa-a-tiempo
- * de URL directa + cabeceras de sesión a [ZuneDynamicAudioDataSource].
+ * Excepción específica cuando la resolución de una URL de audio falla para que ExoPlayer no
+ * repita la misma petición en bucle dentro de `DefaultLoadErrorHandlingPolicy`.
+ */
+class StreamResolutionException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+/**
+ * Datos mínimos codificados en un URI virtual `zune-dz://` para resolver bajo demanda una pista
+ * proveniente del catálogo de Deezer (primero en biblioteca local/offline y luego en YouTube Music).
+ */
+data class DeezerVirtualLookup(
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val durationMs: Long,
+    val album: String = ""
+)
+
+/**
+ * Esquema virtual interno para pistas online de YouTube Music (`zune-ytm://`) y pistas de catálogo
+ * Deezer (`zune-dz://`) que delegan la extracción justa-a-tiempo de URL directa + cabeceras de
+ * sesión a [ZuneDynamicAudioDataSource].
  */
 object ZuneStreamUri {
     const val SCHEME = "zune-ytm"
+    const val SCHEME_DEEZER = "zune-dz"
+    const val SCHEME_SPOTIFY = "zune-sp"
 
     fun buildVirtualUri(videoId: String): String = "$SCHEME://${videoId.trim()}"
 
@@ -30,6 +51,72 @@ object ZuneStreamUri {
         if (!isVirtualUri(uri)) return null
         return uri?.host?.takeIf { it.isNotBlank() }
             ?: uri?.path?.trim('/')?.takeIf { it.isNotBlank() }
+    }
+
+    fun buildDeezerVirtualUri(
+        trackId: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String = ""
+    ): String {
+        val rawId = trackId.removePrefix("dz:").trim().ifBlank { "track" }
+        val builder = Uri.Builder()
+            .scheme(SCHEME_DEEZER)
+            .authority(rawId)
+            .appendQueryParameter("t", title.trim())
+            .appendQueryParameter("a", artist.trim())
+            .appendQueryParameter("d", durationMs.coerceAtLeast(0L).toString())
+        album.trim().takeIf { it.isNotEmpty() }?.let {
+            builder.appendQueryParameter("b", it)
+        }
+        return builder.build().toString()
+    }
+
+    fun buildSpotifyVirtualUri(
+        trackId: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String = ""
+    ): String {
+        val rawId = trackId.removePrefix("sp_").trim().ifBlank { "track" }
+        val builder = Uri.Builder()
+            .scheme(SCHEME_SPOTIFY)
+            .authority(rawId)
+            .appendQueryParameter("t", title.trim())
+            .appendQueryParameter("a", artist.trim())
+            .appendQueryParameter("d", durationMs.coerceAtLeast(0L).toString())
+        album.trim().takeIf { it.isNotEmpty() }?.let {
+            builder.appendQueryParameter("b", it)
+        }
+        return builder.build().toString()
+    }
+
+    fun isDeezerVirtualUri(uri: Uri?): Boolean =
+        uri?.scheme.equals(SCHEME_DEEZER, ignoreCase = true)
+
+    fun isSpotifyVirtualUri(uri: Uri?): Boolean =
+        uri?.scheme.equals(SCHEME_SPOTIFY, ignoreCase = true)
+
+    fun extractDeezerLookup(uri: Uri?): DeezerVirtualLookup? {
+        val isSpotify = isSpotifyVirtualUri(uri)
+        if (!isDeezerVirtualUri(uri) && !isSpotify) return null
+        val rawId = uri?.host?.takeIf { it.isNotBlank() }
+            ?: uri?.path?.trim('/')?.takeIf { it.isNotBlank() }
+            ?: return null
+        val trackId = when {
+            isSpotify -> if (rawId.startsWith("sp_")) rawId else "sp_$rawId"
+            rawId.startsWith("dz:") -> rawId
+            else -> "dz:$rawId"
+        }
+        return DeezerVirtualLookup(
+            trackId = trackId,
+            title = uri?.getQueryParameter("t").orEmpty(),
+            artist = uri?.getQueryParameter("a").orEmpty(),
+            durationMs = uri?.getQueryParameter("d")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
+            album = uri?.getQueryParameter("b").orEmpty()
+        )
     }
 }
 
@@ -50,7 +137,10 @@ class ZuneStreamDataSourceFactory(
         videoId: String,
         forceRefresh: Boolean,
         alternateFormat: Boolean
-    ) -> ResolvedAudioStream?
+    ) -> ResolvedAudioStream?,
+    private val resolveDeezerStreamBlocking: (
+        lookup: DeezerVirtualLookup
+    ) -> ResolvedAudioStream? = { null }
 ) : DataSource.Factory {
 
     private val baseDataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
@@ -59,7 +149,8 @@ class ZuneStreamDataSourceFactory(
         return ZuneDynamicAudioDataSource(
             localDelegate = baseDataSourceFactory.createDataSource(),
             httpDelegate = httpDataSourceFactory.createDataSource(),
-            resolveStreamBlocking = resolveStreamBlocking
+            resolveStreamBlocking = resolveStreamBlocking,
+            resolveDeezerStreamBlocking = resolveDeezerStreamBlocking
         )
     }
 }
@@ -67,9 +158,10 @@ class ZuneStreamDataSourceFactory(
 /**
  * [DataSource] híbrido y resiliente para ExoPlayer:
  * - Para pistas locales (`content://`, `file://`), delega directamente en [DefaultDataSource].
- * - Para pistas online (`zune-ytm://<videoId>` o URL `googlevideo.com`), resuelve dinámicamente la
- *   URL directa y sus encabezados de sesión/cliente, gestiona rangos HTTP acotados de forma continua
- *   y renueva automáticamente el enlace ante un HTTP 403/410 sin perder sonido ni posición.
+ * - Para pistas online (`zune-ytm://<videoId>`, `zune-dz://<deezerId>` o URL `googlevideo.com`),
+ *   resuelve dinámicamente la URL directa y sus encabezados de sesión/cliente, gestiona rangos HTTP
+ *   acotados de forma continua y renueva automáticamente el enlace ante un HTTP 403/410 sin perder
+ *   sonido ni posición.
  */
 @OptIn(UnstableApi::class)
 private class ZuneDynamicAudioDataSource(
@@ -79,6 +171,9 @@ private class ZuneDynamicAudioDataSource(
         videoId: String,
         forceRefresh: Boolean,
         alternateFormat: Boolean
+    ) -> ResolvedAudioStream?,
+    private val resolveDeezerStreamBlocking: (
+        lookup: DeezerVirtualLookup
     ) -> ResolvedAudioStream?
 ) : DataSource {
 
@@ -117,14 +212,26 @@ private class ZuneDynamicAudioDataSource(
             return localDelegate.open(dataSpec)
         }
 
-        // 2. Pista online identificada mediante esquema virtual `zune-ytm://<videoId>`
+        // 2. Pista del catálogo Deezer (`zune-dz://<deezerId>`): busca primero en Local/Offline y luego en YT Music
+        val deezerLookup = ZuneStreamUri.extractDeezerLookup(uri)
+        if (deezerLookup != null) {
+            val resolved = resolveDeezerStreamBlocking(deezerLookup)
+                ?: throw StreamResolutionException("No se pudo resolver el audio híbrido para ${deezerLookup.title}")
+            return openResolvedStream(
+                originalSpec = dataSpec,
+                videoId = resolved.videoId,
+                stream = resolved
+            )
+        }
+
+        // 3. Pista online identificada mediante esquema virtual `zune-ytm://<videoId>`
         val virtualVideoId = ZuneStreamUri.extractVideoId(uri)
         val fallbackKeyVideoId = dataSpec.key?.takeIf { VIDEO_ID_REGEX.matches(it) }
         val videoId = virtualVideoId ?: fallbackKeyVideoId
 
         if (virtualVideoId != null) {
             val resolved = resolveStreamBlocking(virtualVideoId, false, false)
-                ?: throw IOException("No se pudo resolver el stream directo de YouTube Music para $virtualVideoId")
+                ?: throw StreamResolutionException("No se pudo resolver el stream directo de YouTube Music para $virtualVideoId")
             return openResolvedStream(
                 originalSpec = dataSpec,
                 videoId = virtualVideoId,
@@ -144,7 +251,12 @@ private class ZuneDynamicAudioDataSource(
             }
         }
 
-        // 4. Fallback HTTP estándar (p.ej. segmentos internos de un manifiesto HLS .m3u8)
+        // 4. Bloquea cualquier URL de preview de 30s de Deezer para evitar bucles de carga
+        if (TrackMediaMapper.isBlockedDeezerPreviewUrl(uri.toString())) {
+            throw StreamResolutionException("URL de vista previa de Deezer bloqueada")
+        }
+
+        // 5. Fallback HTTP estándar (p.ej. segmentos internos de un manifiesto HLS .m3u8)
         activeDelegate = httpDelegate
         currentUri = uri
         return httpDelegate.open(dataSpec)
@@ -155,6 +267,9 @@ private class ZuneDynamicAudioDataSource(
         videoId: String,
         stream: ResolvedAudioStream
     ): Long {
+        if (stream.streamUrl.isBlank() || TrackMediaMapper.isBlockedDeezerPreviewUrl(stream.streamUrl)) {
+            throw StreamResolutionException("Stream resuelto inválido o bloqueado para $videoId")
+        }
         val targetUri = Uri.parse(stream.streamUrl)
         val targetScheme = targetUri.scheme?.lowercase(Locale.ROOT).orEmpty()
 
@@ -309,8 +424,7 @@ private class ZuneDynamicAudioDataSource(
         val videoId = activeVideoId ?: return false
         if (recoveryAttempts >= MAX_IN_STREAM_RECOVERIES) return false
         recoveryAttempts++
-        val alternateFormat = recoveryAttempts >= 2
-        val fresh = resolveStreamBlocking(videoId, true, alternateFormat) ?: return false
+        val fresh = resolveStreamBlocking(videoId, true, true) ?: return false
         activeStream = fresh
         val freshLength = fresh.contentLengthBytes?.takeIf { it > 0L }
         if (freshLength != null && knownTotalLength == C.LENGTH_UNSET.toLong()) {
@@ -466,6 +580,6 @@ private class ZuneDynamicAudioDataSource(
         private const val DEFAULT_RANGE_CHUNK_BYTES = 1_024L * 1024L // 1 MB (óptimo contra throttling CDN)
         private const val MAX_RANGE_CHUNK_BYTES = 4L * 1024L * 1024L // 4 MB
         private const val EXPIRY_SAFETY_BUFFER_MS = 3 * 60_000L
-        private const val MAX_IN_STREAM_RECOVERIES = 2
+        private const val MAX_IN_STREAM_RECOVERIES = 1
     }
 }

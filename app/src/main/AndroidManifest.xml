@@ -34,12 +34,22 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication"
+        android:appCategory="audio"
         android:usesCleartextTraffic="false">
 
-        <!-- Declaración de compatibilidad multimedia para Android Auto -->
+        <!-- Declaración de compatibilidad multimedia y tema acento (#EC008C) para Android Auto -->
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="com.google.android.gms.car.application.theme"
+            android:resource="@style/Theme.ZuneMusic.Car" />
+        <meta-data
+            android:name="androidx.car.app.TintableAttributionIcon"
+            android:resource="@drawable/ic_zune_notification" />
+        <meta-data
+            android:name="com.google.android.gms.car.notification.SmallIcon"
+            android:resource="@drawable/ic_zune_notification" />
 
         <!-- Configuración oficial de Google Cast / Chromecast para Media3 CastPlayer -->
         <meta-data

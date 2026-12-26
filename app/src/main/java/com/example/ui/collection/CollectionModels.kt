@@ -132,6 +132,37 @@ fun buildPlaylistOriginTokens(playlist: HybridPlaylist): Set<String> = buildSet 
     if (cleanBrowse.isNotEmpty()) add("browse:$cleanBrowse")
 }
 
+fun buildCollectionAlbumRemovalKeys(album: CollectionAlbumItem): Set<String> = buildSet {
+    val cleanId = album.id.trim()
+    if (cleanId.isNotEmpty()) add("id:${cleanId.lowercase(Locale.ROOT)}")
+    val cleanBrowse = album.browseId?.trim().orEmpty()
+    if (cleanBrowse.isNotEmpty()) add("browse:${cleanBrowse.lowercase(Locale.ROOT)}")
+    val cleanTitle = album.title.trim().lowercase(Locale.ROOT)
+    if (cleanTitle.isNotEmpty()) add("title:$cleanTitle")
+}
+
+fun buildCollectionArtistRemovalKeys(artistId: String, artistName: String): Set<String> = buildSet {
+    val cleanId = artistId.trim().removePrefix("MPLA").lowercase(Locale.ROOT)
+    if (cleanId.isNotEmpty()) add("id:$cleanId")
+    val normalizedName = normalizeArtistKey(artistName)
+    if (normalizedName.isNotEmpty()) add("name:$normalizedName")
+    val rawName = artistName.trim().lowercase(Locale.ROOT)
+    if (rawName.isNotEmpty()) add("raw:$rawName")
+}
+
+fun buildCollectionArtistRemovalKeys(artist: CollectionArtistSummary): Set<String> =
+    buildCollectionArtistRemovalKeys(artistId = artist.id, artistName = artist.name)
+
+fun buildCollectionRemotePlaylistRemovalKeys(playlist: HybridPlaylist): Set<String> = buildSet {
+    if (playlist.id != 0L) add("id:${playlist.id}")
+    val browseKey = normalizePlaylistBrowseDedupKey(playlist.sourceBrowseId)
+    if (browseKey.isNotEmpty()) add("browse:$browseKey")
+    val normalizedTitle = playlist.name.trim().lowercase(Locale.ROOT)
+    if (normalizedTitle.isNotEmpty()) add("title:$normalizedTitle")
+}
+
+fun buildCollectionHistoryRemovalKey(trackId: String): String = "history:${trackId.trim()}"
+
 /**
  * Indica si [playlist] ya cuenta con un origen explícito persistido en DataStore.
  */
@@ -181,6 +212,9 @@ private fun hasLegacyOnlinePlaylistIndicators(playlist: HybridPlaylist): Boolean
             upper.startsWith("FEMUSIC") ||
             upper.startsWith("UU") ||
             upper.startsWith("LL") ||
+            upper.startsWith("DZ_PLAYLIST:") ||
+            upper.startsWith("DZ_ALBUM:") ||
+            upper.startsWith("SP_PLAYLIST:") ||
             browseId.length >= 6
         ) {
             return true
@@ -198,6 +232,8 @@ private fun hasLegacyOnlinePlaylistIndicators(playlist: HybridPlaylist): Boolean
                 !track.videoId.isNullOrBlank() ||
                 track.mediaUri.startsWith("http://", ignoreCase = true) ||
                 track.mediaUri.startsWith("https://", ignoreCase = true) ||
+                track.mediaUri.startsWith("zune-dz://", ignoreCase = true) ||
+                track.mediaUri.startsWith("zune-sp://", ignoreCase = true) ||
                 track.artworkUri?.startsWith("http://", ignoreCase = true) == true ||
                 track.artworkUri?.startsWith("https://", ignoreCase = true) == true
         }
@@ -214,7 +250,11 @@ private fun hasLegacyOnlinePlaylistIndicators(playlist: HybridPlaylist): Boolean
         return true
     }
 
-    if (playlist.description.contains("YouTube Music", ignoreCase = true)) {
+    if (
+        playlist.description.contains("YouTube Music", ignoreCase = true) ||
+        playlist.description.contains("Deezer", ignoreCase = true) ||
+        playlist.description.contains("Spotify", ignoreCase = true)
+    ) {
         return true
     }
 
@@ -247,7 +287,15 @@ fun resolveOnlineCollectionPlaylists(uiState: HomeUiState): List<HybridPlaylist>
         }
         .sortedByDescending { it.updatedAtEpochMs }
 
-    val remoteOnline = if (uiState.hasYouTubeSession) uiState.onlinePlaylists else emptyList()
+    val removedRemoteKeys = uiState.removedCollectionRemotePlaylistKeys
+    val remoteOnline = if (uiState.hasYouTubeSession) {
+        uiState.onlinePlaylists.filterNot { remote ->
+            removedRemoteKeys.isNotEmpty() &&
+                buildCollectionRemotePlaylistRemovalKeys(remote).any { it in removedRemoteKeys }
+        }
+    } else {
+        emptyList()
+    }
     if (remoteOnline.isEmpty()) {
         return savedOnline.distinctBy { it.id }
     }
@@ -305,14 +353,143 @@ fun resolveOnlineCollectionPlaylists(uiState: HomeUiState): List<HybridPlaylist>
 }
 
 /**
- * Resuelve exclusivamente las playlists de **Modo Offline** (listas creadas/agregadas en Offline
- * o puramente locales del dispositivo; nunca incluye playlists de origen Online).
+ * Resuelve las playlists descargadas disponibles sin conexión combinando:
+ * 1. Las agrupaciones explícitas persistidas al descargar una playlist (`downloadedPlaylistGroups`),
+ *    conservando título, carátula y orden exacto de pistas resueltas al archivo local descargado.
+ * 2. Cualquier playlist guardada en Room que contenga pistas presentes en `downloadedEntries`,
+ *    reemplazando las pistas remotas por su copia local reproducible sin conexión.
+ */
+fun resolveDownloadedOfflinePlaylists(
+    uiState: HomeUiState,
+    localFavoriteIds: Set<String> = emptySet()
+): List<HybridPlaylist> {
+    if (uiState.downloadedEntries.isEmpty()) return emptyList()
+
+    val downloadedById = HashMap<String, Track>(uiState.downloadedEntries.size * 2)
+    val downloadedByVideoId = HashMap<String, Track>(uiState.downloadedEntries.size * 2)
+    uiState.downloadedEntries.forEach { entry ->
+        val localTrack = if (entry.track.id in localFavoriteIds && !entry.track.isFavorite) {
+            entry.track.copy(isFavorite = true)
+        } else {
+            entry.track
+        }
+        downloadedById[localTrack.id] = localTrack
+        localTrack.videoId?.takeIf { it.isNotBlank() }?.let { vid ->
+            downloadedByVideoId[vid] = localTrack
+        }
+    }
+
+    val result = ArrayList<HybridPlaylist>()
+    val seenBrowseKeys = HashSet<String>()
+    val seenNormalizedTitles = HashSet<String>()
+
+    uiState.downloadedPlaylistGroups
+        .sortedByDescending { it.updatedAtEpochMs }
+        .forEach { group ->
+            val maxSize = maxOf(group.orderedTrackIds.size, group.orderedVideoIds.size)
+            val seenTrackIds = HashSet<String>()
+            val matchedTracks = ArrayList<Track>()
+            for (i in 0 until maxSize) {
+                val trackId = group.orderedTrackIds.getOrNull(i).orEmpty()
+                val videoId = group.orderedVideoIds.getOrNull(i).orEmpty()
+                val localMatch = downloadedById[trackId]
+                    ?: videoId.takeIf { it.isNotBlank() }?.let { downloadedByVideoId[it] }
+                if (localMatch != null && seenTrackIds.add(localMatch.id)) {
+                    matchedTracks.add(localMatch)
+                }
+            }
+            if (matchedTracks.isNotEmpty()) {
+                val browseKey = normalizePlaylistBrowseDedupKey(group.playlistKey)
+                val titleKey = group.title.trim().lowercase(Locale.ROOT)
+                val stableId = -((group.playlistKey.hashCode().toLong() and 0x7FFFFFFFL) + 10_000L)
+                val resolvedCover = group.artworkUri?.takeIf { it.isNotBlank() }
+                    ?: matchedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                if (browseKey.isNotEmpty()) seenBrowseKeys.add(browseKey)
+                if (titleKey.isNotEmpty()) seenNormalizedTitles.add(titleKey)
+                result.add(
+                    HybridPlaylist(
+                        id = stableId,
+                        name = group.title.ifBlank { "Playlist descargada" },
+                        description = "Playlist descargada sin conexión",
+                        accountKey = com.example.data.local.database.ZuneDatabase.SHARED_ACCOUNT_KEY,
+                        coverArtworkUri = resolvedCover,
+                        sourceBrowseId = group.playlistKey,
+                        isSyncedWithAccount = false,
+                        updatedAtEpochMs = group.updatedAtEpochMs,
+                        tracks = matchedTracks
+                    )
+                )
+            }
+        }
+
+    // Fallback para playlists ya guardadas en Room que tengan pistas descargadas localmente
+    uiState.playlists
+        .sortedByDescending { it.updatedAtEpochMs }
+        .forEach { playlist ->
+            val browseKey = normalizePlaylistBrowseDedupKey(playlist.sourceBrowseId)
+            val titleKey = playlist.name.trim().lowercase(Locale.ROOT)
+            if (
+                (browseKey.isNotEmpty() && browseKey in seenBrowseKeys) ||
+                (titleKey.isNotEmpty() && titleKey in seenNormalizedTitles)
+            ) {
+                return@forEach
+            }
+            val seenTrackIds = HashSet<String>()
+            val matchedLocalTracks = ArrayList<Track>()
+            playlist.tracks.forEach { track ->
+                val localMatch = downloadedById[track.id]
+                    ?: track.videoId?.takeIf { it.isNotBlank() }?.let { downloadedByVideoId[it] }
+                if (localMatch != null && seenTrackIds.add(localMatch.id)) {
+                    matchedLocalTracks.add(localMatch)
+                }
+            }
+            if (matchedLocalTracks.isNotEmpty()) {
+                if (browseKey.isNotEmpty()) seenBrowseKeys.add(browseKey)
+                if (titleKey.isNotEmpty()) seenNormalizedTitles.add(titleKey)
+                result.add(
+                    playlist.copy(
+                        coverArtworkUri = playlist.coverArtworkUri
+                            ?: matchedLocalTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                        tracks = matchedLocalTracks
+                    )
+                )
+            }
+        }
+
+    return result
+}
+
+/**
+ * Devuelve el conjunto de IDs y `videoId`s de pistas descargadas que ya están agrupadas dentro de
+ * alguna playlist offline, para evitar mostrarlas duplicadas como pistas sueltas en la pestaña Local.
+ */
+fun collectGroupedDownloadedTrackKeys(downloadedPlaylists: List<HybridPlaylist>): Set<String> {
+    if (downloadedPlaylists.isEmpty()) return emptySet()
+    val keys = HashSet<String>()
+    downloadedPlaylists.forEach { playlist ->
+        playlist.tracks.forEach { track ->
+            if (track.id.isNotBlank()) keys.add(track.id)
+            track.videoId?.takeIf { it.isNotBlank() }?.let { keys.add(it) }
+        }
+    }
+    return keys
+}
+
+/**
+ * Resuelve exclusivamente las playlists de **Modo Offline** (listas creadas/agregadas en Offline,
+ * listas puramente locales del dispositivo y playlists descargadas con archivos locales reproducibles;
+ * nunca incluye pistas remotas sin descargar).
  */
 fun resolveOfflineCollectionPlaylists(
     uiState: HomeUiState,
     localFavoriteIds: Set<String>
 ): List<HybridPlaylist> {
-    return uiState.playlists
+    val downloadedById = uiState.downloadedEntries.associate { it.track.id to it.track }
+    val downloadedByVideoId = uiState.downloadedEntries.mapNotNull { entry ->
+        entry.track.videoId?.takeIf { it.isNotBlank() }?.let { it to entry.track }
+    }.toMap()
+
+    val offlineRoomPlaylists = uiState.playlists
         .filter { playlist ->
             classifyPlaylistOrigin(
                 playlist = playlist,
@@ -322,17 +499,64 @@ fun resolveOfflineCollectionPlaylists(
         }
         .map { playlist ->
             val localTracksOnly = playlist.tracks
-                .filter { it.isLocal }
-                .map { track ->
-                    if (track.id in localFavoriteIds && !track.isFavorite) {
-                        track.copy(isFavorite = true)
-                    } else {
-                        track
+                .mapNotNull { track ->
+                    val resolved = when {
+                        track.isLocal -> track
+                        track.id in downloadedById -> downloadedById[track.id]
+                        track.videoId != null && track.videoId in downloadedByVideoId -> downloadedByVideoId[track.videoId]
+                        else -> null
+                    }
+                    resolved?.let { local ->
+                        if (local.id in localFavoriteIds && !local.isFavorite) {
+                            local.copy(isFavorite = true)
+                        } else {
+                            local
+                        }
                     }
                 }
+                .distinctBy { it.id }
             playlist.copy(tracks = localTracksOnly)
         }
         .sortedByDescending { it.updatedAtEpochMs }
+
+    val downloadedOfflinePlaylists = resolveDownloadedOfflinePlaylists(
+        uiState = uiState,
+        localFavoriteIds = localFavoriteIds
+    )
+    if (downloadedOfflinePlaylists.isEmpty()) {
+        return offlineRoomPlaylists
+    }
+
+    val seenIds = HashSet<Long>()
+    val seenBrowseKeys = HashSet<String>()
+    val seenTitles = HashSet<String>()
+    val merged = ArrayList<HybridPlaylist>(offlineRoomPlaylists.size + downloadedOfflinePlaylists.size)
+
+    // Priorizamos las playlists descargadas con archivos locales ordenados
+    downloadedOfflinePlaylists.forEach { playlist ->
+        val browseKey = normalizePlaylistBrowseDedupKey(playlist.sourceBrowseId)
+        val titleKey = playlist.name.trim().lowercase(Locale.ROOT)
+        seenIds.add(playlist.id)
+        if (browseKey.isNotEmpty()) seenBrowseKeys.add(browseKey)
+        if (titleKey.isNotEmpty()) seenTitles.add(titleKey)
+        merged.add(playlist)
+    }
+
+    offlineRoomPlaylists.forEach { playlist ->
+        val browseKey = normalizePlaylistBrowseDedupKey(playlist.sourceBrowseId)
+        val titleKey = playlist.name.trim().lowercase(Locale.ROOT)
+        val duplicate = playlist.id in seenIds ||
+            (browseKey.isNotEmpty() && browseKey in seenBrowseKeys) ||
+            (titleKey.isNotEmpty() && titleKey in seenTitles)
+        if (!duplicate) {
+            seenIds.add(playlist.id)
+            if (browseKey.isNotEmpty()) seenBrowseKeys.add(browseKey)
+            if (titleKey.isNotEmpty()) seenTitles.add(titleKey)
+            merged.add(playlist)
+        }
+    }
+
+    return merged.sortedByDescending { it.updatedAtEpochMs }
 }
 
 /**
@@ -371,17 +595,100 @@ private fun buildOnlineCollectionOverview(uiState: HomeUiState): CollectionOverv
     val onlinePlaylists = resolveOnlineCollectionPlaylists(uiState)
 
     if (!hasSession) {
+        val removedSongIds = uiState.removedCollectionSongIds
+        val removedAlbumKeys = uiState.removedCollectionAlbumKeys
+        val removedArtistKeys = uiState.removedCollectionArtistKeys
+
+        val localFavoriteIds = buildSet {
+            uiState.favoriteTracks.forEach { add(it.id) }
+            uiState.playback.currentTrack?.takeIf { it.isFavorite }?.let { add(it.id) }
+        }
+
+        val localLikedSongs = uiState.favoriteTracks
+            .filter { it.title.isNotBlank() && it.id !in removedSongIds }
+            .distinctBy { it.id }
+            .map { it.copy(isFavorite = true) }
+
+        val localHistoryTracks = uiState.listeningHistory
+            .filter { it.title.isNotBlank() && buildCollectionHistoryRemovalKey(it.id) !in removedSongIds }
+            .distinctBy { it.id }
+            .map { track ->
+                if (track.id in localFavoriteIds && !track.isFavorite) track.copy(isFavorite = true) else track
+            }
+
+        val allLocalCollectionSongs = (localLikedSongs + localHistoryTracks)
+            .distinctBy { it.id }
+
+        val tracksByAlbumKey = allLocalCollectionSongs
+            .filter {
+                it.album.isNotBlank() &&
+                    !it.album.equals("YouTube Music", ignoreCase = true) &&
+                    !it.album.equals("Desconocido", ignoreCase = true)
+            }
+            .groupBy { it.album.trim().lowercase(Locale.ROOT) }
+        val localAlbums = tracksByAlbumKey.entries
+            .map { (key, tracks) ->
+                CollectionAlbumItem(
+                    id = "local_room_album_$key",
+                    title = tracks.first().album.trim(),
+                    artist = tracks.first().artist.trim().ifBlank { "Artista" },
+                    artworkUri = tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                    tracks = tracks
+                )
+            }
+            .sortedByDescending { it.tracks.size }
+            .filterNot { album ->
+                removedAlbumKeys.isNotEmpty() &&
+                    buildCollectionAlbumRemovalKeys(album).any { it in removedAlbumKeys }
+            }
+
+        val tracksByArtistKey = allLocalCollectionSongs.groupBy { normalizeArtistKey(it.artist) }
+        val localFollowedOnly = uiState.followedArtists
+            .mapIndexed { idx, followed ->
+                val effectiveId = followed.browseId?.takeIf { it.isNotBlank() } ?: followed.artistId
+                val artistKey = normalizeArtistKey(followed.name)
+                val matchedTracks = tracksByArtistKey[artistKey].orEmpty()
+                val accent = COLLECTION_ACCENT_HEXES[idx % COLLECTION_ACCENT_HEXES.size]
+                val avatar = followed.thumbnailUrl
+                    ?: matchedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                val homeArtist = HomeArtistItem(
+                    id = effectiveId,
+                    name = followed.name,
+                    genre = "Siguiendo",
+                    avatarUrl = avatar,
+                    accentHex = accent
+                )
+                CollectionArtistSummary(
+                    id = effectiveId,
+                    name = followed.name,
+                    genre = "Siguiendo",
+                    avatarUrl = avatar,
+                    accentHex = accent,
+                    tracks = matchedTracks,
+                    homeArtist = homeArtist
+                )
+            }
+            .distinctBy { normalizeArtistKey(it.name).ifBlank { it.id } }
+            .filterNot { artist ->
+                removedArtistKeys.isNotEmpty() &&
+                    buildCollectionArtistRemovalKeys(artist).any { it in removedArtistKeys }
+            }
+
+        val allRoomPlaylists = (onlinePlaylists + uiState.playlists)
+            .distinctBy { it.id }
+            .sortedByDescending { it.updatedAtEpochMs }
+
         return CollectionOverviewData(
             isOnline = true,
             hasYouTubeSession = false,
             isLoadingOnline = false,
-            allSongs = emptyList(),
-            playlists = onlinePlaylists,
-            albums = emptyList(),
-            artists = emptyList(),
-            recentlyAdded = emptyList(),
-            likedSongs = emptyList(),
-            historyTracks = emptyList(),
+            allSongs = localLikedSongs,
+            playlists = allRoomPlaylists,
+            albums = localAlbums,
+            artists = localFollowedOnly,
+            recentlyAdded = allLocalCollectionSongs,
+            likedSongs = localLikedSongs,
+            historyTracks = localHistoryTracks,
             genres = onlineMoodGenres
         )
     }
@@ -392,19 +699,35 @@ private fun buildOnlineCollectionOverview(uiState: HomeUiState): CollectionOverv
         uiState.playback.currentTrack?.takeIf { it.isRemote && it.isFavorite }?.let { add(it.id) }
     }
 
-    val onlineSongs = uiState.onlineLibrarySongs
-        .filter { it.isRemote && it.title.isNotBlank() }
+    val removedSongIds = uiState.removedCollectionSongIds
+    val removedAlbumKeys = uiState.removedCollectionAlbumKeys
+    val removedArtistKeys = uiState.removedCollectionArtistKeys
+
+    val onlineLibraryPool = uiState.onlineLibrarySongs
+        .filter { it.isRemote && it.title.isNotBlank() && it.id !in removedSongIds }
         .distinctBy { it.id }
         .map { track ->
             if (track.id in remoteFavIds && !track.isFavorite) track.copy(isFavorite = true) else track
         }
 
+    // Colección → Canciones y "Tus me gusta": exclusivamente favoritas (isFavorite = true),
+    // priorizando el orden descendente por likedAtEpochMs proveniente de Room.
+    val onlineLikedSongs = (
+        uiState.favoriteTracks.filter { it.isRemote } +
+            uiState.onlineLikedSongs.filter { it.isRemote }
+        )
+        .filter { it.title.isNotBlank() }
+        .distinctBy { it.id }
+        .map { it.copy(isFavorite = true) }
+
+    val onlineSongs = onlineLikedSongs
+
     // Álbumes guardados online en YouTube Music (MPREb...) o, si el endpoint no devolvió ninguno,
     // agrupados estrictamente desde pistas remotas de la cuenta.
-    val remoteTracksByAlbumKey = onlineSongs.groupBy {
+    val remoteTracksByAlbumKey = onlineLibraryPool.groupBy {
         it.album.trim().lowercase(Locale.ROOT)
     }
-    val onlineAlbums = if (uiState.onlineSavedAlbums.isNotEmpty()) {
+    val rawOnlineAlbums = if (uiState.onlineSavedAlbums.isNotEmpty()) {
         uiState.onlineSavedAlbums.mapIndexed { idx, remoteAlbum ->
             val albumKey = remoteAlbum.title.trim().lowercase(Locale.ROOT)
             val matchedTracks = remoteTracksByAlbumKey[albumKey].orEmpty()
@@ -438,36 +761,78 @@ private fun buildOnlineCollectionOverview(uiState: HomeUiState): CollectionOverv
             }
             .sortedByDescending { it.tracks.size }
     }
-
-    // Artistas unificados: exclusivamente artistas seguidos/suscritos online de YouTube Music
-    val remoteTracksByArtistKey = onlineSongs.groupBy { normalizeArtistKey(it.artist) }
-    val onlineArtists = uiState.onlineSubscribedArtists.map { homeArtist ->
-        val matchedTracks = remoteTracksByArtistKey[normalizeArtistKey(homeArtist.name)].orEmpty()
-        CollectionArtistSummary(
-            id = homeArtist.id,
-            name = homeArtist.name,
-            genre = homeArtist.genre.ifBlank { "YouTube Music" },
-            avatarUrl = homeArtist.avatarUrl
-                ?: matchedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
-            accentHex = homeArtist.accentHex,
-            tracks = matchedTracks,
-            homeArtist = homeArtist
-        )
+    val onlineAlbums = if (removedAlbumKeys.isEmpty()) {
+        rawOnlineAlbums
+    } else {
+        rawOnlineAlbums.filterNot { album ->
+            buildCollectionAlbumRemovalKeys(album).any { it in removedAlbumKeys }
+        }
     }
 
-    val onlineLikedSongs = (
-        uiState.onlineLikedSongs.filter { it.isRemote } +
-            uiState.favoriteTracks.filter { it.isRemote }
+    // Artistas unificados: artistas seguidos/suscritos en YouTube Music + guardados localmente en Room
+    val remoteTracksByArtistKey = onlineLibraryPool.groupBy { normalizeArtistKey(it.artist) }
+    val seenOnlineArtistKeys = HashSet<String>()
+    val mergedOnlineArtists = ArrayList<CollectionArtistSummary>(
+        uiState.onlineSubscribedArtists.size + uiState.followedArtists.size
+    )
+    uiState.onlineSubscribedArtists.forEach { homeArtist ->
+        val artistKey = normalizeArtistKey(homeArtist.name)
+        if (artistKey.isNotEmpty()) seenOnlineArtistKeys.add(artistKey)
+        val matchedTracks = remoteTracksByArtistKey[artistKey].orEmpty()
+        mergedOnlineArtists.add(
+            CollectionArtistSummary(
+                id = homeArtist.id,
+                name = homeArtist.name,
+                genre = homeArtist.genre.ifBlank { "YouTube Music" },
+                avatarUrl = homeArtist.avatarUrl
+                    ?: matchedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                accentHex = homeArtist.accentHex,
+                tracks = matchedTracks,
+                homeArtist = homeArtist
+            )
         )
-        .filter { it.title.isNotBlank() }
-        .distinctBy { it.id }
-        .map { it.copy(isFavorite = true) }
+    }
+    uiState.followedArtists.forEachIndexed { idx, followed ->
+        val artistKey = normalizeArtistKey(followed.name)
+        if (artistKey.isEmpty() || artistKey in seenOnlineArtistKeys) return@forEachIndexed
+        seenOnlineArtistKeys.add(artistKey)
+        val effectiveId = followed.browseId?.takeIf { it.isNotBlank() } ?: followed.artistId
+        val matchedTracks = remoteTracksByArtistKey[artistKey].orEmpty()
+        val accent = COLLECTION_ACCENT_HEXES[idx % COLLECTION_ACCENT_HEXES.size]
+        val avatar = followed.thumbnailUrl
+            ?: matchedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+        val homeArtist = HomeArtistItem(
+            id = effectiveId,
+            name = followed.name,
+            genre = "Siguiendo",
+            avatarUrl = avatar,
+            accentHex = accent
+        )
+        mergedOnlineArtists.add(
+            CollectionArtistSummary(
+                id = effectiveId,
+                name = followed.name,
+                genre = "Siguiendo",
+                avatarUrl = avatar,
+                accentHex = accent,
+                tracks = matchedTracks,
+                homeArtist = homeArtist
+            )
+        )
+    }
+    val onlineArtists = if (removedArtistKeys.isEmpty()) {
+        mergedOnlineArtists
+    } else {
+        mergedOnlineArtists.filterNot { artist ->
+            buildCollectionArtistRemovalKeys(artist).any { it in removedArtistKeys }
+        }
+    }
 
     val onlineHistoryTracks = (
         uiState.onlineHistoryTracks.filter { it.isRemote } +
             uiState.listeningHistory.filter { it.isRemote }
         )
-        .filter { it.title.isNotBlank() }
+        .filter { it.title.isNotBlank() && buildCollectionHistoryRemovalKey(it.id) !in removedSongIds }
         .distinctBy { it.id }
         .map { track ->
             if (track.id in remoteFavIds && !track.isFavorite) track.copy(isFavorite = true) else track
@@ -484,7 +849,7 @@ private fun buildOnlineCollectionOverview(uiState: HomeUiState): CollectionOverv
         val matchedTracks = if (matchingArtistKeys.isEmpty()) {
             emptyList()
         } else {
-            onlineSongs.filter { normalizeArtistKey(it.artist) in matchingArtistKeys }
+            onlineLibraryPool.filter { normalizeArtistKey(it.artist) in matchingArtistKeys }
         }
         CollectionGenreSummary(
             id = "genre_mood_${mood.id}",
@@ -504,7 +869,7 @@ private fun buildOnlineCollectionOverview(uiState: HomeUiState): CollectionOverv
         playlists = onlinePlaylists,
         albums = onlineAlbums,
         artists = onlineArtists,
-        recentlyAdded = onlineSongs,
+        recentlyAdded = onlineLibraryPool,
         likedSongs = onlineLikedSongs,
         historyTracks = onlineHistoryTracks,
         genres = enrichedGenres
@@ -512,9 +877,13 @@ private fun buildOnlineCollectionOverview(uiState: HomeUiState): CollectionOverv
 }
 
 private fun buildOfflineCollectionOverview(uiState: HomeUiState): CollectionOverviewData {
+    val removedSongIds = uiState.removedCollectionSongIds
+    val removedAlbumKeys = uiState.removedCollectionAlbumKeys
+    val removedArtistKeys = uiState.removedCollectionArtistKeys
+
     val offlineTracks = uiState.allOfflineEntries
         .map { it.track }
-        .filter { it.isLocal && it.title.isNotBlank() }
+        .filter { it.isLocal && it.title.isNotBlank() && it.id !in removedSongIds }
         .distinctBy { it.id }
 
     val localFavoriteIds = buildSet {
@@ -534,7 +903,7 @@ private fun buildOfflineCollectionOverview(uiState: HomeUiState): CollectionOver
     )
 
     // Álbumes agrupados estrictamente desde metadatos de pistas locales/descargadas
-    val localAlbums = allLocalSongs
+    val rawLocalAlbums = allLocalSongs
         .groupBy { track ->
             track.album.trim().ifBlank { "Sencillos" }.lowercase(Locale.ROOT)
         }
@@ -552,6 +921,13 @@ private fun buildOfflineCollectionOverview(uiState: HomeUiState): CollectionOver
             )
         }
         .sortedByDescending { it.tracks.size }
+    val localAlbums = if (removedAlbumKeys.isEmpty()) {
+        rawLocalAlbums
+    } else {
+        rawLocalAlbums.filterNot { album ->
+            buildCollectionAlbumRemovalKeys(album).any { it in removedAlbumKeys }
+        }
+    }
 
     // Artistas extraídos estrictamente de metadatos de canciones locales/descargadas
     val tracksByArtistKey = allLocalSongs.groupBy { normalizeArtistKey(it.artist) }
@@ -599,11 +975,48 @@ private fun buildOfflineCollectionOverview(uiState: HomeUiState): CollectionOver
         )
     }
 
-    val localArtists = seenLocalArtists.values
+    uiState.followedArtists.forEachIndexed { idx, followed ->
+        val key = normalizeArtistKey(followed.name)
+        if (key.isEmpty() || key in seenLocalArtists) return@forEachIndexed
+        val matchedTracks = tracksByArtistKey[key].orEmpty()
+        val effectiveId = followed.browseId?.takeIf { it.isNotBlank() } ?: followed.artistId
+        val accent = COLLECTION_ACCENT_HEXES[idx % COLLECTION_ACCENT_HEXES.size]
+        val cover = followed.thumbnailUrl
+            ?: matchedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+        val summaryGenre = if (matchedTracks.isNotEmpty()) {
+            "${matchedTracks.size} ${if (matchedTracks.size == 1) "canción" else "canciones"} · Siguiendo"
+        } else {
+            "Siguiendo"
+        }
+        seenLocalArtists[key] = CollectionArtistSummary(
+            id = effectiveId,
+            name = followed.name,
+            genre = summaryGenre,
+            avatarUrl = cover,
+            accentHex = accent,
+            tracks = matchedTracks,
+            homeArtist = HomeArtistItem(
+                id = effectiveId,
+                name = followed.name,
+                genre = summaryGenre,
+                avatarUrl = cover,
+                accentHex = accent
+            )
+        )
+    }
+
+    val rawLocalArtists = seenLocalArtists.values
         .sortedWith(
             compareByDescending<CollectionArtistSummary> { it.tracks.size }
                 .thenBy { it.name.lowercase(Locale.ROOT) }
         )
+    val localArtists = if (removedArtistKeys.isEmpty()) {
+        rawLocalArtists
+    } else {
+        rawLocalArtists.filterNot { artist ->
+            buildCollectionArtistRemovalKeys(artist).any { it in removedArtistKeys }
+        }
+    }
 
     val recentlyAdded = allLocalSongs
         .withIndex()
@@ -621,7 +1034,7 @@ private fun buildOfflineCollectionOverview(uiState: HomeUiState): CollectionOver
         .map { it.copy(isFavorite = true) }
 
     val localHistoryTracks = uiState.listeningHistory
-        .filter { it.isLocal && it.title.isNotBlank() }
+        .filter { it.isLocal && it.title.isNotBlank() && buildCollectionHistoryRemovalKey(it.id) !in removedSongIds }
         .distinctBy { it.id }
         .map { track ->
             if (track.id in localFavoriteIds && !track.isFavorite) track.copy(isFavorite = true) else track

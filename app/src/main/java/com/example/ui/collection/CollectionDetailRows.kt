@@ -16,24 +16,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,11 +69,13 @@ internal fun CollectionTrackRow(
     onAddToPlaylist: () -> Unit,
     onDownloadOffline: (() -> Unit)?,
     onToggleFavorite: () -> Unit,
-    onRemoveFromPlaylist: (() -> Unit)? = null
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    onOpenOptions: (() -> Unit)? = null
 ) {
     val zuneColors = ZuneTheme.colors
     val haptic = LocalHapticFeedback.current
-    val openTrackOptions = LocalTrackOptionsOpener.current
+    val fallbackOpenTrackOptions = LocalTrackOptionsOpener.current
+    val openOptions: () -> Unit = onOpenOptions ?: { fallbackOpenTrackOptions(track) }
     val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 54.dp)
 
     val rowBackground = if (isActive) zuneColors.softPink else Color.Transparent
@@ -101,7 +95,7 @@ internal fun CollectionTrackRow(
                 onClick = onClick,
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    openTrackOptions(track)
+                    openOptions()
                 }
             )
             .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
@@ -162,7 +156,7 @@ internal fun CollectionTrackRow(
         }
 
         IconButton(
-            onClick = { openTrackOptions(track) },
+            onClick = openOptions,
             modifier = Modifier
                 .size(48.dp)
                 .testTag("collection_track_menu_${track.id}")
@@ -177,16 +171,16 @@ internal fun CollectionTrackRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CollectionPlaylistRow(
     playlist: HybridPlaylist,
     fallbackStyleIndex: Int,
     onOpen: () -> Unit,
-    onPlay: () -> Unit,
-    onDelete: (() -> Unit)? = null
+    onOpenOptions: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
     val coverRequest = rememberZuneImageRequest(data = playlist.coverUris.firstOrNull(), width = 56.dp)
 
     val badgeText = when {
@@ -198,7 +192,14 @@ internal fun CollectionPlaylistRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onOpenOptions()
+                }
+            )
             .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
             .testTag("collection_playlist_row_${playlist.id}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -273,63 +274,45 @@ internal fun CollectionPlaylistRow(
             )
         }
 
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("collection_playlist_menu_${playlist.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = stringResource(R.string.content_desc_more_options),
-                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.home_menu_play_now)) },
-                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onPlay()
-                    }
-                )
-                if (onDelete != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.playlists_delete)) },
-                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onDelete()
-                        }
-                    )
-                }
-            }
+        IconButton(
+            onClick = onOpenOptions,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("collection_playlist_menu_${playlist.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.content_desc_more_options),
+                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CollectionAlbumRow(
     album: CollectionAlbumItem,
     fallbackStyleIndex: Int,
     onOpen: () -> Unit,
-    onPlay: () -> Unit,
-    onEnqueue: () -> Unit
+    onOpenOptions: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
-    var menuExpanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
     val artworkRequest = rememberZuneImageRequest(data = album.artworkUri, width = 56.dp)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onOpenOptions()
+                }
+            )
             .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
             .testTag("collection_album_row_${album.id}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -382,58 +365,31 @@ internal fun CollectionAlbumRow(
             )
         }
 
-        if (album.tracks.isNotEmpty()) {
-            Box {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = stringResource(R.string.content_desc_more_options),
-                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.home_menu_play_now)) },
-                        onClick = {
-                            menuExpanded = false
-                            onPlay()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.home_menu_add_queue)) },
-                        onClick = {
-                            menuExpanded = false
-                            onEnqueue()
-                        }
-                    )
-                }
-            }
-        } else {
+        IconButton(
+            onClick = onOpenOptions,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("collection_album_menu_${album.id}")
+        ) {
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = zuneColors.mutedMeta,
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .size(22.dp)
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.content_desc_more_options),
+                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                modifier = Modifier.size(22.dp)
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CollectionArtistRow(
     artist: CollectionArtistSummary,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    onOpenOptions: () -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
+    val haptic = LocalHapticFeedback.current
     val avatarRequest = rememberZuneImageRequest(data = artist.avatarUrl, width = 54.dp)
     val initials = remember(artist.name) {
         artist.name
@@ -456,8 +412,15 @@ internal fun CollectionArtistRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onOpenOptions()
+                }
+            )
+            .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
             .testTag("collection_artist_row_${artist.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -514,12 +477,19 @@ internal fun CollectionArtistRow(
             )
         }
 
-        Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = zuneColors.mutedMeta,
-            modifier = Modifier.size(22.dp)
-        )
+        IconButton(
+            onClick = onOpenOptions,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("collection_artist_menu_${artist.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.content_desc_more_options),
+                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                modifier = Modifier.size(22.dp)
+            )
+        }
     }
 }
 

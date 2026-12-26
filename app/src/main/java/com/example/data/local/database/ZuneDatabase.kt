@@ -182,7 +182,8 @@ data class RecentlyPlayedEntity(
     val bitrateKbps: Int? = null,
     val sizeBytes: Long? = null,
     val isFavorite: Boolean = false,
-    val playedAtEpochMs: Long = System.currentTimeMillis()
+    val playedAtEpochMs: Long = System.currentTimeMillis(),
+    val likedAtEpochMs: Long = 0L
 )
 
 @Dao
@@ -190,7 +191,7 @@ interface HistoryDao {
     @Query("SELECT * FROM recently_played_history WHERE playedAtEpochMs > 0 ORDER BY playedAtEpochMs DESC LIMIT :limit")
     fun observeRecentlyPlayed(limit: Int = 30): Flow<List<RecentlyPlayedEntity>>
 
-    @Query("SELECT * FROM recently_played_history WHERE isFavorite = 1 ORDER BY playedAtEpochMs DESC")
+    @Query("SELECT * FROM recently_played_history WHERE isFavorite = 1 ORDER BY likedAtEpochMs DESC, playedAtEpochMs DESC")
     fun observeFavoriteTracks(): Flow<List<RecentlyPlayedEntity>>
 
     @Query("SELECT * FROM recently_played_history WHERE trackId = :trackId LIMIT 1")
@@ -199,8 +200,12 @@ interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRecentlyPlayed(entity: RecentlyPlayedEntity)
 
-    @Query("UPDATE recently_played_history SET isFavorite = :isFavorite WHERE trackId = :trackId")
-    suspend fun updateFavorite(trackId: String, isFavorite: Boolean): Int
+    @Query("UPDATE recently_played_history SET isFavorite = :isFavorite, likedAtEpochMs = :likedAtEpochMs WHERE trackId = :trackId")
+    suspend fun updateFavorite(
+        trackId: String,
+        isFavorite: Boolean,
+        likedAtEpochMs: Long = if (isFavorite) System.currentTimeMillis() else 0L
+    ): Int
 
     @Query(
         "DELETE FROM recently_played_history WHERE isFavorite = 0 AND trackId NOT IN (" +
@@ -296,6 +301,13 @@ interface FollowedArtistDao {
         artistId: String,
         accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
     )
+
+    @Query("UPDATE followed_artists SET browseId = :browseId WHERE artistId = :artistId AND accountKey = :accountKey")
+    suspend fun updateBrowseId(
+        artistId: String,
+        browseId: String,
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    )
 }
 
 @Database(
@@ -307,7 +319,7 @@ interface FollowedArtistDao {
         LyricsCacheEntity::class,
         FollowedArtistEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class ZuneDatabase : RoomDatabase() {
@@ -341,6 +353,13 @@ abstract class ZuneDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE recently_played_history ADD COLUMN likedAtEpochMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE recently_played_history SET likedAtEpochMs = playedAtEpochMs WHERE isFavorite = 1 AND playedAtEpochMs > 0")
             }
         }
     }

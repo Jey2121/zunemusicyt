@@ -47,7 +47,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -56,12 +55,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.MoodPlaylistItem
 import com.example.data.repository.MoodPlaylistSection
+import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.FloatingZuneMiniPlayer
 import com.example.ui.home.MoodDetailUiState
@@ -347,7 +345,6 @@ private fun MoodCuratedPlaylistCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
     val cardShape = RoundedCornerShape(20.dp)
     val fallbackBrush = remember(fallbackIndex) {
@@ -386,11 +383,13 @@ private fun MoodCuratedPlaylistCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (!playlist.artworkUri.isNullOrBlank()) {
+                    val artworkRequest = rememberZuneImageRequest(
+                        data = playlist.artworkUri,
+                        width = 180.dp,
+                        crossfadeMs = 140
+                    )
                     AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(playlist.artworkUri)
-                            .crossfade(true)
-                            .build(),
+                        model = artworkRequest,
                         contentDescription = playlist.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

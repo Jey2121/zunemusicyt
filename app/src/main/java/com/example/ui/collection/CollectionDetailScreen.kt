@@ -32,8 +32,10 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -74,7 +77,9 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -90,10 +95,12 @@ import com.example.domain.model.Track
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
+import com.example.ui.home.CollectionTrackDeleteAction
 import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.FloatingZuneMiniPlayer
 import com.example.ui.home.HomeArtistItem
 import com.example.ui.home.HomeUiState
+import com.example.ui.home.PlaylistDownloadProgressState
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
@@ -127,6 +134,11 @@ fun CollectionDetailScreen(
     onCreateHybridPlaylist: (name: String, description: String, tracks: List<Track>) -> Unit,
     onRemoveTrackFromPlaylist: (Long, String) -> Unit,
     onDeletePlaylist: (HybridPlaylist) -> Unit,
+    onRemoveTrackFromLiked: (Track) -> Unit = {},
+    onRemoveTrackFromCollection: (Track, Boolean) -> Unit = { _, _ -> },
+    onRemoveAlbumFromCollection: (CollectionAlbumItem) -> Unit = {},
+    onRemoveArtistFromCollection: (CollectionArtistSummary) -> Unit = {},
+    onOpenCollectionTrackOptions: (Track, CollectionTrackDeleteAction) -> Unit = { _, _ -> },
     onDownloadTrackOffline: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onArtistClick: (HomeArtistItem) -> Unit,
@@ -140,6 +152,9 @@ fun CollectionDetailScreen(
     @Suppress("UNUSED_PARAMETER")
     onSkipPrevious: () -> Unit,
     onDeletePlaylistDownloads: (playlistTitle: String, trackIds: List<String>) -> Unit = { _, _ -> },
+    playlistDownloadProgress: PlaylistDownloadProgressState = PlaylistDownloadProgressState(),
+    onDownloadPlaylistOffline: (playlistKey: String, playlistTitle: String, tracks: List<Track>, artworkUri: String?) -> Unit = { _, _, _, _ -> },
+    onCancelPlaylistDownload: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val overview = remember(
@@ -151,11 +166,18 @@ fun CollectionDetailScreen(
         uiState.onlineLikedSongs,
         uiState.onlineHistoryTracks,
         uiState.onlineSavedAlbums,
+        uiState.followedArtists,
         uiState.onlineSubscribedArtists,
         uiState.allOfflineEntries,
+        uiState.downloadedEntries,
+        uiState.downloadedPlaylistGroups,
         uiState.playlists,
         uiState.onlinePlaylistIds,
         uiState.offlinePlaylistIds,
+        uiState.removedCollectionAlbumKeys,
+        uiState.removedCollectionArtistKeys,
+        uiState.removedCollectionRemotePlaylistKeys,
+        uiState.removedCollectionSongIds,
         uiState.artists,
         uiState.favoriteTracks,
         uiState.listeningHistory,
@@ -171,6 +193,7 @@ fun CollectionDetailScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
+    var activeItemSheetTarget by remember { mutableStateOf<CollectionItemSheetTarget?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(uiState.statusMessage) {
@@ -196,6 +219,36 @@ fun CollectionDetailScreen(
     val activePlaylist = (drillDown as? CollectionDrillDown.Playlist)?.let { target ->
         overview.playlists.firstOrNull { it.id == target.playlistId }
     }
+    val activePlaylistKey = remember(activePlaylist?.id, activePlaylist?.sourceBrowseId, activePlaylist?.name) {
+        val playlist = activePlaylist ?: return@remember ""
+        playlist.sourceBrowseId?.takeIf { it.isNotBlank() }
+            ?: if (playlist.id > 0L) "local_playlist:${playlist.id}" else playlist.name
+    }
+    val activePlaylistDownloadedIds = remember(activePlaylist, uiState.downloadedEntries) {
+        val playlist = activePlaylist ?: return@remember emptyList()
+        val byId = uiState.downloadedEntries.associate { it.track.id to it.track.id }
+        val byVideoId = uiState.downloadedEntries.mapNotNull { entry ->
+            entry.track.videoId?.let { vid -> vid to entry.track.id }
+        }.toMap()
+        playlist.tracks.mapNotNull { track ->
+            byId[track.id] ?: track.videoId?.let { byVideoId[it] }
+        }.distinct()
+    }
+    val activePlaylistPendingRemoteTracks = remember(activePlaylist, uiState.downloadedEntries) {
+        val playlist = activePlaylist ?: return@remember emptyList()
+        val byId = uiState.downloadedEntries.map { it.track.id }.toHashSet()
+        val byVideoId = uiState.downloadedEntries.mapNotNull { it.track.videoId }.toHashSet()
+        playlist.tracks.filter { track ->
+            track.isRemote &&
+                track.id !in byId &&
+                (track.videoId == null || track.videoId !in byVideoId)
+        }
+    }
+    val isActivePlaylistDownloading = activePlaylist != null &&
+        playlistDownloadProgress.isDownloading &&
+        playlistDownloadProgress.playlistKey == activePlaylistKey
+    var showConfirmDeleteDownloads by remember(activePlaylist?.id) { mutableStateOf(false) }
+
     val activeAlbum = (drillDown as? CollectionDrillDown.Album)?.let { target ->
         overview.albums.firstOrNull { it.id == target.albumId }
     }
@@ -448,18 +501,7 @@ fun CollectionDetailScreen(
             ) {
                 // 1. Barra superior: botón circular `<` a la izquierda y menú de descargas si la playlist tiene archivos locales
                 item(key = "collection_top_bar", contentType = "top_bar") {
-                    val activePlaylistDownloadedIds = remember(activePlaylist, uiState.downloadedEntries) {
-                        val playlist = activePlaylist ?: return@remember emptyList()
-                        val byId = uiState.downloadedEntries.associate { it.track.id to it.track.id }
-                        val byVideoId = uiState.downloadedEntries.mapNotNull { entry ->
-                            entry.track.videoId?.let { vid -> vid to entry.track.id }
-                        }.toMap()
-                        playlist.tracks.mapNotNull { track ->
-                            byId[track.id] ?: track.videoId?.let { byVideoId[it] }
-                        }.distinct()
-                    }
                     var playlistMenuExpanded by remember(activePlaylist?.id) { mutableStateOf(false) }
-                    var showConfirmDeleteDownloads by remember(activePlaylist?.id) { mutableStateOf(false) }
 
                     Row(
                         modifier = Modifier
@@ -708,6 +750,130 @@ fun CollectionDetailScreen(
                                     )
                                 }
                             }
+
+                            if (
+                                activePlaylist != null &&
+                                (
+                                    isActivePlaylistDownloading ||
+                                        activePlaylistPendingRemoteTracks.isNotEmpty() ||
+                                        activePlaylistDownloadedIds.isNotEmpty()
+                                    )
+                            ) {
+                                val haptic = LocalHapticFeedback.current
+                                val isFullyDownloaded = !isActivePlaylistDownloading &&
+                                    activePlaylistPendingRemoteTracks.isEmpty() &&
+                                    activePlaylistDownloadedIds.isNotEmpty()
+                                val pillSurface = when (zuneColors.themeMode) {
+                                    ZuneThemeMode.LIGHT -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                                    ZuneThemeMode.SLATE -> Color.White.copy(alpha = 0.14f)
+                                    ZuneThemeMode.AMOLED -> Color.White.copy(alpha = 0.13f)
+                                }
+                                val pillBorder = if (isActivePlaylistDownloading || isFullyDownloaded) {
+                                    ZunePalette.PlaylistAccentMagenta.copy(alpha = 0.50f)
+                                } else {
+                                    zuneColors.hairlineDivider
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = pillSurface,
+                                    border = BorderStroke(0.9.dp, pillBorder),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            when {
+                                                isActivePlaylistDownloading -> onCancelPlaylistDownload()
+                                                activePlaylistPendingRemoteTracks.isNotEmpty() -> {
+                                                    onDownloadPlaylistOffline(
+                                                        activePlaylistKey,
+                                                        activePlaylist.name,
+                                                        activePlaylist.tracks,
+                                                        activePlaylist.coverUris.firstOrNull()
+                                                    )
+                                                }
+                                                else -> showConfirmDeleteDownloads = true
+                                            }
+                                        }
+                                        .testTag("collection_playlist_download_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        when {
+                                            isActivePlaylistDownloading -> {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(15.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = ZunePalette.PlaylistAccentMagenta
+                                                )
+                                                Text(
+                                                    text = stringResource(
+                                                        R.string.collection_playlist_downloading_compact,
+                                                        playlistDownloadProgress.completedCount,
+                                                        playlistDownloadProgress.totalCount
+                                                    ),
+                                                    fontFamily = ZuneBodyFontFamily,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = stringResource(R.string.content_desc_cancel_download),
+                                                    tint = ZunePalette.PlaylistAccentMagenta,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+
+                                            isFullyDownloaded -> {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = stringResource(R.string.mood_playlist_downloaded),
+                                                    tint = ZunePalette.PlaylistAccentMagenta,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.mood_playlist_downloaded),
+                                                    fontFamily = ZuneBodyFontFamily,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp,
+                                                    color = ZunePalette.PlaylistAccentMagenta,
+                                                    maxLines = 1
+                                                )
+                                            }
+
+                                            else -> {
+                                                val downloadLabel = if (activePlaylistDownloadedIds.isNotEmpty()) {
+                                                    stringResource(
+                                                        R.string.mood_playlist_download_remaining,
+                                                        activePlaylistPendingRemoteTracks.size
+                                                    )
+                                                } else {
+                                                    stringResource(R.string.mood_playlist_download)
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Download,
+                                                    contentDescription = downloadLabel,
+                                                    tint = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = downloadLabel,
+                                                    fontFamily = ZuneBodyFontFamily,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // Campo de búsqueda interna desplegable
@@ -816,18 +982,13 @@ fun CollectionDetailScreen(
                     isTrackListingMode -> {
                         if (displayedTracks.isEmpty()) {
                             item(key = "collection_tracks_empty", contentType = "collection_empty_state") {
-                                val needsSignIn = overview.isOnline && !overview.hasYouTubeSession && normalizedQuery.isEmpty()
                                 CollectionEmptyStateCard(
                                     message = when {
                                         normalizedQuery.isNotEmpty() ->
                                             stringResource(R.string.search_no_results, searchQuery)
-                                        needsSignIn ->
-                                            stringResource(R.string.collection_online_signin_subtitle)
                                         else ->
                                             categoryEmptyMessage(category, isOnline = overview.isOnline)
-                                    },
-                                    actionLabel = if (needsSignIn) stringResource(R.string.collection_online_signin_cta) else null,
-                                    onActionClick = if (needsSignIn) onOpenSettings else null
+                                    }
                                 )
                             }
                         } else {
@@ -838,6 +999,50 @@ fun CollectionDetailScreen(
                             ) { index, entry ->
                                 val track = entry.item
                                 val isCurrent = track.id == uiState.playback.currentTrack?.id
+                                val deleteLabel = stringResource(R.string.collection_action_delete)
+                                val deleteAction = when {
+                                    activePlaylist != null && activePlaylist.id > 0L -> CollectionTrackDeleteAction(
+                                        label = deleteLabel,
+                                        dialogTitle = stringResource(R.string.collection_delete_playlist_song_title),
+                                        dialogMessage = stringResource(
+                                            R.string.collection_delete_playlist_song_message,
+                                            track.title,
+                                            activePlaylist.name
+                                        ),
+                                        confirmLabel = deleteLabel,
+                                        onConfirm = { onRemoveTrackFromPlaylist(activePlaylist.id, track.id) }
+                                    )
+                                    drillDown == null && category == CollectionCategory.LIKED_SONGS -> CollectionTrackDeleteAction(
+                                        label = deleteLabel,
+                                        dialogTitle = stringResource(R.string.collection_delete_liked_song_title),
+                                        dialogMessage = stringResource(
+                                            R.string.collection_delete_liked_song_message,
+                                            track.title
+                                        ),
+                                        confirmLabel = deleteLabel,
+                                        onConfirm = { onRemoveTrackFromLiked(track) }
+                                    )
+                                    drillDown == null && category == CollectionCategory.HISTORY -> CollectionTrackDeleteAction(
+                                        label = deleteLabel,
+                                        dialogTitle = stringResource(R.string.collection_delete_history_song_title),
+                                        dialogMessage = stringResource(
+                                            R.string.collection_delete_history_song_message,
+                                            track.title
+                                        ),
+                                        confirmLabel = deleteLabel,
+                                        onConfirm = { onRemoveTrackFromCollection(track, true) }
+                                    )
+                                    else -> CollectionTrackDeleteAction(
+                                        label = deleteLabel,
+                                        dialogTitle = stringResource(R.string.collection_delete_collection_song_title),
+                                        dialogMessage = stringResource(
+                                            R.string.collection_delete_collection_song_message,
+                                            track.title
+                                        ),
+                                        confirmLabel = deleteLabel,
+                                        onConfirm = { onRemoveTrackFromCollection(track, false) }
+                                    )
+                                }
                                 CollectionTrackRow(
                                     track = track,
                                     fallbackStyleIndex = index,
@@ -853,6 +1058,9 @@ fun CollectionDetailScreen(
                                     onToggleFavorite = { onToggleFavorite(track.id) },
                                     onRemoveFromPlaylist = activePlaylist?.takeIf { it.id > 0L }?.let { playlist ->
                                         { onRemoveTrackFromPlaylist(playlist.id, track.id) }
+                                    },
+                                    onOpenOptions = {
+                                        onOpenCollectionTrackOptions(track, deleteAction)
                                     }
                                 )
                             }
@@ -862,21 +1070,14 @@ fun CollectionDetailScreen(
                     category == CollectionCategory.PLAYLISTS -> {
                         if (displayedPlaylists.isEmpty()) {
                             item(key = "collection_playlists_empty", contentType = "collection_empty_state") {
-                                val needsSignIn = overview.isOnline && !overview.hasYouTubeSession
                                 CollectionEmptyStateCard(
-                                    message = when {
-                                        needsSignIn -> stringResource(R.string.collection_online_signin_subtitle)
-                                        overview.isOnline -> stringResource(R.string.collection_online_playlists_empty)
-                                        else -> stringResource(R.string.playlists_empty_subtitle)
+                                    message = if (overview.isOnline) {
+                                        stringResource(R.string.collection_online_playlists_empty)
+                                    } else {
+                                        stringResource(R.string.playlists_empty_subtitle)
                                     },
-                                    actionLabel = when {
-                                        needsSignIn -> stringResource(R.string.collection_online_signin_cta)
-                                        else -> stringResource(R.string.playlists_new_cta)
-                                    },
-                                    onActionClick = when {
-                                        needsSignIn -> onOpenSettings
-                                        else -> { { showCreatePlaylistSheet = true } }
-                                    }
+                                    actionLabel = stringResource(R.string.playlists_new_cta),
+                                    onActionClick = { showCreatePlaylistSheet = true }
                                 )
                             }
                         } else {
@@ -893,11 +1094,11 @@ fun CollectionDetailScreen(
                                         searchVisible = false
                                         drillDown = CollectionDrillDown.Playlist(playlist.id)
                                     },
-                                    onPlay = { onPlayPlaylist(playlist) },
-                                    onDelete = if (playlist.id > 0L) {
-                                        { onDeletePlaylist(playlist) }
-                                    } else {
-                                        null
+                                    onOpenOptions = {
+                                        activeItemSheetTarget = CollectionItemSheetTarget.Playlist(
+                                            playlist = playlist,
+                                            fallbackStyleIndex = index
+                                        )
                                     }
                                 )
                             }
@@ -907,15 +1108,12 @@ fun CollectionDetailScreen(
                     category == CollectionCategory.ALBUMS -> {
                         if (displayedAlbums.isEmpty()) {
                             item(key = "collection_albums_empty", contentType = "collection_empty_state") {
-                                val needsSignIn = overview.isOnline && !overview.hasYouTubeSession
                                 CollectionEmptyStateCard(
-                                    message = when {
-                                        needsSignIn -> stringResource(R.string.collection_online_signin_subtitle)
-                                        overview.isOnline -> stringResource(R.string.collection_online_albums_empty)
-                                        else -> stringResource(R.string.collection_offline_albums_empty)
-                                    },
-                                    actionLabel = if (needsSignIn) stringResource(R.string.collection_online_signin_cta) else null,
-                                    onActionClick = if (needsSignIn) onOpenSettings else null
+                                    message = if (overview.isOnline) {
+                                        stringResource(R.string.collection_online_albums_empty)
+                                    } else {
+                                        stringResource(R.string.collection_offline_albums_empty)
+                                    }
                                 )
                             }
                         } else {
@@ -936,10 +1134,12 @@ fun CollectionDetailScreen(
                                             drillDown = CollectionDrillDown.Album(album.id)
                                         }
                                     },
-                                    onPlay = {
-                                        album.tracks.firstOrNull()?.let { onPlayTrack(it, album.tracks) }
-                                    },
-                                    onEnqueue = { onEnqueueAllTracks(album.tracks, album.title) }
+                                    onOpenOptions = {
+                                        activeItemSheetTarget = CollectionItemSheetTarget.Album(
+                                            album = album,
+                                            fallbackStyleIndex = index
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -948,20 +1148,15 @@ fun CollectionDetailScreen(
                     category == CollectionCategory.ARTISTS || category == CollectionCategory.FOLLOWED_ARTISTS -> {
                         if (displayedArtists.isEmpty()) {
                             item(key = "collection_artists_empty", contentType = "collection_empty_state") {
-                                val needsSignIn = overview.isOnline && !overview.hasYouTubeSession && normalizedQuery.isEmpty()
                                 CollectionEmptyStateCard(
                                     message = when {
                                         normalizedQuery.isNotEmpty() ->
                                             stringResource(R.string.search_no_artists, searchQuery)
-                                        needsSignIn ->
-                                            stringResource(R.string.collection_online_signin_subtitle)
                                         overview.isOnline ->
                                             stringResource(R.string.collection_online_artists_empty)
                                         else ->
                                             stringResource(R.string.collection_offline_artists_empty)
-                                    },
-                                    actionLabel = if (needsSignIn) stringResource(R.string.collection_online_signin_cta) else null,
-                                    onActionClick = if (needsSignIn) onOpenSettings else null
+                                    }
                                 )
                             }
                         } else {
@@ -981,6 +1176,11 @@ fun CollectionDetailScreen(
                                             accentHex = artist.accentHex
                                         )
                                         onArtistClick(targetArtist)
+                                    },
+                                    onOpenOptions = {
+                                        activeItemSheetTarget = CollectionItemSheetTarget.Artist(
+                                            artist = artist
+                                        )
                                     }
                                 )
                             }
@@ -1035,6 +1235,49 @@ fun CollectionDetailScreen(
             onSelectPlaylist = { playlist -> onAddTrackToPlaylist(playlist, targetTrack) },
             onCreateNewPlaylist = { showCreatePlaylistSheet = true },
             onDismiss = { pendingTrackForPlaylist = null }
+        )
+    }
+
+    activeItemSheetTarget?.let { target ->
+        CollectionItemOptionsSheet(
+            target = target,
+            onOpenPlaylist = { playlist ->
+                searchQuery = ""
+                searchVisible = false
+                drillDown = CollectionDrillDown.Playlist(playlist.id)
+            },
+            onPlayPlaylist = onPlayPlaylist,
+            onEnqueuePlaylist = { playlist -> onEnqueueAllTracks(playlist.tracks, playlist.name) },
+            onDeletePlaylist = onDeletePlaylist,
+            onOpenAlbum = { album ->
+                if (album.tracks.isEmpty() && !album.browseId.isNullOrBlank()) {
+                    onOpenOnlineAlbum(album)
+                } else {
+                    searchQuery = ""
+                    searchVisible = false
+                    drillDown = CollectionDrillDown.Album(album.id)
+                }
+            },
+            onPlayAlbum = { album ->
+                album.tracks.firstOrNull()?.let { first -> onPlayTrack(first, album.tracks) }
+            },
+            onEnqueueAlbum = { album -> onEnqueueAllTracks(album.tracks, album.title) },
+            onRemoveAlbum = onRemoveAlbumFromCollection,
+            onOpenArtist = { artist ->
+                val targetArtist = artist.homeArtist ?: HomeArtistItem(
+                    id = artist.id,
+                    name = artist.name,
+                    genre = artist.genre,
+                    avatarUrl = artist.avatarUrl,
+                    accentHex = artist.accentHex
+                )
+                onArtistClick(targetArtist)
+            },
+            onPlayArtist = { artist ->
+                artist.tracks.firstOrNull()?.let { first -> onPlayTrack(first, artist.tracks) }
+            },
+            onRemoveArtist = onRemoveArtistFromCollection,
+            onDismiss = { activeItemSheetTarget = null }
         )
     }
 }

@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.example.domain.model.Track
 import com.example.playback.TrackMediaMapper.toMediaItem
@@ -55,10 +56,38 @@ class ZunePlayerController @Inject constructor(
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var progressTickerJob: Job? = null
+    private var secondaryRecordJob: Job? = null
+    private var bufferingWatchdogJob: Job? = null
+    private var lastFailedOrTimedOutTrackId: String? = null
+    private var transientNoticeJob: Job? = null
+    @Volatile
+    private var activeSkipNotice: String? = null
     private var pendingCommand: ((MediaController) -> Unit)? = null
 
     init {
         connect()
+        controllerScope.launch {
+            playbackCache.playbackNotice.collect { notice ->
+                showTransientNotice(notice)
+            }
+        }
+    }
+
+    private fun showTransientNotice(message: String) {
+        transientNoticeJob?.cancel()
+        activeSkipNotice = message
+        _playbackState.update { state ->
+            state.copy(isBuffering = false, playbackError = message)
+        }
+        transientNoticeJob = controllerScope.launch {
+            delay(SKIP_NOTICE_DISPLAY_MS)
+            if (activeSkipNotice == message) {
+                activeSkipNotice = null
+                _playbackState.update { state ->
+                    if (state.playbackError == message) state.copy(playbackError = null) else state
+                }
+            }
+        }
     }
 
     /**
@@ -75,11 +104,17 @@ class ZunePlayerController @Inject constructor(
                 override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
                     val isCastingExtra = extras.getBoolean(ZunePlaybackService.SESSION_EXTRA_IS_CASTING, false)
                     val outputName = extras.getString(ZunePlaybackService.SESSION_EXTRA_OUTPUT_NAME)
+                    val ctxType = extras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_TYPE)
+                    val ctxId = extras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_ID)
+                    val ctxTitle = extras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_TITLE)
                     _playbackState.update { state ->
                         state.copy(
                             isRemotePlayback = isCastingExtra ||
                                 controller.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE,
-                            activeOutputLabel = outputName ?: state.activeOutputLabel
+                            activeOutputLabel = outputName ?: state.activeOutputLabel,
+                            playbackContextType = ctxType?.takeIf { it.isNotBlank() && it != "NONE" },
+                            playbackContextId = ctxId?.takeIf { it.isNotBlank() },
+                            playbackContextTitle = ctxTitle?.takeIf { it.isNotBlank() }
                         )
                     }
                 }
@@ -90,6 +125,10 @@ class ZunePlayerController @Inject constructor(
             {
                 runCatching { future.get() }
                     .onSuccess { controller ->
+                        if (controllerFuture !== future) {
+                            MediaController.releaseFuture(future)
+                            return@addListener
+                        }
                         mediaController = controller
                         controller.addListener(controllerListener)
                         _isConnected.value = true
@@ -100,7 +139,9 @@ class ZunePlayerController @Inject constructor(
                         }
                     }
                     .onFailure {
-                        controllerFuture = null
+                        if (controllerFuture === future) {
+                            controllerFuture = null
+                        }
                         _isConnected.value = false
                     }
             },
@@ -132,24 +173,37 @@ class ZunePlayerController @Inject constructor(
     fun playTrack(track: Track, queue: List<Track>) {
         val effectiveQueue = queue.ifEmpty { listOf(track) }
         val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-        playbackCache.recordPlayedTrack(track)
 
+        // Reinicia de inmediato el estado visual antes de despachar la nueva petición cancelable
+        bufferingWatchdogJob?.cancel()
+        lastFailedOrTimedOutTrackId = null
         _playbackState.update { state ->
             state.copy(
                 currentTrack = track,
                 queue = effectiveQueue,
                 currentIndex = startIndex,
+                isPlaying = false,
                 isBuffering = true,
                 positionMs = 0L,
                 durationMs = track.durationMs,
                 playbackError = null
             )
         }
+        startBufferingWatchdog(track.id)
 
+        // Prioridad: despacha setMediaItems + prepare() + play()
         runWhenConnected { controller ->
             val mediaItems = effectiveQueue.map { item ->
-                val cachedStream = item.videoId?.let { playbackCache.getValidStream(it) }
-                item.toMediaItem(
+                val resolvedVideoId = item.videoId?.takeIf { it.isNotBlank() }
+                    ?: playbackCache.getMappedYouTubeVideoId(item.id)
+                    ?: playbackCache.getMappedYouTubeVideoIdBySignature(item.title, item.artist)
+                val cachedStream = resolvedVideoId?.let { playbackCache.getValidStream(it) }
+                val effectiveItem = if (resolvedVideoId != null && item.videoId.isNullOrBlank()) {
+                    item.copy(videoId = resolvedVideoId)
+                } else {
+                    item
+                }
+                effectiveItem.toMediaItem(
                     resolvedUri = cachedStream?.streamUrl,
                     resolvedMimeType = cachedStream?.mimeType
                 )
@@ -158,6 +212,12 @@ class ZunePlayerController @Inject constructor(
             controller.prepare()
             controller.play()
         }
+
+        secondaryRecordJob?.cancel()
+        secondaryRecordJob = controllerScope.launch(Dispatchers.IO) {
+            delay(250L)
+            playbackCache.recordPlayedTrack(track)
+        }
     }
 
     fun togglePlayPause() {
@@ -165,12 +225,32 @@ class ZunePlayerController @Inject constructor(
         val activeTrack = current.currentTrack ?: return
 
         runWhenConnected { controller ->
-            if (controller.mediaItemCount == 0) {
-                playTrack(activeTrack, current.queue.ifEmpty { listOf(activeTrack) })
-            } else if (controller.isPlaying) {
-                controller.pause()
-            } else {
-                controller.play()
+            when {
+                controller.mediaItemCount == 0 ||
+                    (controller.playbackState == Player.STATE_IDLE && controller.playerError != null) -> {
+                    playTrack(activeTrack, current.queue.ifEmpty { listOf(activeTrack) })
+                }
+                controller.isPlaying -> {
+                    controller.pause()
+                }
+                controller.playbackState == Player.STATE_BUFFERING -> {
+                    // Permite cancelar una carga atascada tocando el botón Play/Pause
+                    bufferingWatchdogJob?.cancel()
+                    lastFailedOrTimedOutTrackId = activeTrack.id
+                    controller.stop()
+                    _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
+                }
+                controller.playbackState == Player.STATE_IDLE -> {
+                    lastFailedOrTimedOutTrackId = null
+                    _playbackState.update { it.copy(isBuffering = true, playbackError = null) }
+                    startBufferingWatchdog(activeTrack.id)
+                    controller.prepare()
+                    controller.play()
+                }
+                else -> {
+                    lastFailedOrTimedOutTrackId = null
+                    controller.play()
+                }
             }
         }
     }
@@ -334,8 +414,27 @@ class ZunePlayerController @Inject constructor(
         }
     }
 
+    fun setPreferredAudioOutputDevice(deviceId: Int?) {
+        val args = Bundle().apply {
+            if (deviceId == null) {
+                putBoolean(ZunePlaybackService.EXTRA_RESET_TO_DEFAULT, true)
+            } else {
+                putBoolean(ZunePlaybackService.EXTRA_RESET_TO_DEFAULT, false)
+                putInt(ZunePlaybackService.EXTRA_AUDIO_DEVICE_ID, deviceId)
+            }
+        }
+        runWhenConnected { controller ->
+            controller.sendCustomCommand(
+                SessionCommand(ZunePlaybackService.COMMAND_SET_AUDIO_OUTPUT_DEVICE, Bundle.EMPTY),
+                args
+            )
+        }
+    }
+
     fun stopAndClear() {
         progressTickerJob?.cancel()
+        bufferingWatchdogJob?.cancel()
+        lastFailedOrTimedOutTrackId = null
         mediaController?.let { controller ->
             controller.stop()
             controller.clearMediaItems()
@@ -345,6 +444,9 @@ class ZunePlayerController @Inject constructor(
 
     fun release() {
         progressTickerJob?.cancel()
+        secondaryRecordJob?.cancel()
+        bufferingWatchdogJob?.cancel()
+        pendingCommand = null
         mediaController?.removeListener(controllerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -406,12 +508,39 @@ class ZunePlayerController @Inject constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            bufferingWatchdogJob?.cancel()
+            val failedTrackId = _playbackState.value.currentTrack?.id
+            lastFailedOrTimedOutTrackId = failedTrackId
             _playbackState.update { state ->
                 state.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    playbackError = error.localizedMessage ?: "Error al reproducir la pista"
+                    playbackError = DEFAULT_PLAYBACK_ERROR_MESSAGE
                 )
+            }
+        }
+    }
+
+    private fun startBufferingWatchdog(trackId: String) {
+        bufferingWatchdogJob?.cancel()
+        bufferingWatchdogJob = controllerScope.launch {
+            delay(BUFFERING_WATCHDOG_TIMEOUT_MS)
+            val state = _playbackState.value
+            val controller = mediaController
+            if (state.currentTrack?.id == trackId && state.isBuffering && !state.isPlaying) {
+                lastFailedOrTimedOutTrackId = trackId
+                controller?.stop()
+                _playbackState.update { current ->
+                    if (current.currentTrack?.id == trackId && current.isBuffering && !current.isPlaying) {
+                        current.copy(
+                            isBuffering = false,
+                            isPlaying = false,
+                            playbackError = DEFAULT_PLAYBACK_ERROR_MESSAGE
+                        )
+                    } else {
+                        current
+                    }
+                }
             }
         }
     }
@@ -450,13 +579,42 @@ class ZunePlayerController @Inject constructor(
         val currentPos = controller.currentPosition.coerceAtLeast(0L)
         _playbackPositionMs.value = currentPos
 
+        val sessionExtras = controller.sessionExtras
+        val ctxType = sessionExtras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_TYPE)
+            ?.takeIf { it.isNotBlank() && it != "NONE" }
+        val ctxId = sessionExtras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_ID)
+            ?.takeIf { it.isNotBlank() }
+        val ctxTitle = sessionExtras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_TITLE)
+            ?.takeIf { it.isNotBlank() }
+
+        if (controller.isPlaying && activeTrack != null && lastFailedOrTimedOutTrackId == activeTrack.id) {
+            lastFailedOrTimedOutTrackId = null
+        }
+        val isTrackBlockedAfterFailure = activeTrack != null &&
+            lastFailedOrTimedOutTrackId == activeTrack.id &&
+            !controller.isPlaying
+        val isBufferingNow = !isTrackBlockedAfterFailure &&
+            controller.playbackState == Player.STATE_BUFFERING &&
+            controller.playerError == null
+        if (!isBufferingNow || controller.isPlaying) {
+            bufferingWatchdogJob?.cancel()
+        } else if (activeTrack != null && bufferingWatchdogJob?.isActive != true) {
+            startBufferingWatchdog(activeTrack.id)
+        }
+
         _playbackState.update { state ->
+            val preservedError = when {
+                activeSkipNotice != null -> activeSkipNotice
+                controller.isPlaying -> null
+                controller.playerError != null || isTrackBlockedAfterFailure -> state.playbackError
+                else -> null
+            }
             state.copy(
                 currentTrack = activeTrack ?: state.currentTrack,
                 queue = syncedQueue,
                 currentIndex = currentIdx,
                 isPlaying = controller.isPlaying,
-                isBuffering = controller.playbackState == Player.STATE_BUFFERING,
+                isBuffering = isBufferingNow,
                 positionMs = currentPos,
                 durationMs = duration,
                 isShuffleEnabled = controller.shuffleModeEnabled,
@@ -466,7 +624,10 @@ class ZunePlayerController @Inject constructor(
                     else -> ZuneRepeatMode.OFF
                 },
                 isRemotePlayback = isRemote,
-                playbackError = null
+                playbackContextType = ctxType,
+                playbackContextId = ctxId,
+                playbackContextTitle = ctxTitle,
+                playbackError = preservedError
             )
         }
     }
@@ -490,5 +651,11 @@ class ZunePlayerController @Inject constructor(
                 delay(250L)
             }
         }
+    }
+
+    companion object {
+        private const val BUFFERING_WATCHDOG_TIMEOUT_MS = 5_500L
+        private const val SKIP_NOTICE_DISPLAY_MS = 3_500L
+        private const val DEFAULT_PLAYBACK_ERROR_MESSAGE = "No se pudo cargar esta pista"
     }
 }

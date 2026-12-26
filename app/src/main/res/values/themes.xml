@@ -1,9 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.MyApplication" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/zune_magenta</item>
+        <item name="colorAccent">@color/zune_magenta</item>
+        <item name="android:colorPrimary">@color/zune_magenta</item>
+        <item name="android:colorAccent">@color/zune_magenta</item>
         <item name="android:windowBackground">@color/zune_splash_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <!-- Tema nativo heredado por Android Auto para controles principales y acentos (#EC008C) -->
+    <style name="Theme.ZuneMusic.Car" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/zune_magenta</item>
+        <item name="colorAccent">@color/zune_magenta</item>
+        <item name="android:colorPrimary">@color/zune_magenta</item>
+        <item name="android:colorAccent">@color/zune_magenta</item>
     </style>
 
     <style name="Theme.ZuneMusic.Splash" parent="Theme.SplashScreen">

@@ -158,6 +158,8 @@ data class Track(
 ) {
     val isLocal: Boolean get() = source == TrackSource.LOCAL
     val isRemote: Boolean get() = source == TrackSource.YOUTUBE_MUSIC
+    val isDeezerCatalog: Boolean get() = id.startsWith("dz:")
+    val isSpotifyCatalog: Boolean get() = id.startsWith("sp_")
 
     val formattedDuration: String
         get() = formatDurationMs(durationMs)
@@ -175,6 +177,7 @@ data class Track(
     companion object {
         fun localId(mediaStoreId: Long): String = "local:$mediaStoreId"
         fun youtubeId(videoId: String): String = "ytm:$videoId"
+        fun deezerId(deezerTrackId: Long): String = "dz:$deezerTrackId"
 
         fun formatDurationMs(durationMs: Long): String {
             if (durationMs <= 0L) return "00:00"

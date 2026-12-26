@@ -25,26 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.LibraryAdd
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -58,19 +45,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
-import com.example.data.local.preferences.TrackSwipeAction
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneBodyFontFamily
@@ -576,219 +559,4 @@ internal fun PlayerBottomBarWireframe(enabled: Boolean) {
             }
         }
     }
-}
-
-@Composable
-internal fun GestureSwipeWireframe(
-    isRightSwipe: Boolean,
-    action: TrackSwipeAction
-) {
-    val actionIcon = swipeActionIcon(action)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (isRightSwipe) {
-            SwipeActionPillPreview(
-                icon = actionIcon,
-                modifier = Modifier.weight(2f)
-            )
-            SwipeTrackSkeleton(modifier = Modifier.weight(3f))
-        } else {
-            SwipeTrackSkeleton(modifier = Modifier.weight(3f))
-            SwipeActionPillPreview(
-                icon = actionIcon,
-                modifier = Modifier.weight(2f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun SwipeActionPillPreview(
-    icon: ImageVector,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .height(40.dp)
-            .clip(CircleShape)
-            .background(ZuneTheme.colors.softPink),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-@Composable
-private fun SwipeTrackSkeleton(modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(1.dp, ZuneTheme.colors.hairlineDivider, RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(MaterialTheme.colorScheme.outlineVariant)
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.75f)
-                    .height(5.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outlineVariant)
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.45f)
-                    .height(5.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
-            )
-        }
-    }
-}
-
-@Composable
-internal fun SwipeActionDropdownButton(
-    selectedAction: TrackSwipeAction,
-    onSelectAction: (TrackSwipeAction) -> Unit,
-    testTag: String
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val zuneColors = ZuneTheme.colors
-    val outlineBorder = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.outlineVariant
-    } else {
-        Color(0xFFE8E2E6)
-    }
-
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .clip(CircleShape)
-                .clickable { expanded = true }
-                .testTag(testTag),
-            shape = CircleShape,
-            color = Color.Transparent,
-            border = BorderStroke(1.dp, outlineBorder)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(zuneColors.softPink),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = swipeActionIcon(selectedAction),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                    Text(
-                        text = swipeActionLabel(selectedAction),
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 13.5.sp,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = zuneColors.mutedMeta,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
-            TrackSwipeAction.entries.forEach { option ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = swipeActionLabel(option),
-                            fontWeight = if (option == selectedAction) FontWeight.Bold else FontWeight.Normal
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = swipeActionIcon(option),
-                            contentDescription = null,
-                            tint = if (option == selectedAction) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                zuneColors.mutedMeta
-                            },
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelectAction(option)
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun swipeActionLabel(action: TrackSwipeAction): String = when (action) {
-    TrackSwipeAction.LIBRARY_TOGGLE -> stringResource(R.string.settings_swipe_action_library)
-    TrackSwipeAction.ADD_TO_QUEUE -> stringResource(R.string.settings_swipe_action_queue)
-    TrackSwipeAction.ADD_TO_PLAYLIST -> stringResource(R.string.settings_swipe_action_playlist)
-    TrackSwipeAction.PLAY_NEXT -> stringResource(R.string.settings_swipe_action_play_next)
-    TrackSwipeAction.TOGGLE_FAVORITE -> stringResource(R.string.settings_swipe_action_favorite)
-    TrackSwipeAction.REMOVE_ITEM -> stringResource(R.string.settings_swipe_action_remove)
-    TrackSwipeAction.NONE -> stringResource(R.string.settings_swipe_action_none)
-}
-
-internal fun swipeActionIcon(action: TrackSwipeAction): ImageVector = when (action) {
-    TrackSwipeAction.LIBRARY_TOGGLE -> Icons.Rounded.LibraryAdd
-    TrackSwipeAction.ADD_TO_QUEUE -> Icons.AutoMirrored.Rounded.QueueMusic
-    TrackSwipeAction.ADD_TO_PLAYLIST -> Icons.AutoMirrored.Rounded.PlaylistAdd
-    TrackSwipeAction.PLAY_NEXT -> Icons.Rounded.SkipNext
-    TrackSwipeAction.TOGGLE_FAVORITE -> Icons.Rounded.Favorite
-    TrackSwipeAction.REMOVE_ITEM -> Icons.Rounded.DeleteOutline
-    TrackSwipeAction.NONE -> Icons.Rounded.Block
 }
