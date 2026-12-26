@@ -167,6 +167,12 @@ interface PlaylistDao {
 
     @Query("UPDATE playlist_tracks SET videoId = :videoId WHERE trackId = :trackId AND (videoId IS NULL OR videoId = '')")
     suspend fun backfillMissingTrackVideoId(trackId: String, videoId: String)
+
+    @Query(
+        "UPDATE playlist_tracks SET videoId = NULL " +
+            "WHERE trackId = :trackId AND (trackId LIKE 'dz:%' OR trackId LIKE 'sp\\_%' ESCAPE '\\')"
+    )
+    suspend fun clearCatalogTrackVideoId(trackId: String)
 }
 
 /**

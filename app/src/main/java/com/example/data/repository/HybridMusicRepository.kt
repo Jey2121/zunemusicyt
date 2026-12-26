@@ -3201,22 +3201,35 @@ class HybridMusicRepository @Inject constructor(
         return null
     }
 
+    private fun isCatalogTrackId(trackId: String): Boolean {
+        val clean = trackId.trim()
+        return clean.startsWith(DeezerCatalogIds.TRACK_PREFIX) ||
+            clean.startsWith(SpotifyCatalogIds.TRACK_PREFIX)
+    }
+
     fun invalidateMappedYouTubeVideoId(
         catalogTrackId: String,
         title: String = "",
         artist: String = ""
     ) {
-        if (catalogTrackId.isNotBlank()) {
-            deezerToYouTubeVideoCache.remove(catalogTrackId)
+        val cleanId = catalogTrackId.trim()
+        if (cleanId.isNotEmpty()) {
+            deezerToYouTubeVideoCache.remove(cleanId)
         }
         val signature = ArtistNameNormalizer.buildStreamMatchSignature(artist, title)
         if (signature.isNotEmpty()) {
             catalogSignatureToYouTubeVideoCache.remove(signature)
         }
-        val keys = buildMappingKeys(catalogTrackId, title, artist)
-        if (keys.isNotEmpty()) {
+        val keys = buildMappingKeys(cleanId, title, artist)
+        val shouldClearPlaylistVideoId = isCatalogTrackId(cleanId)
+        if (keys.isNotEmpty() || shouldClearPlaylistVideoId) {
             repositoryRaceScope.launch {
-                runCatchingCancellable { videoIdMappingDao.deleteByKeys(keys) }
+                if (keys.isNotEmpty()) {
+                    runCatchingCancellable { videoIdMappingDao.deleteByKeys(keys) }
+                }
+                if (shouldClearPlaylistVideoId) {
+                    runCatchingCancellable { playlistDao.clearCatalogTrackVideoId(cleanId) }
+                }
             }
         }
     }
@@ -3577,9 +3590,13 @@ class HybridMusicRepository @Inject constructor(
             track.videoId?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
         }
         invalidateMappedYouTubeVideoId(track.id, track.title, track.artist)
-        val keysToDelete = buildMappingKeys(track.id, track.title, track.artist)
+        val cleanTrackId = track.id.trim()
+        val keysToDelete = buildMappingKeys(cleanTrackId, track.title, track.artist)
         if (keysToDelete.isNotEmpty()) {
             runCatchingCancellable { videoIdMappingDao.deleteByKeys(keysToDelete) }
+        }
+        if (isCatalogTrackId(cleanTrackId)) {
+            runCatchingCancellable { playlistDao.clearCatalogTrackVideoId(cleanTrackId) }
         }
         resolveYouTubeStreamParallelRace(
             track = track.copy(videoId = null, streamUrl = null),
@@ -3824,27 +3841,59 @@ class HybridMusicRepository @Inject constructor(
             effectiveTrack
         }
 
-        return youTubeMusicClient.resolveTrackForPlayback(
+        val primaryResult = youTubeMusicClient.resolveTrackForPlayback(
             track = trackToResolve,
             preferOpus = preferOpus,
             qualityPreset = qualityPreset
         ).onFailure { error ->
             if (error is CancellationException) throw error
-        }.map { (ytTrack, stream) ->
-            if (effectiveTrack.isDeezerCatalog || effectiveTrack.isSpotifyCatalog) {
-                effectiveTrack.copy(
-                    videoId = stream.videoId,
-                    streamUrl = stream.streamUrl,
-                    mimeType = stream.mimeType,
-                    audioFormat = stream.audioFormat,
-                    bitrateKbps = stream.bitrateKbps,
-                    artworkUri = effectiveTrack.artworkUri?.takeIf { it.isNotBlank() } ?: ytTrack.artworkUri,
-                    durationMs = effectiveTrack.durationMs.takeIf { it > 0L } ?: ytTrack.durationMs
-                ) to stream
-            } else {
-                ytTrack to stream
+        }
+
+        if (primaryResult.isSuccess) {
+            return primaryResult.map { (ytTrack, stream) ->
+                if (effectiveTrack.isDeezerCatalog || effectiveTrack.isSpotifyCatalog) {
+                    effectiveTrack.copy(
+                        videoId = stream.videoId,
+                        streamUrl = stream.streamUrl,
+                        mimeType = stream.mimeType,
+                        audioFormat = stream.audioFormat,
+                        bitrateKbps = stream.bitrateKbps,
+                        artworkUri = effectiveTrack.artworkUri?.takeIf { it.isNotBlank() } ?: ytTrack.artworkUri,
+                        durationMs = effectiveTrack.durationMs.takeIf { it > 0L } ?: ytTrack.durationMs
+                    ) to stream
+                } else {
+                    ytTrack to stream
+                }
             }
         }
+
+        // Solo para pistas de catálogo (dz:/sp_) con videoId guardado y conexión activa:
+        // invalida el ID fallido (memoria, video_id_mapping y playlist_tracks) y reintenta una sola vez excluyéndolo.
+        val isCatalogTrack = !effectiveTrack.isLocal &&
+            (effectiveTrack.isDeezerCatalog || effectiveTrack.isSpotifyCatalog)
+        val failedVideoId = trackToResolve.videoId?.trim()?.takeIf { it.isNotEmpty() }
+        if (isCatalogTrack && failedVideoId != null && allowOnlineResolution && isNetworkCurrentlyOnline()) {
+            val cleanId = effectiveTrack.id.trim()
+            invalidateMappedYouTubeVideoId(cleanId, effectiveTrack.title, effectiveTrack.artist)
+            withContext(Dispatchers.IO) {
+                val keysToDelete = buildMappingKeys(cleanId, effectiveTrack.title, effectiveTrack.artist)
+                if (keysToDelete.isNotEmpty()) {
+                    runCatchingCancellable { videoIdMappingDao.deleteByKeys(keysToDelete) }
+                }
+                if (isCatalogTrackId(cleanId)) {
+                    runCatchingCancellable { playlistDao.clearCatalogTrackVideoId(cleanId) }
+                }
+            }
+            return resolveYouTubeStreamParallelRace(
+                track = effectiveTrack.copy(videoId = null, streamUrl = null),
+                preferOpus = preferOpus,
+                qualityPreset = qualityPreset,
+                excludeVideoIds = setOf(failedVideoId),
+                timeoutMs = PARALLEL_RESOLUTION_TIMEOUT_MS
+            )
+        }
+
+        return primaryResult.map { (ytTrack, stream) -> ytTrack to stream }
     }
 
     /**
