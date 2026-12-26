@@ -19,6 +19,7 @@ import com.example.ui.home.PlaybackUiState
 import com.example.ui.home.ZuneRepeatMode
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,6 +31,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -58,6 +62,19 @@ class ZunePlayerController @Inject constructor(
     private var progressTickerJob: Job? = null
     private var secondaryRecordJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
+    private var queueLoadJob: Job? = null
+    private val queueLoadCounter = AtomicLong(0L)
+    @Volatile
+    private var activeQueueLoadGeneration: Long = 0L
+    @Volatile
+    private var pendingAnchorLoadToken: String? = null
+    private var pendingAnchorReady: CompletableDeferred<Unit>? = null
+    @Volatile
+    private var activeProgressiveQueueToken: String? = null
+    @Volatile
+    private var activeProgressiveExpectedSize: Int = 0
+    @Volatile
+    private var progressiveItemsDispatched: Boolean = false
     private var lastFailedOrTimedOutTrackId: String? = null
     private var transientNoticeJob: Job? = null
     @Volatile
@@ -169,14 +186,27 @@ class ZunePlayerController @Inject constructor(
     /**
      * Reproduce una pista y su cola a través de [ZunePlaybackService], donde los streams de
      * YouTube Music se resuelven bajo demanda sin anuncios.
+     * En reproducción estándar (no Cast), envía y reproduce primero únicamente la canción elegida
+     * y después inserta las anteriores y posteriores conservando orden e índice.
      */
     fun playTrack(track: Track, queue: List<Track>) {
         val effectiveQueue = queue.ifEmpty { listOf(track) }
         val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val generation = queueLoadCounter.incrementAndGet()
+        activeQueueLoadGeneration = generation
 
-        // Reinicia de inmediato el estado visual antes de despachar la nueva petición cancelable
+        // Cancela de inmediato la carga de cola y watchdog de la canción anterior
+        queueLoadJob?.cancel()
+        queueLoadJob = null
+        pendingAnchorReady?.cancel()
+        pendingAnchorReady = null
+        pendingAnchorLoadToken = null
+        activeProgressiveQueueToken = null
+        activeProgressiveExpectedSize = 0
+        progressiveItemsDispatched = false
         bufferingWatchdogJob?.cancel()
         lastFailedOrTimedOutTrackId = null
+
         _playbackState.update { state ->
             state.copy(
                 currentTrack = track,
@@ -191,26 +221,113 @@ class ZunePlayerController @Inject constructor(
         }
         startBufferingWatchdog(track.id)
 
-        // Prioridad: despacha setMediaItems + prepare() + play()
-        runWhenConnected { controller ->
-            val mediaItems = effectiveQueue.map { item ->
-                val resolvedVideoId = item.videoId?.takeIf { it.isNotBlank() }
-                    ?: playbackCache.getMappedYouTubeVideoId(item.id)
-                    ?: playbackCache.getMappedYouTubeVideoIdBySignature(item.title, item.artist)
-                val cachedStream = resolvedVideoId?.let { playbackCache.getValidStream(it) }
-                val effectiveItem = if (resolvedVideoId != null && item.videoId.isNullOrBlank()) {
-                    item.copy(videoId = resolvedVideoId)
-                } else {
-                    item
+        val isRemoteCast = _playbackState.value.isRemotePlayback ||
+            mediaController?.deviceInfo?.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
+
+        if (isRemoteCast) {
+            // Mantiene el flujo original intacto para Google Cast
+            queueLoadJob = controllerScope.launch {
+                val mediaItems = withContext(Dispatchers.Default) {
+                    effectiveQueue.map { item -> buildMediaItemFromCache(item) }
                 }
-                effectiveItem.toMediaItem(
-                    resolvedUri = cachedStream?.streamUrl,
-                    resolvedMimeType = cachedStream?.mimeType
-                )
+                if (!isActive || generation != activeQueueLoadGeneration) return@launch
+                runWhenConnected { controller ->
+                    if (generation != activeQueueLoadGeneration) return@runWhenConnected
+                    controller.setMediaItems(mediaItems, startIndex, 0L)
+                    controller.prepare()
+                    controller.play()
+                }
             }
-            controller.setMediaItems(mediaItems, startIndex, 0L)
-            controller.prepare()
-            controller.play()
+        } else {
+            val loadToken = "${generation}_${track.id}"
+            val hasSurroundingTracks = effectiveQueue.size > 1
+            val anchorReady = if (hasSurroundingTracks) CompletableDeferred<Unit>() else null
+            if (hasSurroundingTracks) {
+                pendingAnchorLoadToken = loadToken
+                pendingAnchorReady = anchorReady
+                activeProgressiveQueueToken = loadToken
+                activeProgressiveExpectedSize = effectiveQueue.size
+            }
+
+            queueLoadJob = controllerScope.launch {
+                try {
+                    val anchorItem = withContext(Dispatchers.Default) {
+                        buildMediaItemFromCache(
+                            item = track,
+                            directSingleStart = true,
+                            queueLoadToken = loadToken
+                        )
+                    }
+                    if (!isActive || generation != activeQueueLoadGeneration) return@launch
+
+                    // Prioridad: despacha primero solo la pista elegida en el hilo principal
+                    runWhenConnected { controller ->
+                        if (generation != activeQueueLoadGeneration) return@runWhenConnected
+                        controller.setMediaItems(listOf(anchorItem), 0, 0L)
+                        controller.prepare()
+                        controller.play()
+                    }
+
+                    if (!hasSurroundingTracks || anchorReady == null) return@launch
+
+                    // Prepara anteriores y posteriores fuera del hilo principal mientras arranca la elegida
+                    val (beforeItems, afterItems) = withContext(Dispatchers.Default) {
+                        val before = effectiveQueue.subList(0, startIndex).map { item ->
+                            buildMediaItemFromCache(
+                                item = item,
+                                skipNetworkResolution = true,
+                                queueLoadToken = loadToken
+                            )
+                        }
+                        val after = if (startIndex + 1 < effectiveQueue.size) {
+                            effectiveQueue.subList(startIndex + 1, effectiveQueue.size).map { item ->
+                                buildMediaItemFromCache(
+                                    item = item,
+                                    skipNetworkResolution = true,
+                                    queueLoadToken = loadToken
+                                )
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        before to after
+                    }
+                    if (!isActive || generation != activeQueueLoadGeneration) return@launch
+
+                    val ready = withTimeoutOrNull(ANCHOR_READY_TIMEOUT_MS) {
+                        anchorReady.await()
+                    }
+                    if (ready == null || !isActive || generation != activeQueueLoadGeneration) return@launch
+
+                    val controller = mediaController ?: return@launch
+                    if (!controller.isConnected ||
+                        controller.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE ||
+                        controller.mediaItemCount != 1
+                    ) {
+                        return@launch
+                    }
+                    val activeToken = controller.currentMediaItem?.mediaMetadata?.extras
+                        ?.getString(TrackMediaMapper.EXTRA_QUEUE_LOAD_TOKEN)
+                    if (activeToken != loadToken) return@launch
+
+                    progressiveItemsDispatched = true
+                    if (beforeItems.isNotEmpty()) {
+                        controller.addMediaItems(0, beforeItems)
+                    }
+                    if (afterItems.isNotEmpty()) {
+                        controller.addMediaItems(afterItems)
+                    }
+                } finally {
+                    if (pendingAnchorLoadToken == loadToken) {
+                        pendingAnchorLoadToken = null
+                        pendingAnchorReady = null
+                    }
+                    if (activeProgressiveQueueToken == loadToken && !progressiveItemsDispatched) {
+                        activeProgressiveQueueToken = null
+                        activeProgressiveExpectedSize = 0
+                    }
+                }
+            }
         }
 
         secondaryRecordJob?.cancel()
@@ -218,6 +335,37 @@ class ZunePlayerController @Inject constructor(
             delay(250L)
             playbackCache.recordPlayedTrack(track)
         }
+    }
+
+    private fun buildMediaItemFromCache(
+        item: Track,
+        directSingleStart: Boolean = false,
+        skipNetworkResolution: Boolean = false,
+        queueLoadToken: String? = null
+    ): MediaItem {
+        val resolvedVideoId = item.videoId?.takeIf { it.isNotBlank() }
+            ?: playbackCache.getMappedYouTubeVideoId(item.id)
+            ?: playbackCache.getMappedYouTubeVideoIdBySignature(item.title, item.artist)
+        val cachedStream = resolvedVideoId?.let { playbackCache.getValidStream(it) }
+        val effectiveItem = if (resolvedVideoId != null && item.videoId.isNullOrBlank()) {
+            item.copy(videoId = resolvedVideoId)
+        } else {
+            item
+        }
+        val baseItem = effectiveItem.toMediaItem(
+            resolvedUri = cachedStream?.streamUrl,
+            resolvedMimeType = cachedStream?.mimeType
+        )
+        if (!directSingleStart && !skipNetworkResolution && queueLoadToken.isNullOrBlank()) {
+            return baseItem
+        }
+        val updatedExtras = Bundle(baseItem.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+            if (directSingleStart) putBoolean(TrackMediaMapper.EXTRA_DIRECT_SINGLE_START, true)
+            if (skipNetworkResolution) putBoolean(TrackMediaMapper.EXTRA_SKIP_NETWORK_RESOLUTION, true)
+            if (!queueLoadToken.isNullOrBlank()) putString(TrackMediaMapper.EXTRA_QUEUE_LOAD_TOKEN, queueLoadToken)
+        }
+        val updatedMeta = baseItem.mediaMetadata.buildUpon().setExtras(updatedExtras).build()
+        return baseItem.buildUpon().setMediaMetadata(updatedMeta).build()
     }
 
     fun togglePlayPause() {
@@ -432,6 +580,16 @@ class ZunePlayerController @Inject constructor(
     }
 
     fun stopAndClear() {
+        queueLoadCounter.incrementAndGet()
+        activeQueueLoadGeneration = queueLoadCounter.get()
+        queueLoadJob?.cancel()
+        queueLoadJob = null
+        pendingAnchorReady?.cancel()
+        pendingAnchorReady = null
+        pendingAnchorLoadToken = null
+        activeProgressiveQueueToken = null
+        activeProgressiveExpectedSize = 0
+        progressiveItemsDispatched = false
         progressTickerJob?.cancel()
         bufferingWatchdogJob?.cancel()
         lastFailedOrTimedOutTrackId = null
@@ -443,6 +601,16 @@ class ZunePlayerController @Inject constructor(
     }
 
     fun release() {
+        queueLoadCounter.incrementAndGet()
+        activeQueueLoadGeneration = queueLoadCounter.get()
+        queueLoadJob?.cancel()
+        queueLoadJob = null
+        pendingAnchorReady?.cancel()
+        pendingAnchorReady = null
+        pendingAnchorLoadToken = null
+        activeProgressiveQueueToken = null
+        activeProgressiveExpectedSize = 0
+        progressiveItemsDispatched = false
         progressTickerJob?.cancel()
         secondaryRecordJob?.cancel()
         bufferingWatchdogJob?.cancel()
@@ -602,6 +770,25 @@ class ZunePlayerController @Inject constructor(
             startBufferingWatchdog(activeTrack.id)
         }
 
+        val currentToken = activeTrack?.let {
+            controller.getMediaItemAt(currentIdx).mediaMetadata.extras
+                ?.getString(TrackMediaMapper.EXTRA_QUEUE_LOAD_TOKEN)
+        }
+        val waitingToken = pendingAnchorLoadToken
+        if (waitingToken != null && currentToken == waitingToken && itemCount == 1) {
+            pendingAnchorReady?.complete(Unit)
+        }
+        val progressiveToken = activeProgressiveQueueToken
+        val keepPlannedQueueDuringLoad = progressiveToken != null &&
+            currentToken == progressiveToken &&
+            itemCount == 1 &&
+            activeProgressiveExpectedSize > 1
+        if (progressiveToken != null && (itemCount > 1 || currentToken != progressiveToken || controller.playerError != null)) {
+            activeProgressiveQueueToken = null
+            activeProgressiveExpectedSize = 0
+            progressiveItemsDispatched = false
+        }
+
         _playbackState.update { state ->
             val preservedError = when {
                 activeSkipNotice != null -> activeSkipNotice
@@ -609,10 +796,12 @@ class ZunePlayerController @Inject constructor(
                 controller.playerError != null || isTrackBlockedAfterFailure -> state.playbackError
                 else -> null
             }
+            val effectiveSyncedQueue = if (keepPlannedQueueDuringLoad) state.queue else syncedQueue
+            val effectiveSyncedIndex = if (keepPlannedQueueDuringLoad) state.currentIndex else currentIdx
             state.copy(
                 currentTrack = activeTrack ?: state.currentTrack,
-                queue = syncedQueue,
-                currentIndex = currentIdx,
+                queue = effectiveSyncedQueue,
+                currentIndex = effectiveSyncedIndex,
                 isPlaying = controller.isPlaying,
                 isBuffering = isBufferingNow,
                 positionMs = currentPos,
@@ -655,6 +844,7 @@ class ZunePlayerController @Inject constructor(
 
     companion object {
         private const val BUFFERING_WATCHDOG_TIMEOUT_MS = 5_500L
+        private const val ANCHOR_READY_TIMEOUT_MS = 10_000L
         private const val SKIP_NOTICE_DISPLAY_MS = 3_500L
         private const val DEFAULT_PLAYBACK_ERROR_MESSAGE = "No se pudo cargar esta pista"
     }

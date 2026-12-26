@@ -41,6 +41,9 @@ object TrackMediaMapper {
     const val EXTRA_CONTEXT_TYPE = "zune_context_type"
     const val EXTRA_CONTEXT_ID = "zune_context_id"
     const val EXTRA_CONTEXT_TITLE = "zune_context_title"
+    const val EXTRA_DIRECT_SINGLE_START = "zune_direct_single_start"
+    const val EXTRA_SKIP_NETWORK_RESOLUTION = "zune_skip_network_resolution"
+    const val EXTRA_QUEUE_LOAD_TOKEN = "zune_queue_load_token"
 
     @OptIn(UnstableApi::class)
     fun Track.toMediaItem(

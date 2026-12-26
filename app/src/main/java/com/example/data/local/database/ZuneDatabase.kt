@@ -161,6 +161,12 @@ interface PlaylistDao {
 
     @Query("SELECT COALESCE(MAX(positionIndex), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun getNextPositionIndex(playlistId: Long): Int
+
+    @Query("UPDATE playlist_tracks SET videoId = :videoId WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun updateTrackVideoId(playlistId: Long, trackId: String, videoId: String)
+
+    @Query("UPDATE playlist_tracks SET videoId = :videoId WHERE trackId = :trackId AND (videoId IS NULL OR videoId = '')")
+    suspend fun backfillMissingTrackVideoId(trackId: String, videoId: String)
 }
 
 /**

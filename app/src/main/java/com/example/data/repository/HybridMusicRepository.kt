@@ -70,7 +70,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -82,6 +84,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -302,6 +305,9 @@ class HybridMusicRepository @Inject constructor(
     private val baseOkHttpClient: OkHttpClient
 ) {
     private val repositoryRaceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backgroundPlaylistMatchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val playlistMatchSemaphore = Semaphore(MAX_CONCURRENT_PLAYLIST_VIDEO_MATCHES)
+    private val activePlaylistMatchJobs = ConcurrentHashMap<Long, Job>()
     private suspend fun isDeezerSyncEnabled(): Boolean {
         return runCatchingCancellable { preferencesDataStore.preferencesFlow.first().isDeezerConnected }
             .onFailure { Log.w("HybridMusicRepo", "Error leyendo estado de sincronización Deezer: ${it.message}") }
@@ -632,9 +638,23 @@ class HybridMusicRepository @Inject constructor(
                 updatedAt = now
             )
             if (tracks.isNotEmpty()) {
+                val existingVideoIds = existing.tracks
+                    .mapNotNull { entry ->
+                        val vid = entry.videoId?.trim()?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
+                        if (vid != null) entry.trackId to vid else null
+                    }
+                    .toMap()
                 playlistDao.deleteTracksForPlaylist(existing.playlist.id)
                 val entries = tracks.distinctBy { it.id }.mapIndexed { index, track ->
-                    track.toPlaylistEntity(
+                    val preservedVideoId = track.videoId?.trim()
+                        ?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
+                        ?: existingVideoIds[track.id]
+                    val effective = if (preservedVideoId != null && track.videoId.isNullOrBlank()) {
+                        track.copy(videoId = preservedVideoId)
+                    } else {
+                        track
+                    }
+                    effective.toPlaylistEntity(
                         playlistId = existing.playlist.id,
                         positionIndex = index,
                         addedAt = now
@@ -2641,6 +2661,11 @@ class HybridMusicRepository @Inject constructor(
                 coverArtworkUri = detail.artworkUri,
                 tracks = detail.tracks
             )
+            schedulePlaylistVideoIdMatching(
+                playlistId = savedId,
+                sourceBrowseId = browseId,
+                fallbackTracks = detail.tracks
+            )
             return Result.success(
                 DeezerPublicImportSummary(
                     importedPlaylists = listOf(
@@ -2677,6 +2702,11 @@ class HybridMusicRepository @Inject constructor(
                     description = detail.subtitle.ifBlank { "Deezer · ${profile.displayName}" },
                     coverArtworkUri = detail.artworkUri ?: item.artworkUri,
                     tracks = detail.tracks
+                )
+                schedulePlaylistVideoIdMatching(
+                    playlistId = savedId,
+                    sourceBrowseId = item.browseId,
+                    fallbackTracks = detail.tracks
                 )
                 importedRefs.add(
                     DeezerImportedPlaylistRef(
@@ -2735,6 +2765,11 @@ class HybridMusicRepository @Inject constructor(
                 coverArtworkUri = detail.artworkUri,
                 tracks = detail.tracks
             )
+            schedulePlaylistVideoIdMatching(
+                playlistId = savedId,
+                sourceBrowseId = browseId,
+                fallbackTracks = detail.tracks
+            )
             Result.success(
                 SpotifyPublicImportSummary(
                     playlist = SpotifyImportedPlaylistRef(
@@ -2746,6 +2781,85 @@ class HybridMusicRepository @Inject constructor(
                 )
             )
         }
+
+    /**
+     * Busca en segundo plano el `videoId` de YouTube Music para cada pista sin `videoId` de una
+     * playlist recién importada (Spotify/Deezer), sin pedir streams ni descargar audio.
+     * Limita la concurrencia a un máximo de 2 búsquedas simultáneas y cede prioridad si hay una
+     * resolución de reproducción activa.
+     */
+    private fun schedulePlaylistVideoIdMatching(
+        playlistId: Long,
+        sourceBrowseId: String,
+        fallbackTracks: List<Track>
+    ) {
+        if (playlistId <= 0L || fallbackTracks.isEmpty()) return
+        val newJob = backgroundPlaylistMatchScope.launch {
+            try {
+                val persistedTracks = runCatchingCancellable {
+                    playlistDao.getBySourceBrowseId(sourceBrowseId)?.tracks
+                }.getOrNull()
+                val persistedVideoIdsByTrackId = persistedTracks
+                    ?.associate { entry -> entry.trackId to entry.videoId?.trim().orEmpty() }
+                    .orEmpty()
+
+                val tracksToMatch = fallbackTracks
+                    .distinctBy { it.id }
+                    .filter { track ->
+                        val existingInTrack = track.videoId?.trim()
+                            ?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
+                        val existingInDb = persistedVideoIdsByTrackId[track.id]
+                            ?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
+                        existingInTrack == null && existingInDb == null
+                    }
+                if (tracksToMatch.isEmpty()) return@launch
+
+                coroutineScope {
+                    tracksToMatch.forEach { track ->
+                        launch {
+                            playlistMatchSemaphore.withPermit {
+                                // No competir con la resolución prioritaria de la canción en reproducción
+                                while (true) {
+                                    val activePlayback = activePlaybackResolutionJob.get()
+                                    if (activePlayback == null || !activePlayback.isActive) break
+                                    runCatchingCancellable { activePlayback.join() }
+                                }
+                                val matchedVideoId = runCatchingCancellable {
+                                    resolveYouTubeVideoIdForCatalogTrack(track)
+                                }.onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    Log.w(
+                                        "HybridMusicRepo",
+                                        "Error emparejando videoId para '${track.title}': ${err.message}"
+                                    )
+                                }.getOrNull()
+                                if (!matchedVideoId.isNullOrBlank() &&
+                                    YOUTUBE_VIDEO_ID_PATTERN.matches(matchedVideoId)
+                                ) {
+                                    runCatchingCancellable {
+                                        playlistDao.updateTrackVideoId(
+                                            playlistId = playlistId,
+                                            trackId = track.id,
+                                            videoId = matchedVideoId
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w("HybridMusicRepo", "Emparejamiento de playlist #$playlistId interrumpido: ${t.message}")
+            }
+        }
+        val previous = activePlaylistMatchJobs.put(playlistId, newJob)
+        previous?.cancel()
+        newJob.invokeOnCompletion {
+            activePlaylistMatchJobs.remove(playlistId, newJob)
+        }
+    }
 
     /**
      * Búsqueda directa de playlists oficiales y de la comunidad en YouTube Music.
@@ -3068,6 +3182,9 @@ class HybridMusicRepository @Inject constructor(
         val now = System.currentTimeMillis()
         repositoryRaceScope.launch {
             runCatchingCancellable { videoIdMappingDao.touchKeys(keys, now) }
+            if (cleanId.isNotEmpty()) {
+                runCatchingCancellable { playlistDao.backfillMissingTrackVideoId(cleanId, candidate) }
+            }
         }
         candidate
     }
@@ -3128,9 +3245,18 @@ class HybridMusicRepository @Inject constructor(
             val entities = keys.map { key ->
                 VideoIdMappingEntity(key = key, videoId = videoId, lastUsedAt = now)
             }
+            val playlistTrackIds = buildSet {
+                sourceTrack.id.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                effectiveTrack.id.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
             repositoryRaceScope.launch {
                 runCatchingCancellable {
                     videoIdMappingDao.upsertAndPrune(entities, VideoIdMappingDao.MAX_ROWS)
+                }
+                playlistTrackIds.forEach { trackId ->
+                    runCatchingCancellable {
+                        playlistDao.backfillMissingTrackVideoId(trackId, videoId)
+                    }
                 }
             }
         }
@@ -3641,6 +3767,14 @@ class HybridMusicRepository @Inject constructor(
             val mappedVideoId = getCachedMappedYouTubeVideoId(effectiveTrack)
                 ?: lookupPersistedVideoId(effectiveTrack)
             if (!mappedVideoId.isNullOrBlank()) {
+                val cleanId = effectiveTrack.id.trim()
+                if (cleanId.isNotEmpty()) {
+                    repositoryRaceScope.launch {
+                        runCatchingCancellable {
+                            playlistDao.backfillMissingTrackVideoId(cleanId, mappedVideoId)
+                        }
+                    }
+                }
                 effectiveTrack.copy(videoId = mappedVideoId)
             } else {
                 return resolveYouTubeStreamParallelRace(
@@ -4106,6 +4240,7 @@ class HybridMusicRepository @Inject constructor(
         private const val EMBEDDED_ART_CACHE_DIR = "zune_embedded_art"
         private const val MAX_OFFLINE_META_CACHE = 256
         private const val MAX_DEEZER_VIDEO_MAP_CACHE = 512
+        private const val MAX_CONCURRENT_PLAYLIST_VIDEO_MATCHES = 2
         private const val MAX_DEEZER_PLAYLIST_CACHE = 32
         private const val MAX_DEEZER_ALBUM_CACHE = 32
         private const val MAX_DEEZER_TRACK_CACHE = 256

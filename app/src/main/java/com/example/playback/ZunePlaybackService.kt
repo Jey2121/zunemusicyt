@@ -170,6 +170,8 @@ class ZunePlaybackService : MediaLibraryService() {
     private var isServiceDestroyed: Boolean = false
     @Volatile
     private var isCastTransferInProgress: Boolean = false
+    @Volatile
+    private var lastDirectSingleStartToken: String? = null
     private var lastAudioOutputState: AudioOutputState = AudioOutputState()
     @Volatile
     private var skipSponsorSegmentsEnabled: Boolean = true
@@ -2405,6 +2407,19 @@ class ZunePlaybackService : MediaLibraryService() {
             val targetPackage = controller.packageName
             val isCastTarget = activePlayer === castPlayer && castPlayer != null
             withContext(Dispatchers.IO) {
+                val skipNetworkResolution = !isCastTarget &&
+                    mediaItems.isNotEmpty() &&
+                    mediaItems.all { item ->
+                        item.mediaMetadata.extras
+                            ?.getBoolean(TrackMediaMapper.EXTRA_SKIP_NETWORK_RESOLUTION, false) == true
+                    }
+                if (skipNetworkResolution) {
+                    val incomingToken = mediaItems.firstOrNull()?.mediaMetadata?.extras
+                        ?.getString(TrackMediaMapper.EXTRA_QUEUE_LOAD_TOKEN)
+                    if (!incomingToken.isNullOrBlank() && incomingToken != lastDirectSingleStartToken) {
+                        return@withContext mutableListOf()
+                    }
+                }
                 val hydrated = mediaItems.mapNotNull { item ->
                     if (item.localConfiguration != null &&
                         !isContextualMediaId(item.mediaId) &&
@@ -2412,6 +2427,9 @@ class ZunePlaybackService : MediaLibraryService() {
                     ) {
                         indexTrackInGlobalCache(item.toTrack())
                         item
+                    } else if (skipNetworkResolution) {
+                        indexTrackInGlobalCache(item.toTrack())
+                        item.toTrack().toMediaItem()
                     } else {
                         resolveMediaItemByIdForPlayback(item, targetPackage)
                     }
@@ -2421,7 +2439,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 }
                 resolvePlayableMediaItems(
                     items = hydrated,
-                    priorityIndex = 0,
+                    priorityIndex = if (skipNetworkResolution) -1 else 0,
                     isCastTargetOverride = isCastTarget
                 )
             }
@@ -2436,6 +2454,7 @@ class ZunePlaybackService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = launchCancellableSetMediaItems {
             val targetPackage = controller.packageName
             if (mediaItems.isEmpty()) {
+                lastDirectSingleStartToken = null
                 return@launchCancellableSetMediaItems MediaSession.MediaItemsWithStartPosition(
                     emptyList(),
                     0,
@@ -2447,6 +2466,72 @@ class ZunePlaybackService : MediaLibraryService() {
             val safeIncomingIndex = startIndex.coerceIn(0, incomingSnapshot.lastIndex)
             val anchorItem = incomingSnapshot.getOrNull(safeIncomingIndex) ?: incomingSnapshot.first()
             val anchorMediaId = anchorItem.mediaId
+            val isDirectSingleStart = !isCastTarget &&
+                incomingSnapshot.size == 1 &&
+                anchorItem.mediaMetadata.extras
+                    ?.getBoolean(TrackMediaMapper.EXTRA_DIRECT_SINGLE_START, false) == true
+            val directLoadToken = if (isDirectSingleStart) {
+                anchorItem.mediaMetadata.extras?.getString(TrackMediaMapper.EXTRA_QUEUE_LOAD_TOKEN)
+            } else {
+                null
+            }
+            lastDirectSingleStartToken = directLoadToken
+
+            // 0. Arranque directo desde la app móvil: reproduce solo la pista elegida sin expandir cola por contexto
+            if (isDirectSingleStart) {
+                val result = withContext(Dispatchers.IO) {
+                    val resolvedItem = if (anchorItem.localConfiguration != null &&
+                        !isContextualMediaId(anchorItem.mediaId) &&
+                        isValidMediaItemMetadata(anchorItem)
+                    ) {
+                        indexTrackInGlobalCache(anchorItem.toTrack())
+                        anchorItem
+                    } else {
+                        resolveMediaItemByIdForPlayback(anchorItem, targetPackage)
+                    } ?: return@withContext MediaSession.MediaItemsWithStartPosition(
+                        emptyList(),
+                        0,
+                        C.TIME_UNSET
+                    )
+                    val resolved = resolvePlayableMediaItems(
+                        items = listOf(resolvedItem),
+                        priorityIndex = 0,
+                        isCastTargetOverride = false
+                    )
+                    val tagged = if (!directLoadToken.isNullOrBlank() && resolved.isNotEmpty()) {
+                        val first = resolved.first()
+                        val updatedExtras = Bundle(first.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+                            putString(TrackMediaMapper.EXTRA_QUEUE_LOAD_TOKEN, directLoadToken)
+                        }
+                        val updatedMeta = first.mediaMetadata.buildUpon().setExtras(updatedExtras).build()
+                        mutableListOf(first.buildUpon().setMediaMetadata(updatedMeta).build()).apply {
+                            if (resolved.size > 1) addAll(resolved.subList(1, resolved.size))
+                        }
+                    } else {
+                        resolved
+                    }
+                    MediaSession.MediaItemsWithStartPosition(
+                        tagged,
+                        0,
+                        startPositionMs.takeIf { it >= 0L } ?: C.TIME_UNSET
+                    )
+                }
+                if (result.mediaItems.isNotEmpty()) {
+                    val incomingCtxType = anchorItem.mediaMetadata.extras?.getString(TrackMediaMapper.EXTRA_CONTEXT_TYPE)
+                    if (!incomingCtxType.isNullOrBlank()) {
+                        updatePlaybackContext(
+                            ActivePlaybackContext(
+                                type = incomingCtxType,
+                                id = anchorItem.mediaMetadata.extras?.getString(TrackMediaMapper.EXTRA_CONTEXT_ID).orEmpty(),
+                                title = anchorItem.mediaMetadata.extras?.getString(TrackMediaMapper.EXTRA_CONTEXT_TITLE).orEmpty()
+                            )
+                        )
+                    } else {
+                        updatePlaybackContext(ActivePlaybackContext(type = CONTEXT_QUEUE, id = NODE_QUEUE, title = "Cola actual"))
+                    }
+                }
+                return@launchCancellableSetMediaItems result
+            }
 
             // 1. Intercepta selección individual de Android Auto (o mediaId contextual/sin metadatos)
             if (incomingSnapshot.size == 1 && anchorMediaId.isNotBlank()) {
