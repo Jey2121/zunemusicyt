@@ -69,6 +69,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -686,10 +687,10 @@ class YouTubeMusicClient @Inject constructor(
     private val newPipeDataClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
             .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
-            .connectTimeout(4_000L, TimeUnit.MILLISECONDS)
-            .readTimeout(4_500L, TimeUnit.MILLISECONDS)
-            .writeTimeout(4_000L, TimeUnit.MILLISECONDS)
-            .callTimeout(5_000L, TimeUnit.MILLISECONDS)
+            .connectTimeout(8_000L, TimeUnit.MILLISECONDS)
+            .readTimeout(10_000L, TimeUnit.MILLISECONDS)
+            .writeTimeout(8_000L, TimeUnit.MILLISECONDS)
+            .callTimeout(10_000L, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -1129,6 +1130,7 @@ class YouTubeMusicClient @Inject constructor(
         if (cleanedQuery.isEmpty()) return@withContext emptyList()
         val callToken = externalCancelToken ?: OkHttpCallCancelToken()
         val resultDeferred = CompletableDeferred<List<Track>>()
+        val startNs = System.nanoTime()
         val workerJob = raceScope.launch {
             try {
                 if (callToken.isCancelled()) {
@@ -1158,7 +1160,14 @@ class YouTubeMusicClient @Inject constructor(
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 resultDeferred.complete(emptyList())
                 throw ce
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (!callToken.isCancelled()) {
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                    Log.w(
+                        DIAG_LOG_TAG,
+                        "NP SearchInfo falló (${elapsedMs}ms): ${summarizeStreamError(t)}"
+                    )
+                }
                 resultDeferred.complete(emptyList())
             }
         }
@@ -1203,10 +1212,13 @@ class YouTubeMusicClient @Inject constructor(
             }
 
             // Carrera concurrente desacoplada en raceScope: retorna al instante al llegar el ganador
+            val raceStartNs = System.nanoTime()
             val winnerDeferred = CompletableDeferred<ResolvedAudioStream?>()
             val remaining = AtomicInteger(2)
             val innerTubeToken = OkHttpCallCancelToken()
             val newPipeToken = externalCancelToken ?: OkHttpCallCancelToken()
+            val innerTubeFailure = AtomicReference<String?>(null)
+            val newPipeFailure = AtomicReference<String?>(null)
 
             fun completeBranch() {
                 if (remaining.decrementAndGet() == 0) {
@@ -1215,29 +1227,46 @@ class YouTubeMusicClient @Inject constructor(
             }
 
             val innerTubeJob = raceScope.launch {
+                val startNs = System.nanoTime()
                 try {
                     if (innerTubeToken.isCancelled()) return@launch
-                    val stream = innerTubeXStreamEngine.extractDirectAudioStream(
+                    val extractResult = innerTubeXStreamEngine.extractDirectAudioStream(
                         videoId = videoId,
                         preferOpus = preferOpus,
                         qualityPreset = qualityPreset,
                         forceAlternateFormat = forceAlternateFormat
-                    ).onFailure { err ->
-                        if (err is kotlinx.coroutines.CancellationException) throw err
-                    }.getOrNull()
+                    )
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                    val err = extractResult.exceptionOrNull()
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    val stream = extractResult.getOrNull()
                     if (stream != null && stream.streamUrl.isNotBlank()) {
                         winnerDeferred.complete(stream)
+                    } else if (!innerTubeToken.isCancelled()) {
+                        val reason = if (err != null) {
+                            "${summarizeStreamError(err)} (${elapsedMs}ms)"
+                        } else {
+                            "stream vacío (${elapsedMs}ms)"
+                        }
+                        innerTubeFailure.set(reason)
+                        Log.w(DIAG_LOG_TAG, "ITX falló [$videoId]: $reason")
                     }
                 } catch (ce: kotlinx.coroutines.CancellationException) {
                     throw ce
-                } catch (_: Throwable) {
-                    // Rama fallida: permite ganar a la otra rama o terminar rápido si ambas fallan
+                } catch (t: Throwable) {
+                    if (!innerTubeToken.isCancelled()) {
+                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                        val reason = "${summarizeStreamError(t)} (${elapsedMs}ms)"
+                        innerTubeFailure.set(reason)
+                        Log.w(DIAG_LOG_TAG, "ITX excepción [$videoId]: $reason")
+                    }
                 } finally {
                     completeBranch()
                 }
             }
 
             val newPipeJob = raceScope.launch {
+                val startNs = System.nanoTime()
                 try {
                     if (newPipeToken.isCancelled()) return@launch
                     val stream = resolveWithNewPipeFallback(
@@ -1248,11 +1277,21 @@ class YouTubeMusicClient @Inject constructor(
                     )
                     if (stream.streamUrl.isNotBlank()) {
                         winnerDeferred.complete(stream)
+                    } else if (!newPipeToken.isCancelled()) {
+                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                        val reason = "stream vacío (${elapsedMs}ms)"
+                        newPipeFailure.set(reason)
+                        Log.w(DIAG_LOG_TAG, "NP falló [$videoId]: $reason")
                     }
                 } catch (ce: kotlinx.coroutines.CancellationException) {
                     throw ce
-                } catch (_: Throwable) {
-                    // Rama fallida: permite ganar a la otra rama o terminar rápido si ambas fallan
+                } catch (t: Throwable) {
+                    if (!newPipeToken.isCancelled()) {
+                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                        val reason = "${summarizeStreamError(t)} (${elapsedMs}ms)"
+                        newPipeFailure.set(reason)
+                        Log.w(DIAG_LOG_TAG, "NP excepción [$videoId]: $reason")
+                    }
                 } finally {
                     completeBranch()
                 }
@@ -1267,7 +1306,14 @@ class YouTubeMusicClient @Inject constructor(
                 newPipeToken.cancelAll()
                 innerTubeJob.cancel()
                 newPipeJob.cancel()
-            } ?: throw IOException("No se pudo resolver stream paralelo para $videoId (límite ${timeoutMs}ms)")
+            } ?: run {
+                val totalMs = (System.nanoTime() - raceStartNs) / 1_000_000L
+                val itxDetail = innerTubeFailure.get() ?: "timeout/sin respuesta"
+                val npDetail = newPipeFailure.get() ?: "timeout/sin respuesta"
+                val diagnostic = "ITX: $itxDetail | NP: $npDetail | ${totalMs}ms"
+                Log.e(DIAG_LOG_TAG, "Fallo stream [$videoId]: $diagnostic")
+                throw IOException(diagnostic)
+            }
 
             // Asegura registro de cabeceras exactas para OkHttpDataSource y descargas offline
             val finalHeaders = resolvedBase.requestHeaders.ifEmpty {
@@ -1317,6 +1363,8 @@ class YouTubeMusicClient @Inject constructor(
     ): ResolvedAudioStream = withContext(ioDispatcher) {
         val callToken = externalCancelToken ?: OkHttpCallCancelToken()
         val infoDeferred = CompletableDeferred<StreamInfo?>()
+        val workerError = AtomicReference<Throwable?>(null)
+        val startNs = System.nanoTime()
         val watchUrl = buildWatchUrl(videoId)
 
         val workerJob = raceScope.launch {
@@ -1333,7 +1381,15 @@ class YouTubeMusicClient @Inject constructor(
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 infoDeferred.complete(null)
                 throw ce
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                workerError.set(t)
+                if (!callToken.isCancelled()) {
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                    Log.w(
+                        DIAG_LOG_TAG,
+                        "NP StreamInfo falló [$videoId] (${elapsedMs}ms): ${summarizeStreamError(t)}"
+                    )
+                }
                 infoDeferred.complete(null)
             }
         }
@@ -1345,7 +1401,14 @@ class YouTubeMusicClient @Inject constructor(
         } finally {
             callToken.cancelAll()
             workerJob.cancel()
-        } ?: throw IOException("Fallo o timeout (${NEWPIPE_FALLBACK_TIMEOUT_MS}ms) en respaldo NewPipe para $videoId")
+        } ?: run {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            val cause = workerError.get()
+            if (cause != null) {
+                throw IOException("${summarizeStreamError(cause)} (${elapsedMs}ms)", cause)
+            }
+            throw IOException("Timeout NewPipe ${NEWPIPE_FALLBACK_TIMEOUT_MS}ms (${elapsedMs}ms)")
+        }
 
         val candidates = buildOrderedStreamCandidates(
             streamInfo = streamInfo,
@@ -1990,11 +2053,60 @@ class YouTubeMusicClient @Inject constructor(
         private val isInitialized = AtomicBoolean(false)
         private val activeNewPipeCancelToken = ThreadLocal<OkHttpCallCancelToken?>()
         private val VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
+        private val URL_SANITIZE_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+        private val SENSITIVE_KV_REGEX = Regex(
+            "(?i)\\b(cookie|set-cookie|authorization|token|sapisid|sapisidhash|sig|signature|visitorData|poToken|api_?key)\\s*[:=]\\s*[^\\s,;&)]+"
+        )
+        private val BEARER_SANITIZE_REGEX = Regex("(?i)\\bBearer\\s+\\S+")
+        private val HTTP_CODE_REGEX = Regex(
+            "(?i)(?:HTTP|status(?:\\s*code)?|response(?:\\s*code)?)\\D{0,6}([1-5]\\d{2})"
+        )
+        private const val DIAG_LOG_TAG = "ZuneStreamDiag"
+
+        fun summarizeStreamError(error: Throwable?): String {
+            if (error == null) return "sin detalle"
+            val className = error.javaClass.simpleName.ifBlank { "Error" }
+            val httpCode = extractHttpStatusCode(error)
+            val rawMessage = error.message
+                ?.replace(URL_SANITIZE_REGEX, "[url]")
+                ?.replace(BEARER_SANITIZE_REGEX, "Bearer [redacted]")
+                ?.replace(SENSITIVE_KV_REGEX, "$1=[redacted]")
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                ?.take(120)
+                .orEmpty()
+            val codePart = httpCode?.let { "HTTP $it" }
+            return listOfNotNull(className, codePart, rawMessage.takeIf { it.isNotBlank() })
+                .joinToString(" | ")
+        }
+
+        private fun extractHttpStatusCode(error: Throwable): Int? {
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && depth < 8) {
+                val byField = runCatching {
+                    val m = current.javaClass.methods.firstOrNull {
+                        it.parameterCount == 0 && (it.name == "getResponseCode" || it.name == "getStatusCode")
+                    }
+                    m?.invoke(current) as? Int
+                }.getOrNull()
+                if (byField != null && byField in 100..599) return byField
+                val msg = current.message
+                if (!msg.isNullOrBlank()) {
+                    HTTP_CODE_REGEX.find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { code ->
+                        if (code in 100..599) return code
+                    }
+                }
+                current = current.cause
+                depth++
+            }
+            return null
+        }
 
         private const val DEFAULT_SEARCH_LIMIT = 25
         private const val MAX_CANDIDATE_PROBES = 2
-        private const val PARALLEL_STREAM_RACE_TIMEOUT_MS = 3_000L
-        private const val NEWPIPE_FALLBACK_TIMEOUT_MS = 2_800L
+        private const val PARALLEL_STREAM_RACE_TIMEOUT_MS = 12_000L
+        private const val NEWPIPE_FALLBACK_TIMEOUT_MS = 11_000L
         private const val DEFAULT_FALLBACK_RANGE_CHUNK_BYTES = 1_048_576L
         private const val MIN_SPONSOR_SEGMENT_MS = 1_000L
         private const val SEGMENT_MERGE_GAP_MS = 500L

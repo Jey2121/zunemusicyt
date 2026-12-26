@@ -3,6 +3,7 @@ package com.example.playback
 import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
@@ -12,6 +13,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import com.example.data.remote.ytmusic.YouTubeMusicClient
 import com.example.domain.model.Track
 import com.example.playback.TrackMediaMapper.toMediaItem
 import com.example.playback.TrackMediaMapper.toTrack
@@ -206,6 +208,7 @@ class ZunePlayerController @Inject constructor(
         progressiveItemsDispatched = false
         bufferingWatchdogJob?.cancel()
         lastFailedOrTimedOutTrackId = null
+        playbackCache.clearStreamDiagnostic(track.id, track.videoId)
 
         _playbackState.update { state ->
             state.copy(
@@ -677,13 +680,17 @@ class ZunePlayerController @Inject constructor(
 
         override fun onPlayerError(error: PlaybackException) {
             bufferingWatchdogJob?.cancel()
-            val failedTrackId = _playbackState.value.currentTrack?.id
+            val currentTrack = _playbackState.value.currentTrack
+            val failedTrackId = currentTrack?.id
             lastFailedOrTimedOutTrackId = failedTrackId
+            val diagnostic = playbackCache.getStreamDiagnostic(currentTrack?.id, currentTrack?.videoId)
+                ?: YouTubeMusicClient.summarizeStreamError(error)
+            Log.e("ZuneStreamDiag", "onPlayerError [${currentTrack?.title}]: $diagnostic")
             _playbackState.update { state ->
                 state.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    playbackError = DEFAULT_PLAYBACK_ERROR_MESSAGE
+                    playbackError = diagnostic
                 )
             }
         }
@@ -697,13 +704,18 @@ class ZunePlayerController @Inject constructor(
             val controller = mediaController
             if (state.currentTrack?.id == trackId && state.isBuffering && !state.isPlaying) {
                 lastFailedOrTimedOutTrackId = trackId
+                val diagnostic = playbackCache.getStreamDiagnostic(
+                    state.currentTrack?.id,
+                    state.currentTrack?.videoId
+                ) ?: "Timeout buffering (${BUFFERING_WATCHDOG_TIMEOUT_MS}ms)"
+                Log.e("ZuneStreamDiag", "Watchdog [${state.currentTrack?.title}]: $diagnostic")
                 controller?.stop()
                 _playbackState.update { current ->
                     if (current.currentTrack?.id == trackId && current.isBuffering && !current.isPlaying) {
                         current.copy(
                             isBuffering = false,
                             isPlaying = false,
-                            playbackError = DEFAULT_PLAYBACK_ERROR_MESSAGE
+                            playbackError = diagnostic
                         )
                     } else {
                         current
@@ -843,9 +855,9 @@ class ZunePlayerController @Inject constructor(
     }
 
     companion object {
-        private const val BUFFERING_WATCHDOG_TIMEOUT_MS = 5_500L
+        private const val BUFFERING_WATCHDOG_TIMEOUT_MS = 20_000L
         private const val ANCHOR_READY_TIMEOUT_MS = 10_000L
-        private const val SKIP_NOTICE_DISPLAY_MS = 3_500L
+        private const val SKIP_NOTICE_DISPLAY_MS = 12_000L
         private const val DEFAULT_PLAYBACK_ERROR_MESSAGE = "No se pudo cargar esta pista"
     }
 }

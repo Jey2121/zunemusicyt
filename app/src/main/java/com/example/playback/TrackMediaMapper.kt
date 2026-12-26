@@ -288,6 +288,7 @@ class ZunePlaybackCache @Inject constructor() {
     private val resolvedStreams = BoundedLruCache<String, ResolvedAudioStream>(MAX_RESOLVED_STREAMS)
     private val deezerToYouTubeVideoIds = BoundedLruCache<String, String>(MAX_MAPPED_VIDEO_IDS)
     private val signatureToYouTubeVideoIds = BoundedLruCache<String, String>(MAX_MAPPED_VIDEO_IDS)
+    private val streamDiagnostics = BoundedLruCache<String, String>(MAX_RESOLVED_STREAMS)
     private val _recentTracks = MutableStateFlow<List<Track>>(emptyList())
     val recentTracks: StateFlow<List<Track>> = _recentTracks.asStateFlow()
     private val _playbackNotice = MutableSharedFlow<String>(
@@ -299,6 +300,33 @@ class ZunePlaybackCache @Inject constructor() {
     fun emitPlaybackNotice(message: String) {
         if (message.isNotBlank()) {
             _playbackNotice.tryEmit(message)
+        }
+    }
+
+    fun recordStreamDiagnostic(key: String, diagnostic: String) {
+        val cleanKey = key.trim()
+        val cleanDiag = diagnostic.trim()
+        if (cleanKey.isNotEmpty() && cleanDiag.isNotEmpty()) {
+            streamDiagnostics[cleanKey] = cleanDiag
+        }
+    }
+
+    fun getStreamDiagnostic(vararg keys: String?): String? {
+        for (key in keys) {
+            val clean = key?.trim().orEmpty()
+            if (clean.isNotEmpty()) {
+                streamDiagnostics[clean]?.let { return it }
+            }
+        }
+        return null
+    }
+
+    fun clearStreamDiagnostic(vararg keys: String?) {
+        for (key in keys) {
+            val clean = key?.trim().orEmpty()
+            if (clean.isNotEmpty()) {
+                streamDiagnostics.remove(clean)
+            }
         }
     }
 

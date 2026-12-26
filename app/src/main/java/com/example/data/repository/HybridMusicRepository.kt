@@ -3389,8 +3389,8 @@ class HybridMusicRepository @Inject constructor(
             ?: "$cleanArtist - $cleanTitle"
         val officialAudioQuery = "$baseQuery Official Audio"
 
-        // Carrera desacoplada en repositoryRaceScope: devuelve el primer stream válido de inmediato
-        // sin esperar a ramas bloqueadas y cancela las llamadas OkHttp perdedoras al instante.
+        val raceStartNs = System.nanoTime()
+        val tierFailures = ConcurrentHashMap<String, String>()
         val winnerDeferred = CompletableDeferred<Pair<Track, ResolvedAudioStream>?>()
         val remainingBranches = AtomicInteger(3)
         val tier1StreamToken = YouTubeMusicClient.OkHttpCallCancelToken()
@@ -3405,9 +3405,11 @@ class HybridMusicRepository @Inject constructor(
         }
 
         suspend fun runTierBranch(
+            tierLabel: String,
             streamCancelToken: YouTubeMusicClient.OkHttpCallCancelToken,
             searchCandidates: suspend () -> List<Track>
         ) {
+            val branchStartNs = System.nanoTime()
             try {
                 if (streamCancelToken.isCancelled()) return
                 val candidates = searchCandidates().filter { cand ->
@@ -3419,26 +3421,51 @@ class HybridMusicRepository @Inject constructor(
                 val matched = selectBestYouTubeMatch(
                     sourceTrack = track,
                     candidates = candidates
-                ) ?: return
+                ) ?: run {
+                    if (!streamCancelToken.isCancelled()) {
+                        val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
+                        val reason = "sin match (${candidates.size} cand, ${ms}ms)"
+                        tierFailures[tierLabel] = reason
+                        Log.w("ZuneStreamDiag", "$tierLabel [${track.title}]: $reason")
+                    }
+                    return
+                }
                 val matchedVideoId = matched.videoId?.trim()
                     ?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
-                    ?: return
+                    ?: run {
+                        if (!streamCancelToken.isCancelled()) {
+                            tierFailures[tierLabel] = "videoId inválido"
+                        }
+                        return
+                    }
                 if (streamCancelToken.isCancelled()) return
 
-                val stream = youTubeMusicClient.resolveDirectAudioStream(
+                val streamResult = youTubeMusicClient.resolveDirectAudioStream(
                     videoIdOrUrl = matchedVideoId,
                     preferOpus = preferOpus,
                     includeSponsorSegments = false,
                     qualityPreset = qualityPreset,
                     timeoutMs = timeoutMs,
                     externalCancelToken = streamCancelToken
-                ).onFailure { err ->
-                    if (err is CancellationException) throw err
-                }.getOrNull() ?: return
+                )
+                val streamErr = streamResult.exceptionOrNull()
+                if (streamErr is CancellationException) throw streamErr
+                val stream = streamResult.getOrNull() ?: run {
+                    if (!streamCancelToken.isCancelled()) {
+                        val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
+                        val reason = "${YouTubeMusicClient.summarizeStreamError(streamErr)} (${ms}ms)"
+                        tierFailures[tierLabel] = reason
+                        Log.w("ZuneStreamDiag", "$tierLabel [$matchedVideoId]: $reason")
+                    }
+                    return
+                }
 
                 if (stream.streamUrl.isBlank() ||
                     TrackMediaMapper.isBlockedDeezerPreviewUrl(stream.streamUrl)
                 ) {
+                    if (!streamCancelToken.isCancelled()) {
+                        tierFailures[tierLabel] = "URL vacía o bloqueada"
+                    }
                     return
                 }
 
@@ -3466,8 +3493,13 @@ class HybridMusicRepository @Inject constructor(
                 winnerDeferred.complete(resolvedTrack to stream)
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Throwable) {
-                // Rama descartada sin afectar a las demás ramas concurrentes
+            } catch (t: Throwable) {
+                if (!streamCancelToken.isCancelled()) {
+                    val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
+                    val reason = "${YouTubeMusicClient.summarizeStreamError(t)} (${ms}ms)"
+                    tierFailures[tierLabel] = reason
+                    Log.w("ZuneStreamDiag", "$tierLabel excepción [${track.title}]: $reason")
+                }
             } finally {
                 markBranchComplete()
             }
@@ -3475,7 +3507,7 @@ class HybridMusicRepository @Inject constructor(
 
         // Lanza simultáneamente los 3 niveles en paralelo sobre repositoryRaceScope (Dispatchers.IO)
         val tier1AlbumJob = repositoryRaceScope.launch {
-            runTierBranch(streamCancelToken = tier1StreamToken) {
+            runTierBranch(tierLabel = "T1", streamCancelToken = tier1StreamToken) {
                 youTubeMusicClient.searchTier1AlbumSongs(
                     query = albumQuery,
                     limit = STRICT_MATCH_SEARCH_LIMIT
@@ -3483,7 +3515,7 @@ class HybridMusicRepository @Inject constructor(
             }
         }
         val tier2OfficialAudioJob = repositoryRaceScope.launch {
-            runTierBranch(streamCancelToken = tier2StreamToken) {
+            runTierBranch(tierLabel = "T2", streamCancelToken = tier2StreamToken) {
                 youTubeMusicClient.searchTier2OfficialAudio(
                     query = officialAudioQuery,
                     limit = STRICT_MATCH_SEARCH_LIMIT
@@ -3491,7 +3523,7 @@ class HybridMusicRepository @Inject constructor(
             }
         }
         val tier3PublicYouTubeJob = repositoryRaceScope.launch {
-            runTierBranch(streamCancelToken = tier3StreamToken) {
+            runTierBranch(tierLabel = "T3", streamCancelToken = tier3StreamToken) {
                 youTubeMusicClient.searchTier3PublicYouTube(
                     query = baseQuery,
                     limit = STRICT_MATCH_SEARCH_LIMIT,
@@ -3521,9 +3553,13 @@ class HybridMusicRepository @Inject constructor(
             cacheMappedVideoId(sourceTrack = track, effectiveTrack = resolvedTrack, videoId = stream.videoId)
             Result.success(winner)
         } else {
-            Result.failure(
-                IllegalStateException("No se pudo cargar esta pista en ${timeoutMs}ms: ${track.title}")
-            )
+            val totalMs = (System.nanoTime() - raceStartNs) / 1_000_000L
+            val summary = listOf("T1", "T2", "T3").mapNotNull { label ->
+                tierFailures[label]?.let { "$label: $it" }
+            }.joinToString(" ; ").ifBlank { "timeout/sin respuesta" }
+            val diag = "$summary | ${totalMs}ms"
+            Log.e("ZuneStreamDiag", "Carrera fallida [${track.title}]: $diag")
+            Result.failure(IllegalStateException(diag))
         }
     }
 
@@ -4233,7 +4269,7 @@ class HybridMusicRepository @Inject constructor(
     companion object {
         private val YOUTUBE_VIDEO_ID_PATTERN = Regex("^[A-Za-z0-9_-]{11}$")
         private const val STRICT_MATCH_SEARCH_LIMIT = 12
-        private const val PARALLEL_RESOLUTION_TIMEOUT_MS = 3_000L
+        private const val PARALLEL_RESOLUTION_TIMEOUT_MS = 12_000L
         private const val LOCAL_MATCH_CACHE_TTL_MS = 30_000L
         private const val OFFLINE_AUDIO_DIR = "zune_offline_audio"
         private const val HOME_FEED_SNAPSHOT_FILE = "zune_home_feed_snapshot_v1.json"

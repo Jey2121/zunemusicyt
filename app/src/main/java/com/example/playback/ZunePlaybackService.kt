@@ -1080,13 +1080,18 @@ class ZunePlaybackService : MediaLibraryService() {
         } else {
             BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS
         }
+        val resolveStartNs = System.nanoTime()
         return try {
+            var failureReason: String? = null
             val resolved = runBlocking(Dispatchers.IO) {
                 withTimeoutOrNull(timeoutMs) {
                     if (isServiceDestroyed) return@withTimeoutOrNull null
                     val prefs = preferencesDataStore.preferencesFlow.first()
                     val resolvedStream = if (forceRefresh) {
-                        if (prefs.isOfflineMode) return@withTimeoutOrNull null
+                        if (prefs.isOfflineMode) {
+                            failureReason = "modo sin conexión activo"
+                            return@withTimeoutOrNull null
+                        }
                         youTubeMusicClient.refreshExpiredAudioStream(
                             videoIdOrUrl = videoId,
                             preferOpus = prefs.preferOpusAudio,
@@ -1094,6 +1099,7 @@ class ZunePlaybackService : MediaLibraryService() {
                             qualityPreset = prefs.audioQuality
                         ).onFailure { err ->
                             if (err is CancellationException) throw err
+                            failureReason = YouTubeMusicClient.summarizeStreamError(err)
                         }.getOrNull()
                     } else {
                         val lookupTrack = Track(
@@ -1114,11 +1120,13 @@ class ZunePlaybackService : MediaLibraryService() {
                             isPrioritySelection = false
                         ).onFailure { err ->
                             if (err is CancellationException) throw err
+                            failureReason = YouTubeMusicClient.summarizeStreamError(err)
                         }.getOrNull()?.second
                     }
 
                     if (resolvedStream != null && resolvedStream.streamUrl.isNotBlank()) {
                         recentFailedResolutionAtMs.remove(videoId)
+                        playbackCache.clearStreamDiagnostic(videoId)
                         playbackCache.putStream(resolvedStream)
                         if (resolvedStream.sponsorSegments.isNotEmpty()) {
                             activeSponsorSegmentsByVideoId[videoId] = resolvedStream.sponsorSegments
@@ -1127,18 +1135,27 @@ class ZunePlaybackService : MediaLibraryService() {
                     resolvedStream
                 }
             }
-            if ((resolved == null || resolved.streamUrl.isBlank()) && !forceRefresh) {
-                // Registra también timeouts de withTimeoutOrNull para evitar reintentos en bucle
-                recentFailedResolutionAtMs[videoId] = SystemClock.elapsedRealtime()
+            if (resolved == null || resolved.streamUrl.isBlank()) {
+                val elapsedMs = (System.nanoTime() - resolveStartNs) / 1_000_000L
+                val diag = "${failureReason ?: "timeout ${timeoutMs}ms"} (${elapsedMs}ms)"
+                playbackCache.recordStreamDiagnostic(videoId, diag)
+                Log.e(SERVICE_LOG_TAG, "Fallo stream bloqueante [$videoId]: $diag")
+                if (!forceRefresh) {
+                    // Registra también timeouts de withTimeoutOrNull para evitar reintentos en bucle
+                    recentFailedResolutionAtMs[videoId] = SystemClock.elapsedRealtime()
+                }
             }
             resolved
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            val elapsedMs = (System.nanoTime() - resolveStartNs) / 1_000_000L
+            val diag = "${YouTubeMusicClient.summarizeStreamError(e)} (${elapsedMs}ms)"
+            playbackCache.recordStreamDiagnostic(videoId, diag)
             if (!forceRefresh) {
                 recentFailedResolutionAtMs[videoId] = SystemClock.elapsedRealtime()
             }
-            Log.w(SERVICE_LOG_TAG, "Fallo en resolución bloqueante para $videoId: ${e.message}")
+            Log.e(SERVICE_LOG_TAG, "Excepción resolución bloqueante [$videoId]: $diag")
             null
         }
     }
@@ -1185,7 +1202,8 @@ class ZunePlaybackService : MediaLibraryService() {
                     videoId = cachedVideoId
                 )
 
-                // Carrera concurrente en paralelo (3 niveles) con techo máximo de 3000 ms
+                val lookupStartNs = System.nanoTime()
+                var failureReason: String? = null
                 val validStream = withTimeoutOrNull(BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS) {
                     if (isServiceDestroyed) return@withTimeoutOrNull null
                     repository.resolveStreamForPlayback(
@@ -1196,6 +1214,7 @@ class ZunePlaybackService : MediaLibraryService() {
                         isPrioritySelection = false
                     ).onFailure { err ->
                         if (err is CancellationException) throw err
+                        failureReason = YouTubeMusicClient.summarizeStreamError(err)
                     }.getOrNull()?.second
                 }?.takeIf {
                     it.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedDeezerPreviewUrl(it.streamUrl)
@@ -1203,6 +1222,7 @@ class ZunePlaybackService : MediaLibraryService() {
 
                 if (validStream != null) {
                     recentFailedResolutionAtMs.remove(lookup.trackId)
+                    playbackCache.clearStreamDiagnostic(lookup.trackId, validStream.videoId)
                     if (!validStream.streamUrl.startsWith("file://") && !validStream.streamUrl.startsWith("content://")) {
                         playbackCache.putMappedYouTubeVideoId(
                             catalogTrackId = lookup.trackId,
@@ -1215,6 +1235,12 @@ class ZunePlaybackService : MediaLibraryService() {
                     if (validStream.sponsorSegments.isNotEmpty()) {
                         activeSponsorSegmentsByVideoId[validStream.videoId] = validStream.sponsorSegments
                     }
+                } else {
+                    val elapsedMs = (System.nanoTime() - lookupStartNs) / 1_000_000L
+                    val diag = "${failureReason ?: "timeout ${BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS}ms"} (${elapsedMs}ms)"
+                    playbackCache.recordStreamDiagnostic(lookup.trackId, diag)
+                    cachedVideoId?.let { playbackCache.recordStreamDiagnostic(it, diag) }
+                    Log.e(SERVICE_LOG_TAG, "Fallo resolución catálogo [${lookup.trackId}]: $diag")
                 }
                 validStream
             }
@@ -1225,8 +1251,10 @@ class ZunePlaybackService : MediaLibraryService() {
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            val diag = YouTubeMusicClient.summarizeStreamError(e)
+            playbackCache.recordStreamDiagnostic(lookup.trackId, diag)
             recentFailedResolutionAtMs[lookup.trackId] = SystemClock.elapsedRealtime()
-            Log.w(SERVICE_LOG_TAG, "Fallo en resolución bloqueante Deezer/Spotify ${lookup.trackId}: ${e.message}")
+            Log.e(SERVICE_LOG_TAG, "Excepción resolución catálogo [${lookup.trackId}]: $diag")
             null
         }
     }
@@ -1692,9 +1720,11 @@ class ZunePlaybackService : MediaLibraryService() {
      * avanzar ni saltar a la siguiente pista de la playlist.
      */
     private fun handleUnavailableTrackNoSkip(player: ExoPlayer, failedTrack: Track) {
-        Log.w(SERVICE_LOG_TAG, "No se pudo cargar la pista (${failedTrack.title}); deteniendo sin saltar")
+        val diagnostic = playbackCache.getStreamDiagnostic(failedTrack.id, failedTrack.videoId)
+            ?: UNAVAILABLE_TRACK_MESSAGE
+        Log.e(SERVICE_LOG_TAG, "No se pudo cargar (${failedTrack.title}): $diagnostic")
         player.stop()
-        playbackCache.emitPlaybackNotice(UNAVAILABLE_TRACK_MESSAGE)
+        playbackCache.emitPlaybackNotice(diagnostic)
     }
 
     /**
@@ -2093,8 +2123,8 @@ class ZunePlaybackService : MediaLibraryService() {
                         resolvedMimeType = cached.mimeType
                     )
                 } else if (index == priorityIndex) {
-                    // Carrera concurrente en paralelo (3 niveles) con techo máximo de 3000 ms
-                    // antes de prepare()+play(); si ninguna rama responde, no salta la pista.
+                    val startNs = System.nanoTime()
+                    var failureReason: String? = null
                     val primaryResolved = withTimeoutOrNull(BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS) {
                         repository.resolveStreamForPlayback(
                             track = effectiveTrack,
@@ -2104,12 +2134,22 @@ class ZunePlaybackService : MediaLibraryService() {
                         )
                     }
                     val finalPair = primaryResolved
-                        ?.onFailure { err -> if (err is CancellationException) throw err }
+                        ?.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            failureReason = YouTubeMusicClient.summarizeStreamError(err)
+                        }
                         ?.getOrNull()
                         ?.takeIf { (_, stream) ->
                             stream.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedDeezerPreviewUrl(stream.streamUrl)
                         }
                     if (finalPair == null) {
+                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                        val diag = "${failureReason ?: "timeout ${BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS}ms"} (${elapsedMs}ms)"
+                        playbackCache.recordStreamDiagnostic(effectiveTrack.id, diag)
+                        effectiveTrack.videoId?.takeIf { it.isNotBlank() }?.let { vid ->
+                            playbackCache.recordStreamDiagnostic(vid, diag)
+                        }
+                        Log.e(SERVICE_LOG_TAG, "Fallo resolución prioritaria [${effectiveTrack.title}]: $diag")
                         val now = SystemClock.elapsedRealtime()
                         recentFailedResolutionAtMs[effectiveTrack.id] = now
                         effectiveTrack.videoId?.takeIf { it.isNotBlank() }?.let { vid ->
@@ -2122,6 +2162,7 @@ class ZunePlaybackService : MediaLibraryService() {
                         val (enrichedTrack, stream) = finalPair
                         recentFailedResolutionAtMs.remove(effectiveTrack.id)
                         recentFailedResolutionAtMs.remove(stream.videoId)
+                        playbackCache.clearStreamDiagnostic(effectiveTrack.id, stream.videoId)
                         if ((effectiveTrack.isDeezerCatalog || effectiveTrack.isSpotifyCatalog) &&
                             !stream.streamUrl.startsWith("file://") &&
                             !stream.streamUrl.startsWith("content://")
@@ -5355,8 +5396,8 @@ class ZunePlaybackService : MediaLibraryService() {
         private const val UNAVAILABLE_TRACK_MESSAGE = "No se pudo cargar esta pista"
         private const val FAILED_RESOLUTION_COOLDOWN_MS = 15_000L
         private const val IN_STREAM_REFRESH_GUARD_MS = 10_000L
-        private const val BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS = 3_000L
-        private const val BLOCKING_REFRESH_RESOLUTION_TIMEOUT_MS = 3_000L
+        private const val BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS = 12_000L
+        private const val BLOCKING_REFRESH_RESOLUTION_TIMEOUT_MS = 12_000L
         private const val SERVICE_LOG_TAG = "ZunePlaybackService"
 
         private const val MIN_AUDIO_BUFFER_MS = 30_000
