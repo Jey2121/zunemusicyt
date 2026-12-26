@@ -310,6 +310,55 @@ interface FollowedArtistDao {
     )
 }
 
+/**
+ * Mapeo persistente mínimo entre claves de catálogo / firma normalizada y `videoId` de YouTube Music.
+ * No almacena audio, imágenes ni URLs de stream.
+ */
+@Entity(tableName = "video_id_mapping")
+data class VideoIdMappingEntity(
+    @PrimaryKey val key: String,
+    val videoId: String,
+    val lastUsedAt: Long
+)
+
+@Dao
+interface VideoIdMappingDao {
+    @Query("SELECT * FROM video_id_mapping WHERE `key` IN (:keys) ORDER BY lastUsedAt DESC LIMIT 1")
+    suspend fun getLatestByKeys(keys: List<String>): VideoIdMappingEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<VideoIdMappingEntity>)
+
+    @Query("UPDATE video_id_mapping SET lastUsedAt = :lastUsedAt WHERE `key` IN (:keys)")
+    suspend fun touchKeys(keys: List<String>, lastUsedAt: Long)
+
+    @Query("DELETE FROM video_id_mapping WHERE `key` IN (:keys)")
+    suspend fun deleteByKeys(keys: List<String>)
+
+    @Query(
+        """
+        DELETE FROM video_id_mapping
+        WHERE `key` NOT IN (
+            SELECT `key` FROM video_id_mapping
+            ORDER BY lastUsedAt DESC
+            LIMIT :maxRows
+        )
+        """
+    )
+    suspend fun pruneToMaxRows(maxRows: Int)
+
+    @Transaction
+    suspend fun upsertAndPrune(entities: List<VideoIdMappingEntity>, maxRows: Int = MAX_ROWS) {
+        if (entities.isEmpty()) return
+        upsertAll(entities)
+        pruneToMaxRows(maxRows)
+    }
+
+    companion object {
+        const val MAX_ROWS = 1_000
+    }
+}
+
 @Database(
     entities = [
         PlaylistEntity::class,
@@ -317,9 +366,10 @@ interface FollowedArtistDao {
         DownloadedTrackEntity::class,
         RecentlyPlayedEntity::class,
         LyricsCacheEntity::class,
-        FollowedArtistEntity::class
+        FollowedArtistEntity::class,
+        VideoIdMappingEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class ZuneDatabase : RoomDatabase() {
@@ -328,6 +378,7 @@ abstract class ZuneDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun lyricsCacheDao(): LyricsCacheDao
     abstract fun followedArtistDao(): FollowedArtistDao
+    abstract fun videoIdMappingDao(): VideoIdMappingDao
 
     companion object {
         const val SHARED_ACCOUNT_KEY = "shared"
@@ -360,6 +411,21 @@ abstract class ZuneDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE recently_played_history ADD COLUMN likedAtEpochMs INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("UPDATE recently_played_history SET likedAtEpochMs = playedAtEpochMs WHERE isFavorite = 1 AND playedAtEpochMs > 0")
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `video_id_mapping` (
+                        `key` TEXT NOT NULL,
+                        `videoId` TEXT NOT NULL,
+                        `lastUsedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`key`)
+                    )
+                    """.trimIndent()
+                )
             }
         }
     }
