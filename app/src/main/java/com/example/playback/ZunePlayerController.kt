@@ -67,6 +67,7 @@ class ZunePlayerController @Inject constructor(
     private var progressTickerJob: Job? = null
     private var secondaryRecordJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
+    private var bufferingWatchdogTrackId: String? = null
     private var queueLoadJob: Job? = null
     private val queueLoadCounter = AtomicLong(0L)
     @Volatile
@@ -210,6 +211,7 @@ class ZunePlayerController @Inject constructor(
         activeProgressiveExpectedSize = 0
         progressiveItemsDispatched = false
         bufferingWatchdogJob?.cancel()
+        bufferingWatchdogTrackId = null
         transientNoticeJob?.cancel()
         activeSkipNotice = null
         lastFailedOrTimedOutTrackId = null
@@ -395,6 +397,7 @@ class ZunePlayerController @Inject constructor(
                 controller.playbackState == Player.STATE_BUFFERING -> {
                     // Permite cancelar una carga atascada tocando el botón Play/Pause
                     bufferingWatchdogJob?.cancel()
+                    bufferingWatchdogTrackId = null
                     lastFailedOrTimedOutTrackId = activeTrack.id
                     controller.stop()
                     _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
@@ -605,6 +608,7 @@ class ZunePlayerController @Inject constructor(
         progressiveItemsDispatched = false
         progressTickerJob?.cancel()
         bufferingWatchdogJob?.cancel()
+        bufferingWatchdogTrackId = null
         lastFailedOrTimedOutTrackId = null
         mediaController?.let { controller ->
             controller.stop()
@@ -627,6 +631,7 @@ class ZunePlayerController @Inject constructor(
         progressTickerJob?.cancel()
         secondaryRecordJob?.cancel()
         bufferingWatchdogJob?.cancel()
+        bufferingWatchdogTrackId = null
         pendingCommand = null
         mediaController?.removeListener(controllerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -722,6 +727,7 @@ class ZunePlayerController @Inject constructor(
 
     private fun startBufferingWatchdog(trackId: String) {
         bufferingWatchdogJob?.cancel()
+        bufferingWatchdogTrackId = trackId
         bufferingWatchdogJob = controllerScope.launch {
             delay(BUFFERING_WATCHDOG_TIMEOUT_MS)
             val state = _playbackState.value
@@ -764,6 +770,9 @@ class ZunePlayerController @Inject constructor(
                             controller.seekToNextMediaItem()
                             controller.prepare()
                             controller.play()
+                            if (nextTrack != null && bufferingWatchdogTrackId != nextTrack.id) {
+                                startBufferingWatchdog(nextTrack.id)
+                            }
                             return@launch
                         }
                         ZunePlaybackCache.AutoSkipDecision.AlreadyHandled -> {
@@ -801,18 +810,21 @@ class ZunePlayerController @Inject constructor(
                     "Sin auto-skip (watchdog) [${currentTrack.title}] (hasNext=$hasNext, online=$hasInternet, playWhenReady=$notPaused)"
                 )
                 lastFailedOrTimedOutTrackId = trackId
+                bufferingWatchdogTrackId = null
                 controller?.stop()
                 _playbackState.update { current ->
                     if (current.currentTrack?.id == trackId && current.isBuffering && !current.isPlaying) {
                         current.copy(
                             isBuffering = false,
                             isPlaying = false,
-                            playbackError = diagnostic
+                            playbackError = null
                         )
                     } else {
                         current
                     }
                 }
+            } else if (bufferingWatchdogTrackId == trackId) {
+                bufferingWatchdogTrackId = null
             }
         }
     }
@@ -870,7 +882,10 @@ class ZunePlayerController @Inject constructor(
             controller.playerError == null
         if (!isBufferingNow || controller.isPlaying) {
             bufferingWatchdogJob?.cancel()
-        } else if (activeTrack != null && bufferingWatchdogJob?.isActive != true) {
+            bufferingWatchdogTrackId = null
+        } else if (activeTrack != null &&
+            (bufferingWatchdogJob?.isActive != true || bufferingWatchdogTrackId != activeTrack.id)
+        ) {
             startBufferingWatchdog(activeTrack.id)
         }
 

@@ -1857,7 +1857,6 @@ class ZunePlaybackService : MediaLibraryService() {
             "Sin auto-skip [${failedTrack.title}] (hasNext=$hasNext, online=$hasInternet, playWhenReady=$notPaused)"
         )
         player.stop()
-        playbackCache.emitPlaybackNotice(diagnostic)
     }
 
     /**
