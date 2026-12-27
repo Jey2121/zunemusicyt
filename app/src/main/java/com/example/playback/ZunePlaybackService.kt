@@ -161,6 +161,10 @@ class ZunePlaybackService : MediaLibraryService() {
     private val recentForceRefreshAtMs = BoundedLruCache<String, Long>(MAX_PLAYBACK_GUARD_CACHE)
     private var activeSponsorVideoId: String? = null
     private var activeSponsorMediaId: String? = null
+    @Volatile
+    private var activeCurrentMediaId: String? = null
+    @Volatile
+    private var activeCurrentVideoId: String? = null
     private var lastSkippedSegmentKey: String? = null
     private var lastSkipElapsedMs: Long = 0L
     private var lastPrefetchedNextIndex: Int = C.INDEX_UNSET
@@ -930,6 +934,9 @@ class ZunePlaybackService : MediaLibraryService() {
         cancelScheduledSponsorMessages()
         activeSponsorMediaId = null
         activeSponsorVideoId = null
+        activeCurrentMediaId = null
+        activeCurrentVideoId = null
+        repository.setPlaybackActiveForBackgroundMatching(false)
         lastPrefetchedNextIndex = C.INDEX_UNSET
         clearAllVolatileServiceCaches()
         fftAudioProcessor.resetLevels()
@@ -1138,8 +1145,14 @@ class ZunePlaybackService : MediaLibraryService() {
             if (resolved == null || resolved.streamUrl.isBlank()) {
                 val elapsedMs = (System.nanoTime() - resolveStartNs) / 1_000_000L
                 val diag = "${failureReason ?: "timeout ${timeoutMs}ms"} (${elapsedMs}ms)"
-                playbackCache.recordStreamDiagnostic(videoId, diag)
-                Log.e(SERVICE_LOG_TAG, "Fallo stream bloqueante [$videoId]: $diag")
+                val isActiveItem = forceRefresh || matchesActiveCurrentItem(trackId = null, videoId = videoId)
+                if (isActiveItem) {
+                    playbackCache.recordStreamDiagnostic(videoId, diag)
+                }
+                Log.e(
+                    SERVICE_LOG_TAG,
+                    "Fallo stream bloqueante [$videoId, active=$isActiveItem]: $diag"
+                )
                 if (!forceRefresh) {
                     // Registra también timeouts de withTimeoutOrNull para evitar reintentos en bucle
                     recentFailedResolutionAtMs[videoId] = SystemClock.elapsedRealtime()
@@ -1151,11 +1164,17 @@ class ZunePlaybackService : MediaLibraryService() {
         } catch (e: Exception) {
             val elapsedMs = (System.nanoTime() - resolveStartNs) / 1_000_000L
             val diag = "${YouTubeMusicClient.summarizeStreamError(e)} (${elapsedMs}ms)"
-            playbackCache.recordStreamDiagnostic(videoId, diag)
+            val isActiveItem = forceRefresh || matchesActiveCurrentItem(trackId = null, videoId = videoId)
+            if (isActiveItem) {
+                playbackCache.recordStreamDiagnostic(videoId, diag)
+            }
             if (!forceRefresh) {
                 recentFailedResolutionAtMs[videoId] = SystemClock.elapsedRealtime()
             }
-            Log.e(SERVICE_LOG_TAG, "Excepción resolución bloqueante [$videoId]: $diag")
+            Log.e(
+                SERVICE_LOG_TAG,
+                "Excepción resolución bloqueante [$videoId, active=$isActiveItem]: $diag"
+            )
             null
         }
     }
@@ -1238,9 +1257,15 @@ class ZunePlaybackService : MediaLibraryService() {
                 } else {
                     val elapsedMs = (System.nanoTime() - lookupStartNs) / 1_000_000L
                     val diag = "${failureReason ?: "timeout ${BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS}ms"} (${elapsedMs}ms)"
-                    playbackCache.recordStreamDiagnostic(lookup.trackId, diag)
-                    cachedVideoId?.let { playbackCache.recordStreamDiagnostic(it, diag) }
-                    Log.e(SERVICE_LOG_TAG, "Fallo resolución catálogo [${lookup.trackId}]: $diag")
+                    val isActiveItem = matchesActiveCurrentItem(trackId = lookup.trackId, videoId = cachedVideoId)
+                    if (isActiveItem) {
+                        playbackCache.recordStreamDiagnostic(lookup.trackId, diag)
+                        cachedVideoId?.let { playbackCache.recordStreamDiagnostic(it, diag) }
+                    }
+                    Log.e(
+                        SERVICE_LOG_TAG,
+                        "Fallo resolución catálogo [${lookup.trackId}, active=$isActiveItem]: $diag"
+                    )
                 }
                 validStream
             }
@@ -1252,9 +1277,15 @@ class ZunePlaybackService : MediaLibraryService() {
             throw ce
         } catch (e: Exception) {
             val diag = YouTubeMusicClient.summarizeStreamError(e)
-            playbackCache.recordStreamDiagnostic(lookup.trackId, diag)
+            val isActiveItem = matchesActiveCurrentItem(trackId = lookup.trackId, videoId = cachedVideoId)
+            if (isActiveItem) {
+                playbackCache.recordStreamDiagnostic(lookup.trackId, diag)
+            }
             recentFailedResolutionAtMs[lookup.trackId] = SystemClock.elapsedRealtime()
-            Log.e(SERVICE_LOG_TAG, "Excepción resolución catálogo [${lookup.trackId}]: $diag")
+            Log.e(
+                SERVICE_LOG_TAG,
+                "Excepción resolución catálogo [${lookup.trackId}, active=$isActiveItem]: $diag"
+            )
             null
         }
     }
@@ -1269,8 +1300,29 @@ class ZunePlaybackService : MediaLibraryService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val player = exoPlayer
+            repository.setPlaybackActiveForBackgroundMatching(
+                isPlaying || player?.playbackState == Player.STATE_BUFFERING
+            )
             if (isPlaying) {
+                playbackCache.resetAutoSkipCounter()
                 player?.let { active ->
+                    val currentItem = active.currentMediaItem
+                    val currentTrack = currentItem?.toTrack()
+                    if (currentItem != null && currentTrack != null) {
+                        activeCurrentMediaId = currentItem.mediaId
+                        activeCurrentVideoId = currentTrack.videoId ?: activeCurrentVideoId
+                        playbackCache.clearStreamDiagnostic(
+                            currentTrack.id,
+                            currentTrack.videoId,
+                            activeCurrentVideoId
+                        )
+                        playbackCache.consumePlayAttemptElapsedMs(currentTrack.id)?.let { elapsedMs ->
+                            Log.i(
+                                "ZuneStreamDiag",
+                                "PLAYING [${currentTrack.title}] id=${currentTrack.id} vid=${currentTrack.videoId ?: activeCurrentVideoId ?: "-"} total=${elapsedMs}ms"
+                            )
+                        }
+                    }
                     if (!isCrossfadeTransitionInProgress && fadeInJob?.isActive != true && active.volume < 0.99f) {
                         active.volume = 1.0f
                     }
@@ -1299,6 +1351,13 @@ class ZunePlaybackService : MediaLibraryService() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val player = exoPlayer ?: return
+            repository.setPlaybackActiveForBackgroundMatching(
+                player.isPlaying || playbackState == Player.STATE_BUFFERING
+            )
+            player.currentMediaItem?.let { currentItem ->
+                activeCurrentMediaId = currentItem.mediaId
+                activeCurrentVideoId = currentItem.toTrack().videoId
+            }
             if (playbackState == Player.STATE_READY) {
                 if (!isCrossfadeTransitionInProgress && fadeInJob?.isActive != true && player.volume < 0.99f) {
                     player.volume = 1.0f
@@ -1430,6 +1489,8 @@ class ZunePlaybackService : MediaLibraryService() {
             }
 
             val item = mediaItem ?: run {
+                activeCurrentMediaId = null
+                activeCurrentVideoId = null
                 cancelScheduledSponsorMessages()
                 sponsorFetchJob?.cancel()
                 activeSponsorMediaId = null
@@ -1438,6 +1499,8 @@ class ZunePlaybackService : MediaLibraryService() {
             }
             val track = item.toTrack()
             val videoId = track.videoId
+            activeCurrentMediaId = item.mediaId
+            activeCurrentVideoId = videoId
             secondaryPostStartJob?.cancel()
             if (activeSponsorMediaId != item.mediaId || !track.isRemote || videoId.isNullOrBlank()) {
                 cancelScheduledSponsorMessages()
@@ -1715,14 +1778,84 @@ class ZunePlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun matchesActiveCurrentItem(trackId: String?, videoId: String?): Boolean {
+        val currentMediaId = activeCurrentMediaId
+        val currentVideoId = activeCurrentVideoId
+        if (!trackId.isNullOrBlank() && currentMediaId != null && trackId == currentMediaId) {
+            return true
+        }
+        if (!videoId.isNullOrBlank()) {
+            if (currentVideoId != null && videoId == currentVideoId) return true
+            if (currentMediaId != null && Track.youtubeId(videoId) == currentMediaId) return true
+        }
+        return false
+    }
+
     /**
-     * Blindaje (cero saltos): detiene la carga, libera el buffer y emite un aviso breve sin
-     * avanzar ni saltar a la siguiente pista de la playlist.
+     * Si una pista falla definitivamente tras agotar sus reintentos, salta automáticamente a la
+     * siguiente pista sin mostrar errores (solo log), únicamente si existe siguiente pista
+     * distinta, hay conexión a internet, el usuario no ha pausado y no se superó el límite de
+     * saltos consecutivos.
      */
     private fun handleUnavailableTrackNoSkip(player: ExoPlayer, failedTrack: Track) {
         val diagnostic = playbackCache.getStreamDiagnostic(failedTrack.id, failedTrack.videoId)
             ?: UNAVAILABLE_TRACK_MESSAGE
+        val elapsedMs = playbackCache.consumePlayAttemptElapsedMs(failedTrack.id)
+        Log.e(
+            "ZuneStreamDiag",
+            "FAILED [${failedTrack.title}] id=${failedTrack.id} vid=${failedTrack.videoId ?: "-"} total=${elapsedMs ?: -1}ms reason=$diagnostic"
+        )
         Log.e(SERVICE_LOG_TAG, "No se pudo cargar (${failedTrack.title}): $diagnostic")
+        if (isServiceDestroyed) {
+            player.stop()
+            return
+        }
+
+        val currentIndex = player.currentMediaItemIndex
+        val nextIndex = player.nextMediaItemIndex
+        val hasNext = currentIndex != C.INDEX_UNSET &&
+            player.hasNextMediaItem() &&
+            nextIndex != C.INDEX_UNSET &&
+            nextIndex != currentIndex
+        val hasInternet = repository.isNetworkCurrentlyOnline()
+        val notPaused = player.playWhenReady
+
+        if (hasNext && hasInternet && notPaused) {
+            when (val decision = playbackCache.claimAutoSkip(failedTrack.id, currentIndex)) {
+                is ZunePlaybackCache.AutoSkipDecision.Skip -> {
+                    val nextTrack = runCatching { player.getMediaItemAt(nextIndex).toTrack() }.getOrNull()
+                    Log.w(
+                        "ZuneStreamDiag",
+                        "AUTO_SKIP ${decision.skipNumber}/${decision.maxSkips} [${failedTrack.title}] -> [${nextTrack?.title ?: "?"}] reason=$diagnostic"
+                    )
+                    nextTrack?.id?.let { playbackCache.markPlayAttemptStart(it) }
+                    player.seekToNextMediaItem()
+                    player.prepare()
+                    player.play()
+                    return
+                }
+                ZunePlaybackCache.AutoSkipDecision.AlreadyHandled -> {
+                    Log.d(
+                        "ZuneStreamDiag",
+                        "AUTO_SKIP omitido (ya gestionado) [${failedTrack.title}]"
+                    )
+                    return
+                }
+                ZunePlaybackCache.AutoSkipDecision.LimitReached -> {
+                    Log.w(
+                        "ZuneStreamDiag",
+                        "AUTO_SKIP detenido (límite ${ZunePlaybackCache.MAX_CONSECUTIVE_AUTO_SKIPS} saltos seguidos) [${failedTrack.title}] reason=$diagnostic"
+                    )
+                    player.stop()
+                    return
+                }
+            }
+        }
+
+        Log.w(
+            "ZuneStreamDiag",
+            "Sin auto-skip [${failedTrack.title}] (hasNext=$hasNext, online=$hasInternet, playWhenReady=$notPaused)"
+        )
         player.stop()
         playbackCache.emitPlaybackNotice(diagnostic)
     }

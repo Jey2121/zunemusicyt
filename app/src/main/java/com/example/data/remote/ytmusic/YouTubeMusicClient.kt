@@ -1094,7 +1094,10 @@ class YouTubeMusicClient @Inject constructor(
     /**
      * Nivel 1 (en paralelo): Pista oficial de álbum (`MusicSong` / Topic) vía InnerTube anónimo.
      */
-    suspend fun searchTier1AlbumSongs(query: String, limit: Int = 10): List<Track> =
+    suspend fun searchTier1AlbumSongs(
+        query: String,
+        limit: Int = 10
+    ): Result<InnerTubeXStreamEngine.SinglePassSearchOutcome> =
         withContext(ioDispatcher) {
             innerTubeXStreamEngine.searchTracksSinglePass(
                 query = query,
@@ -1106,7 +1109,10 @@ class YouTubeMusicClient @Inject constructor(
     /**
      * Nivel 2 (en paralelo): Audio oficial o video musical oficial (`Official Audio`) vía InnerTube anónimo.
      */
-    suspend fun searchTier2OfficialAudio(query: String, limit: Int = 10): List<Track> =
+    suspend fun searchTier2OfficialAudio(
+        query: String,
+        limit: Int = 10
+    ): Result<InnerTubeXStreamEngine.SinglePassSearchOutcome> =
         withContext(ioDispatcher) {
             innerTubeXStreamEngine.searchTracksSinglePass(
                 query = query,
@@ -1124,10 +1130,14 @@ class YouTubeMusicClient @Inject constructor(
         query: String,
         limit: Int = 10,
         timeoutMs: Long = PARALLEL_STREAM_RACE_TIMEOUT_MS,
-        externalCancelToken: OkHttpCallCancelToken? = null
+        externalCancelToken: OkHttpCallCancelToken? = null,
+        onDiagnostics: ((rawCount: Int, error: Throwable?) -> Unit)? = null
     ): List<Track> = withContext(ioDispatcher) {
         val cleanedQuery = query.trim()
-        if (cleanedQuery.isEmpty()) return@withContext emptyList()
+        if (cleanedQuery.isEmpty()) {
+            onDiagnostics?.invoke(0, null)
+            return@withContext emptyList()
+        }
         val callToken = externalCancelToken ?: OkHttpCallCancelToken()
         val resultDeferred = CompletableDeferred<List<Track>>()
         val startNs = System.nanoTime()
@@ -1146,8 +1156,9 @@ class YouTubeMusicClient @Inject constructor(
                         ""
                     )
                     val searchInfo = SearchInfo.getInfo(youtubeService, queryHandler)
-                    searchInfo.relatedItems
-                        .filterIsInstance<StreamInfoItem>()
+                    val rawItems = searchInfo.relatedItems.filterIsInstance<StreamInfoItem>()
+                    onDiagnostics?.invoke(rawItems.size, null)
+                    rawItems
                         .filter { item ->
                             (item.streamType == StreamType.AUDIO_STREAM || item.streamType == StreamType.VIDEO_STREAM) &&
                                 item.duration > 0L && !item.url.isNullOrBlank()
@@ -1167,6 +1178,7 @@ class YouTubeMusicClient @Inject constructor(
                         DIAG_LOG_TAG,
                         "NP SearchInfo falló (${elapsedMs}ms): ${summarizeStreamError(t)}"
                     )
+                    onDiagnostics?.invoke(0, t)
                 }
                 resultDeferred.complete(emptyList())
             }

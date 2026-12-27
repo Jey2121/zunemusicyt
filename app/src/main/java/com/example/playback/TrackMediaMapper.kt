@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -289,6 +291,11 @@ class ZunePlaybackCache @Inject constructor() {
     private val deezerToYouTubeVideoIds = BoundedLruCache<String, String>(MAX_MAPPED_VIDEO_IDS)
     private val signatureToYouTubeVideoIds = BoundedLruCache<String, String>(MAX_MAPPED_VIDEO_IDS)
     private val streamDiagnostics = BoundedLruCache<String, String>(MAX_RESOLVED_STREAMS)
+    private val playAttemptStartNs = AtomicLong(0L)
+    private val playAttemptTrackId = AtomicReference<String?>(null)
+    private val autoSkipLock = Any()
+    private var consecutiveAutoSkipCount = 0
+    private var lastAutoSkippedKey: String? = null
     private val _recentTracks = MutableStateFlow<List<Track>>(emptyList())
     val recentTracks: StateFlow<List<Track>> = _recentTracks.asStateFlow()
     private val _playbackNotice = MutableSharedFlow<String>(
@@ -296,6 +303,55 @@ class ZunePlaybackCache @Inject constructor() {
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val playbackNotice: SharedFlow<String> = _playbackNotice.asSharedFlow()
+
+    sealed interface AutoSkipDecision {
+        data class Skip(val skipNumber: Int, val maxSkips: Int) : AutoSkipDecision
+        data object AlreadyHandled : AutoSkipDecision
+        data object LimitReached : AutoSkipDecision
+    }
+
+    fun claimAutoSkip(trackId: String, mediaItemIndex: Int): AutoSkipDecision {
+        val key = "$mediaItemIndex:${trackId.trim()}"
+        synchronized(autoSkipLock) {
+            if (lastAutoSkippedKey == key) {
+                return AutoSkipDecision.AlreadyHandled
+            }
+            if (consecutiveAutoSkipCount >= MAX_CONSECUTIVE_AUTO_SKIPS) {
+                return AutoSkipDecision.LimitReached
+            }
+            consecutiveAutoSkipCount += 1
+            lastAutoSkippedKey = key
+            return AutoSkipDecision.Skip(
+                skipNumber = consecutiveAutoSkipCount,
+                maxSkips = MAX_CONSECUTIVE_AUTO_SKIPS
+            )
+        }
+    }
+
+    fun resetAutoSkipCounter() {
+        synchronized(autoSkipLock) {
+            consecutiveAutoSkipCount = 0
+            lastAutoSkippedKey = null
+        }
+    }
+
+    fun markPlayAttemptStart(trackId: String) {
+        val clean = trackId.trim()
+        if (clean.isEmpty()) return
+        playAttemptTrackId.set(clean)
+        playAttemptStartNs.set(System.nanoTime())
+    }
+
+    fun consumePlayAttemptElapsedMs(trackId: String?): Long? {
+        val clean = trackId?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        val tracked = playAttemptTrackId.get() ?: return null
+        if (tracked != clean) return null
+        if (!playAttemptTrackId.compareAndSet(tracked, null)) return null
+        val startNs = playAttemptStartNs.getAndSet(0L)
+        if (startNs <= 0L) return null
+        return ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+    }
 
     fun emitPlaybackNotice(message: String) {
         if (message.isNotBlank()) {
@@ -425,5 +481,6 @@ class ZunePlaybackCache @Inject constructor() {
     companion object {
         private const val MAX_RESOLVED_STREAMS = 64
         private const val MAX_MAPPED_VIDEO_IDS = 512
+        const val MAX_CONSECUTIVE_AUTO_SKIPS = 3
     }
 }

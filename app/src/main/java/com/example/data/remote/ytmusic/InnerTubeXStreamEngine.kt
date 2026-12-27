@@ -1,6 +1,7 @@
 package com.example.data.remote.ytmusic
 
 import android.net.Uri
+import android.util.Log
 import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.YouTubeAuthCookies
 import com.example.domain.model.AudioFormat
@@ -917,6 +918,11 @@ class InnerTubeXStreamEngine @Inject constructor(
         }
     }
 
+    data class SinglePassSearchOutcome(
+        val rawCount: Int,
+        val tracks: List<Track>
+    )
+
     /**
      * Búsqueda rápida de una sola pasada (100% anónima, sin reintentos secuenciales) pensada para
      * carreras concurrentes de resolución en paralelo (techo máximo 3000 ms):
@@ -927,9 +933,12 @@ class InnerTubeXStreamEngine @Inject constructor(
         query: String,
         strictSongsOnly: Boolean,
         limit: Int = 10
-    ): List<Track> = withContext(Dispatchers.IO) {
+    ): Result<SinglePassSearchOutcome> = withContext(Dispatchers.IO) {
         val cleanedQuery = query.trim()
-        if (cleanedQuery.isEmpty()) return@withContext emptyList()
+        if (cleanedQuery.isEmpty()) {
+            return@withContext Result.success(SinglePassSearchOutcome(rawCount = 0, tracks = emptyList()))
+        }
+        val startNs = System.nanoTime()
         runCatching {
             val rawJson = executeWebRemixSearch(
                 query = cleanedQuery,
@@ -940,7 +949,7 @@ class InnerTubeXStreamEngine @Inject constructor(
                 rawJson = rawJson,
                 isStrictSongsFilter = strictSongsOnly
             )
-            if (strictSongsOnly) {
+            val ranked = if (strictSongsOnly) {
                 InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
                     query = cleanedQuery,
                     strictSongsCandidates = parsed,
@@ -955,9 +964,15 @@ class InnerTubeXStreamEngine @Inject constructor(
                     limit = limit
                 )
             }
+            SinglePassSearchOutcome(rawCount = parsed.size, tracks = ranked)
         }.onFailure { err ->
             if (err is CancellationException) throw err
-        }.getOrDefault(emptyList())
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            Log.w(
+                "ZuneStreamDiag",
+                "searchTracksSinglePass(strict=$strictSongsOnly) falló (${elapsedMs}ms): ${YouTubeMusicClient.summarizeStreamError(err)}"
+            )
+        }
     }
 
     private fun executeSearchWithFallback(

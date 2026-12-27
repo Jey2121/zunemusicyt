@@ -63,6 +63,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -332,6 +333,28 @@ class HybridMusicRepository @Inject constructor(
     private val deezerToYouTubeVideoCache = BoundedLruCache<String, String>(MAX_DEEZER_VIDEO_MAP_CACHE)
     private val catalogSignatureToYouTubeVideoCache = BoundedLruCache<String, String>(MAX_DEEZER_VIDEO_MAP_CACHE)
     private val activePlaybackResolutionJob = AtomicReference<Job?>(null)
+    private val activePlaybackSearchCount = AtomicInteger(0)
+    @Volatile
+    private var isUserPlaybackActive: Boolean = false
+    private val playbackPauseSignal = MutableStateFlow(false)
+
+    /**
+     * Indica al emparejador de playlists en segundo plano si la canción elegida por el usuario
+     * está reproduciéndose o cargando para pausar sus búsquedas.
+     */
+    fun setPlaybackActiveForBackgroundMatching(active: Boolean) {
+        if (isUserPlaybackActive != active) {
+            isUserPlaybackActive = active
+            refreshPlaylistMatchingPauseState()
+        }
+    }
+
+    private fun refreshPlaylistMatchingPauseState() {
+        val shouldPause = isUserPlaybackActive ||
+            activePlaybackSearchCount.get() > 0 ||
+            (activePlaybackResolutionJob.get()?.isActive == true)
+        playbackPauseSignal.value = shouldPause
+    }
 
     /**
      * Cancela de inmediato cualquier resolución de stream prioritaria en curso para que la
@@ -341,6 +364,7 @@ class HybridMusicRepository @Inject constructor(
         activePlaybackResolutionJob.getAndSet(null)?.cancel(
             CancellationException("Cancelado por nueva selección de pista")
         )
+        refreshPlaylistMatchingPauseState()
     }
     @Volatile
     private var cachedGlobalHitsTracks: List<Track> = emptyList()
@@ -2818,11 +2842,19 @@ class HybridMusicRepository @Inject constructor(
                     tracksToMatch.forEach { track ->
                         launch {
                             playlistMatchSemaphore.withPermit {
-                                // No competir con la resolución prioritaria de la canción en reproducción
+                                // No competir con la reproducción ni búsqueda activa de la canción elegida
                                 while (true) {
                                     val activePlayback = activePlaybackResolutionJob.get()
-                                    if (activePlayback == null || !activePlayback.isActive) break
-                                    runCatchingCancellable { activePlayback.join() }
+                                    if (activePlayback != null && activePlayback.isActive) {
+                                        runCatchingCancellable { activePlayback.join() }
+                                        continue
+                                    }
+                                    if (isUserPlaybackActive || activePlaybackSearchCount.get() > 0) {
+                                        refreshPlaylistMatchingPauseState()
+                                        playbackPauseSignal.first { !it }
+                                        continue
+                                    }
+                                    break
                                 }
                                 val matchedVideoId = runCatchingCancellable {
                                     resolveYouTubeVideoIdForCatalogTrack(track)
@@ -3286,15 +3318,22 @@ class HybridMusicRepository @Inject constructor(
     suspend fun resolveYouTubeVideoIdForCatalogTrack(
         track: Track,
         excludeVideoIds: Set<String> = emptySet(),
-        strictOfficialAlbumFallback: Boolean = false
+        strictOfficialAlbumFallback: Boolean = false,
+        onSearchDiagnostic: ((String) -> Unit)? = null
     ): String? = withContext(Dispatchers.IO) {
         if (excludeVideoIds.isEmpty()) {
             (getCachedMappedYouTubeVideoId(track) ?: lookupPersistedVideoId(track))
-                ?.let { return@withContext it }
+                ?.let {
+                    onSearchDiagnostic?.invoke("cache")
+                    return@withContext it
+                }
         } else {
             track.videoId?.trim()
                 ?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) && it !in excludeVideoIds }
-                ?.let { return@withContext it }
+                ?.let {
+                    onSearchDiagnostic?.invoke("track.videoId")
+                    return@withContext it
+                }
         }
 
         val needsHydration = track.isDeezerCatalog && (
@@ -3307,6 +3346,7 @@ class HybridMusicRepository @Inject constructor(
                 isInvalidTrackTitle(hydrated.title, hydrated.id) ||
                 isInvalidArtistPlaceholder(hydrated.artist)
             ) {
+                onSearchDiagnostic?.invoke("metadatos inválidos")
                 return@withContext null
             }
             hydrated
@@ -3315,20 +3355,26 @@ class HybridMusicRepository @Inject constructor(
         }
 
         val primaryQuery = buildStrictYouTubeSearchQuery(effectiveTrack, includeAlbum = true)
-            ?: return@withContext null
+            ?: run {
+                onSearchDiagnostic?.invoke("query vacía")
+                return@withContext null
+            }
 
-        val primaryCandidates = youTubeMusicClient.searchTracks(
+        val diagParts = mutableListOf<String>()
+        val primarySearchResult = youTubeMusicClient.searchTracks(
             query = primaryQuery,
             filter = YtMusicSearchFilter.SONGS,
             limit = STRICT_MATCH_SEARCH_LIMIT
         )
-            .getOrDefault(emptyList())
-            .filter { cand ->
-                val vid = cand.videoId?.trim()
-                !vid.isNullOrBlank() &&
-                    YOUTUBE_VIDEO_ID_PATTERN.matches(vid) &&
-                    vid !in excludeVideoIds
-            }
+        val primaryErr = primarySearchResult.exceptionOrNull()
+        if (primaryErr is CancellationException) throw primaryErr
+        val primaryRaw = primarySearchResult.getOrNull().orEmpty()
+        val primaryCandidates = primaryRaw.filter { cand ->
+            val vid = cand.videoId?.trim()
+            !vid.isNullOrBlank() &&
+                YOUTUBE_VIDEO_ID_PATTERN.matches(vid) &&
+                vid !in excludeVideoIds
+        }
 
         var best = selectBestYouTubeMatch(sourceTrack = effectiveTrack, candidates = primaryCandidates)
             ?: if (!strictOfficialAlbumFallback) {
@@ -3336,33 +3382,46 @@ class HybridMusicRepository @Inject constructor(
             } else {
                 null
             }
+        if (primaryErr != null) {
+            diagParts += "q1:err=${YouTubeMusicClient.summarizeStreamError(primaryErr)}"
+        } else {
+            diagParts += "q1:${primaryRaw.size}->${primaryCandidates.size}->${if (best != null) 1 else 0}"
+        }
 
         // Si la consulta incluía álbum y no hubo coincidencia exacta, reintenta una vez con
         // "Artista - Título" manteniendo filtro estricto de artista y cero covers.
         if (best == null) {
             val queryWithoutAlbum = buildStrictYouTubeSearchQuery(effectiveTrack, includeAlbum = false)
             if (queryWithoutAlbum != null && !queryWithoutAlbum.equals(primaryQuery, ignoreCase = true)) {
-                val fallbackCandidates = youTubeMusicClient.searchTracks(
+                val fallbackSearchResult = youTubeMusicClient.searchTracks(
                     query = queryWithoutAlbum,
                     filter = YtMusicSearchFilter.SONGS,
                     limit = STRICT_MATCH_SEARCH_LIMIT
                 )
-                    .getOrDefault(emptyList())
-                    .filter { cand ->
-                        val vid = cand.videoId?.trim()
-                        !vid.isNullOrBlank() &&
-                            YOUTUBE_VIDEO_ID_PATTERN.matches(vid) &&
-                            vid !in excludeVideoIds
-                    }
+                val fallbackErr = fallbackSearchResult.exceptionOrNull()
+                if (fallbackErr is CancellationException) throw fallbackErr
+                val fallbackRaw = fallbackSearchResult.getOrNull().orEmpty()
+                val fallbackCandidates = fallbackRaw.filter { cand ->
+                    val vid = cand.videoId?.trim()
+                    !vid.isNullOrBlank() &&
+                        YOUTUBE_VIDEO_ID_PATTERN.matches(vid) &&
+                        vid !in excludeVideoIds
+                }
                 best = selectBestYouTubeMatch(sourceTrack = effectiveTrack, candidates = fallbackCandidates)
                     ?: if (!strictOfficialAlbumFallback) {
                         selectSafeRelaxedYouTubeMatch(sourceTrack = effectiveTrack, candidates = fallbackCandidates)
                     } else {
                         null
                     }
+                if (fallbackErr != null) {
+                    diagParts += "q2:err=${YouTubeMusicClient.summarizeStreamError(fallbackErr)}"
+                } else {
+                    diagParts += "q2:${fallbackRaw.size}->${fallbackCandidates.size}->${if (best != null) 1 else 0}"
+                }
             }
         }
 
+        onSearchDiagnostic?.invoke(diagParts.joinToString("/"))
         val resolvedVideoId = best?.videoId?.trim()?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
         if (resolvedVideoId != null) {
             cacheMappedVideoId(sourceTrack = track, effectiveTrack = effectiveTrack, videoId = resolvedVideoId)
@@ -3380,6 +3439,12 @@ class HybridMusicRepository @Inject constructor(
      * El primer stream válido que supera el filtro estricto (mismo artista y título, sin covers,
      * remixes, karaoke ni versiones en vivo) gana de inmediato y cancela las demás corrutinas.
      */
+    private data class TierSearchOutcome(
+        val rawCount: Int,
+        val tracks: List<Track>,
+        val error: Throwable? = null
+    )
+
     suspend fun resolveYouTubeStreamParallelRace(
         track: Track,
         preferOpus: Boolean = true,
@@ -3387,192 +3452,310 @@ class HybridMusicRepository @Inject constructor(
         excludeVideoIds: Set<String> = emptySet(),
         timeoutMs: Long = PARALLEL_RESOLUTION_TIMEOUT_MS
     ): Result<Pair<Track, ResolvedAudioStream>> = withContext(Dispatchers.IO) {
-        val cleanTitle = cleanTitleForAudioSearch(track.title)
-        val cleanArtist = ArtistNameNormalizer.extractPrimaryDisplayName(track.artist)
-            ?: stripChannelSuffixes(track.artist).replace(WHITESPACE_REGEX, " ").trim()
-        if (isInvalidTrackTitle(cleanTitle, track.id) || isInvalidArtistPlaceholder(cleanArtist)) {
-            return@withContext Result.failure(
-                IllegalStateException("Metadatos insuficientes para resolver en vivo: ${track.title}")
-            )
-        }
-
-        val albumQuery = buildStrictYouTubeSearchQuery(track, includeAlbum = true)
-            ?: "$cleanArtist - $cleanTitle"
-        val baseQuery = buildStrictYouTubeSearchQuery(track, includeAlbum = false)
-            ?: "$cleanArtist - $cleanTitle"
-        val officialAudioQuery = "$baseQuery Official Audio"
-
-        val raceStartNs = System.nanoTime()
-        val tierFailures = ConcurrentHashMap<String, String>()
-        val winnerDeferred = CompletableDeferred<Pair<Track, ResolvedAudioStream>?>()
-        val remainingBranches = AtomicInteger(3)
-        val tier1StreamToken = YouTubeMusicClient.OkHttpCallCancelToken()
-        val tier2StreamToken = YouTubeMusicClient.OkHttpCallCancelToken()
-        val tier3SearchToken = YouTubeMusicClient.OkHttpCallCancelToken()
-        val tier3StreamToken = YouTubeMusicClient.OkHttpCallCancelToken()
-
-        fun markBranchComplete() {
-            if (remainingBranches.decrementAndGet() == 0) {
-                winnerDeferred.complete(null)
+        activePlaybackSearchCount.incrementAndGet()
+        refreshPlaylistMatchingPauseState()
+        try {
+            val cleanTitle = cleanTitleForAudioSearch(track.title)
+            val cleanArtist = ArtistNameNormalizer.extractPrimaryDisplayName(track.artist)
+                ?: stripChannelSuffixes(track.artist).replace(WHITESPACE_REGEX, " ").trim()
+            if (isInvalidTrackTitle(cleanTitle, track.id) || isInvalidArtistPlaceholder(cleanArtist)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Metadatos insuficientes para resolver en vivo: ${track.title}")
+                )
             }
-        }
 
-        suspend fun runTierBranch(
-            tierLabel: String,
-            streamCancelToken: YouTubeMusicClient.OkHttpCallCancelToken,
-            searchCandidates: suspend () -> List<Track>
-        ) {
-            val branchStartNs = System.nanoTime()
-            try {
-                if (streamCancelToken.isCancelled()) return
-                val candidates = searchCandidates().filter { cand ->
-                    val vid = cand.videoId?.trim()
-                    !vid.isNullOrBlank() &&
-                        YOUTUBE_VIDEO_ID_PATTERN.matches(vid) &&
-                        vid !in excludeVideoIds
+            val albumQuery = buildStrictYouTubeSearchQuery(track, includeAlbum = true)
+                ?: "$cleanArtist - $cleanTitle"
+            val baseQuery = buildStrictYouTubeSearchQuery(track, includeAlbum = false)
+                ?: "$cleanArtist - $cleanTitle"
+            val officialAudioQuery = "$baseQuery Official Audio"
+
+            val raceStartNs = System.nanoTime()
+            val tierFailures = ConcurrentHashMap<String, String>()
+            val winnerDeferred = CompletableDeferred<Pair<Track, ResolvedAudioStream>?>()
+            val remainingBranches = AtomicInteger(3)
+            val tier1StreamToken = YouTubeMusicClient.OkHttpCallCancelToken()
+            val tier2StreamToken = YouTubeMusicClient.OkHttpCallCancelToken()
+            val tier3SearchToken = YouTubeMusicClient.OkHttpCallCancelToken()
+            val tier3StreamToken = YouTubeMusicClient.OkHttpCallCancelToken()
+
+            fun markBranchComplete() {
+                if (remainingBranches.decrementAndGet() == 0) {
+                    winnerDeferred.complete(null)
                 }
-                val matched = selectBestYouTubeMatch(
-                    sourceTrack = track,
-                    candidates = candidates
-                ) ?: run {
-                    if (!streamCancelToken.isCancelled()) {
-                        val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
-                        val reason = "sin match (${candidates.size} cand, ${ms}ms)"
-                        tierFailures[tierLabel] = reason
-                        Log.w("ZuneStreamDiag", "$tierLabel [${track.title}]: $reason")
-                    }
-                    return
-                }
-                val matchedVideoId = matched.videoId?.trim()
-                    ?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
-                    ?: run {
+            }
+
+            suspend fun runTierBranch(
+                tierLabel: String,
+                streamCancelToken: YouTubeMusicClient.OkHttpCallCancelToken,
+                searchCandidates: suspend () -> TierSearchOutcome
+            ) {
+                val branchStartNs = System.nanoTime()
+                try {
+                    if (streamCancelToken.isCancelled()) return
+                    val outcome = searchCandidates()
+                    if (outcome.error != null) {
                         if (!streamCancelToken.isCancelled()) {
-                            tierFailures[tierLabel] = "videoId inválido"
+                            val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
+                            val reason = "err=${YouTubeMusicClient.summarizeStreamError(outcome.error)} (${ms}ms)"
+                            tierFailures[tierLabel] = reason
+                            Log.w("ZuneStreamDiag", "$tierLabel [${track.title}]: $reason")
                         }
                         return
                     }
-                if (streamCancelToken.isCancelled()) return
+                    val candidates = outcome.tracks.filter { cand ->
+                        val vid = cand.videoId?.trim()
+                        !vid.isNullOrBlank() &&
+                            YOUTUBE_VIDEO_ID_PATTERN.matches(vid) &&
+                            vid !in excludeVideoIds
+                    }
+                    val matched = selectBestYouTubeMatch(
+                        sourceTrack = track,
+                        candidates = candidates
+                    ) ?: run {
+                        if (!streamCancelToken.isCancelled()) {
+                            val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
+                            val reason = "sin match (raw=${outcome.rawCount}->${candidates.size} cand->0, ${ms}ms)"
+                            tierFailures[tierLabel] = reason
+                            Log.w("ZuneStreamDiag", "$tierLabel [${track.title}]: $reason")
+                        }
+                        return
+                    }
+                    val matchedVideoId = matched.videoId?.trim()
+                        ?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
+                        ?: run {
+                            if (!streamCancelToken.isCancelled()) {
+                                tierFailures[tierLabel] = "videoId inválido"
+                            }
+                            return
+                        }
+                    if (streamCancelToken.isCancelled()) return
 
-                val streamResult = youTubeMusicClient.resolveDirectAudioStream(
-                    videoIdOrUrl = matchedVideoId,
+                    val streamResult = youTubeMusicClient.resolveDirectAudioStream(
+                        videoIdOrUrl = matchedVideoId,
+                        preferOpus = preferOpus,
+                        includeSponsorSegments = false,
+                        qualityPreset = qualityPreset,
+                        timeoutMs = timeoutMs,
+                        externalCancelToken = streamCancelToken
+                    )
+                    val streamErr = streamResult.exceptionOrNull()
+                    if (streamErr is CancellationException) throw streamErr
+                    val stream = streamResult.getOrNull() ?: run {
+                        if (!streamCancelToken.isCancelled()) {
+                            val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
+                            val reason = "raw=${outcome.rawCount}->${candidates.size} cand->1 [${YouTubeMusicClient.summarizeStreamError(streamErr)}] (${ms}ms)"
+                            tierFailures[tierLabel] = reason
+                            Log.w("ZuneStreamDiag", "$tierLabel [$matchedVideoId]: $reason")
+                        }
+                        return
+                    }
+
+                    if (stream.streamUrl.isBlank() ||
+                        TrackMediaMapper.isBlockedDeezerPreviewUrl(stream.streamUrl)
+                    ) {
+                        if (!streamCancelToken.isCancelled()) {
+                            tierFailures[tierLabel] = "URL vacía o bloqueada"
+                        }
+                        return
+                    }
+
+                    val resolvedTrack = if (track.isDeezerCatalog || track.isSpotifyCatalog) {
+                        track.copy(
+                            videoId = stream.videoId,
+                            streamUrl = stream.streamUrl,
+                            mimeType = stream.mimeType,
+                            audioFormat = stream.audioFormat,
+                            bitrateKbps = stream.bitrateKbps,
+                            artworkUri = track.artworkUri?.takeIf { it.isNotBlank() } ?: matched.artworkUri,
+                            durationMs = track.durationMs.takeIf { it > 0L } ?: stream.durationMs
+                        )
+                    } else {
+                        matched.copy(
+                            videoId = stream.videoId,
+                            streamUrl = stream.streamUrl,
+                            mimeType = stream.mimeType,
+                            audioFormat = stream.audioFormat,
+                            bitrateKbps = stream.bitrateKbps,
+                            artworkUri = track.artworkUri?.takeIf { it.isNotBlank() } ?: matched.artworkUri,
+                            durationMs = track.durationMs.takeIf { it > 0L } ?: stream.durationMs
+                        )
+                    }
+                    if (winnerDeferred.complete(resolvedTrack to stream)) {
+                        val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
+                        Log.i(
+                            "ZuneStreamDiag",
+                            "WINNER $tierLabel [${track.title}] vid=${stream.videoId} (raw=${outcome.rawCount}->${candidates.size} cand, ${ms}ms)"
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    if (!streamCancelToken.isCancelled()) {
+                        val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
+                        val reason = "${YouTubeMusicClient.summarizeStreamError(t)} (${ms}ms)"
+                        tierFailures[tierLabel] = reason
+                        Log.w("ZuneStreamDiag", "$tierLabel excepción [${track.title}]: $reason")
+                    }
+                } finally {
+                    markBranchComplete()
+                }
+            }
+
+            // Lanza simultáneamente los 3 niveles en paralelo sobre repositoryRaceScope (Dispatchers.IO)
+            val tier1AlbumJob = repositoryRaceScope.launch {
+                runTierBranch(tierLabel = "T1", streamCancelToken = tier1StreamToken) {
+                    val res = youTubeMusicClient.searchTier1AlbumSongs(
+                        query = albumQuery,
+                        limit = STRICT_MATCH_SEARCH_LIMIT
+                    )
+                    val err = res.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    val outcome = res.getOrNull()
+                    TierSearchOutcome(
+                        rawCount = outcome?.rawCount ?: 0,
+                        tracks = outcome?.tracks.orEmpty(),
+                        error = err
+                    )
+                }
+            }
+            val tier2OfficialAudioJob = repositoryRaceScope.launch {
+                runTierBranch(tierLabel = "T2", streamCancelToken = tier2StreamToken) {
+                    val res = youTubeMusicClient.searchTier2OfficialAudio(
+                        query = officialAudioQuery,
+                        limit = STRICT_MATCH_SEARCH_LIMIT
+                    )
+                    val err = res.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    val outcome = res.getOrNull()
+                    TierSearchOutcome(
+                        rawCount = outcome?.rawCount ?: 0,
+                        tracks = outcome?.tracks.orEmpty(),
+                        error = err
+                    )
+                }
+            }
+            val tier3PublicYouTubeJob = repositoryRaceScope.launch {
+                runTierBranch(tierLabel = "T3", streamCancelToken = tier3StreamToken) {
+                    val t3RawRef = AtomicInteger(0)
+                    val t3ErrRef = AtomicReference<Throwable?>(null)
+                    val tracks = youTubeMusicClient.searchTier3PublicYouTube(
+                        query = baseQuery,
+                        limit = STRICT_MATCH_SEARCH_LIMIT,
+                        timeoutMs = timeoutMs,
+                        externalCancelToken = tier3SearchToken,
+                        onDiagnostics = { rawCount, err ->
+                            t3RawRef.set(rawCount)
+                            if (err != null) t3ErrRef.set(err)
+                        }
+                    )
+                    TierSearchOutcome(
+                        rawCount = t3RawRef.get(),
+                        tracks = tracks,
+                        error = t3ErrRef.get()
+                    )
+                }
+            }
+
+            val winner = try {
+                withTimeoutOrNull(timeoutMs) {
+                    winnerDeferred.await()
+                }
+            } finally {
+                // Primer stream válido gana (o expira el timeout): cancela OkHttp y ramas restantes
+                tier1StreamToken.cancelAll()
+                tier2StreamToken.cancelAll()
+                tier3SearchToken.cancelAll()
+                tier3StreamToken.cancelAll()
+                tier1AlbumJob.cancel()
+                tier2OfficialAudioJob.cancel()
+                tier3PublicYouTubeJob.cancel()
+            }
+
+            if (winner != null) {
+                val (resolvedTrack, stream) = winner
+                cacheMappedVideoId(sourceTrack = track, effectiveTrack = resolvedTrack, videoId = stream.videoId)
+                return@withContext Result.success(winner)
+            }
+
+            val raceSummary = listOf("T1", "T2", "T3").mapNotNull { label ->
+                tierFailures[label]?.let { "$label: $it" }
+            }.joinToString(" ; ").ifBlank { "timeout/sin respuesta" }
+            val raceMs = (System.nanoTime() - raceStartNs) / 1_000_000L
+            Log.w("ZuneStreamDiag", "Carrera sin ganador [${track.title}]: $raceSummary | ${raceMs}ms -> intentando FB searchTracks")
+
+            // Último intento usando la misma búsqueda de la pestaña Buscar (searchTracks)
+            val fbStartNs = System.nanoTime()
+            val fbDiagRef = AtomicReference("")
+            val fbVideoId = runCatchingCancellable {
+                resolveYouTubeVideoIdForCatalogTrack(
+                    track = track,
+                    excludeVideoIds = excludeVideoIds,
+                    strictOfficialAlbumFallback = false,
+                    onSearchDiagnostic = { diag -> fbDiagRef.set(diag) }
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                fbDiagRef.set("err=${YouTubeMusicClient.summarizeStreamError(err)}")
+            }.getOrNull()
+
+            if (!fbVideoId.isNullOrBlank() &&
+                YOUTUBE_VIDEO_ID_PATTERN.matches(fbVideoId) &&
+                fbVideoId !in excludeVideoIds
+            ) {
+                val fbStreamResult = youTubeMusicClient.resolveDirectAudioStream(
+                    videoIdOrUrl = fbVideoId,
                     preferOpus = preferOpus,
                     includeSponsorSegments = false,
                     qualityPreset = qualityPreset,
-                    timeoutMs = timeoutMs,
-                    externalCancelToken = streamCancelToken
+                    timeoutMs = timeoutMs
                 )
-                val streamErr = streamResult.exceptionOrNull()
-                if (streamErr is CancellationException) throw streamErr
-                val stream = streamResult.getOrNull() ?: run {
-                    if (!streamCancelToken.isCancelled()) {
-                        val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
-                        val reason = "${YouTubeMusicClient.summarizeStreamError(streamErr)} (${ms}ms)"
-                        tierFailures[tierLabel] = reason
-                        Log.w("ZuneStreamDiag", "$tierLabel [$matchedVideoId]: $reason")
-                    }
-                    return
-                }
-
-                if (stream.streamUrl.isBlank() ||
-                    TrackMediaMapper.isBlockedDeezerPreviewUrl(stream.streamUrl)
+                val fbStreamErr = fbStreamResult.exceptionOrNull()
+                if (fbStreamErr is CancellationException) throw fbStreamErr
+                val fbStream = fbStreamResult.getOrNull()
+                if (fbStream != null &&
+                    fbStream.streamUrl.isNotBlank() &&
+                    !TrackMediaMapper.isBlockedDeezerPreviewUrl(fbStream.streamUrl)
                 ) {
-                    if (!streamCancelToken.isCancelled()) {
-                        tierFailures[tierLabel] = "URL vacía o bloqueada"
-                    }
-                    return
-                }
-
-                val resolvedTrack = if (track.isDeezerCatalog || track.isSpotifyCatalog) {
-                    track.copy(
-                        videoId = stream.videoId,
-                        streamUrl = stream.streamUrl,
-                        mimeType = stream.mimeType,
-                        audioFormat = stream.audioFormat,
-                        bitrateKbps = stream.bitrateKbps,
-                        artworkUri = track.artworkUri?.takeIf { it.isNotBlank() } ?: matched.artworkUri,
-                        durationMs = track.durationMs.takeIf { it > 0L } ?: stream.durationMs
+                    val resolvedTrack = track.copy(
+                        videoId = fbStream.videoId,
+                        streamUrl = fbStream.streamUrl,
+                        mimeType = fbStream.mimeType,
+                        audioFormat = fbStream.audioFormat,
+                        bitrateKbps = fbStream.bitrateKbps,
+                        durationMs = track.durationMs.takeIf { it > 0L } ?: fbStream.durationMs
                     )
+                    cacheMappedVideoId(sourceTrack = track, effectiveTrack = resolvedTrack, videoId = fbStream.videoId)
+                    val fbMs = (System.nanoTime() - fbStartNs) / 1_000_000L
+                    val totalMs = (System.nanoTime() - raceStartNs) / 1_000_000L
+                    Log.i(
+                        "ZuneStreamDiag",
+                        "WINNER FB [${track.title}] vid=${fbStream.videoId} (${fbDiagRef.get()}, fb=${fbMs}ms, total=${totalMs}ms)"
+                    )
+                    return@withContext Result.success(resolvedTrack to fbStream)
                 } else {
-                    matched.copy(
-                        videoId = stream.videoId,
-                        streamUrl = stream.streamUrl,
-                        mimeType = stream.mimeType,
-                        audioFormat = stream.audioFormat,
-                        bitrateKbps = stream.bitrateKbps,
-                        artworkUri = track.artworkUri?.takeIf { it.isNotBlank() } ?: matched.artworkUri,
-                        durationMs = track.durationMs.takeIf { it > 0L } ?: stream.durationMs
-                    )
+                    val fbMs = (System.nanoTime() - fbStartNs) / 1_000_000L
+                    val totalMs = (System.nanoTime() - raceStartNs) / 1_000_000L
+                    val fbErrText = if (fbStream != null) {
+                        "URL vacía o bloqueada"
+                    } else {
+                        YouTubeMusicClient.summarizeStreamError(fbStreamErr)
+                    }
+                    val diag = "$raceSummary ; FB(${fbDiagRef.get()}): $fbErrText (${fbMs}ms) | ${totalMs}ms"
+                    Log.e("ZuneStreamDiag", "Carrera+FB fallida [${track.title}]: $diag")
+                    return@withContext Result.failure(IllegalStateException(diag))
                 }
-                winnerDeferred.complete(resolvedTrack to stream)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                if (!streamCancelToken.isCancelled()) {
-                    val ms = (System.nanoTime() - branchStartNs) / 1_000_000L
-                    val reason = "${YouTubeMusicClient.summarizeStreamError(t)} (${ms}ms)"
-                    tierFailures[tierLabel] = reason
-                    Log.w("ZuneStreamDiag", "$tierLabel excepción [${track.title}]: $reason")
-                }
-            } finally {
-                markBranchComplete()
             }
-        }
 
-        // Lanza simultáneamente los 3 niveles en paralelo sobre repositoryRaceScope (Dispatchers.IO)
-        val tier1AlbumJob = repositoryRaceScope.launch {
-            runTierBranch(tierLabel = "T1", streamCancelToken = tier1StreamToken) {
-                youTubeMusicClient.searchTier1AlbumSongs(
-                    query = albumQuery,
-                    limit = STRICT_MATCH_SEARCH_LIMIT
-                )
-            }
-        }
-        val tier2OfficialAudioJob = repositoryRaceScope.launch {
-            runTierBranch(tierLabel = "T2", streamCancelToken = tier2StreamToken) {
-                youTubeMusicClient.searchTier2OfficialAudio(
-                    query = officialAudioQuery,
-                    limit = STRICT_MATCH_SEARCH_LIMIT
-                )
-            }
-        }
-        val tier3PublicYouTubeJob = repositoryRaceScope.launch {
-            runTierBranch(tierLabel = "T3", streamCancelToken = tier3StreamToken) {
-                youTubeMusicClient.searchTier3PublicYouTube(
-                    query = baseQuery,
-                    limit = STRICT_MATCH_SEARCH_LIMIT,
-                    timeoutMs = timeoutMs,
-                    externalCancelToken = tier3SearchToken
-                )
-            }
-        }
-
-        val winner = try {
-            withTimeoutOrNull(timeoutMs) {
-                winnerDeferred.await()
-            }
-        } finally {
-            // Primer stream válido gana (o expira el timeout): cancela OkHttp y ramas restantes
-            tier1StreamToken.cancelAll()
-            tier2StreamToken.cancelAll()
-            tier3SearchToken.cancelAll()
-            tier3StreamToken.cancelAll()
-            tier1AlbumJob.cancel()
-            tier2OfficialAudioJob.cancel()
-            tier3PublicYouTubeJob.cancel()
-        }
-
-        if (winner != null) {
-            val (resolvedTrack, stream) = winner
-            cacheMappedVideoId(sourceTrack = track, effectiveTrack = resolvedTrack, videoId = stream.videoId)
-            Result.success(winner)
-        } else {
+            val fbMs = (System.nanoTime() - fbStartNs) / 1_000_000L
             val totalMs = (System.nanoTime() - raceStartNs) / 1_000_000L
-            val summary = listOf("T1", "T2", "T3").mapNotNull { label ->
-                tierFailures[label]?.let { "$label: $it" }
-            }.joinToString(" ; ").ifBlank { "timeout/sin respuesta" }
-            val diag = "$summary | ${totalMs}ms"
-            Log.e("ZuneStreamDiag", "Carrera fallida [${track.title}]: $diag")
+            val fbDetail = fbDiagRef.get().ifBlank { "sin match" }
+            val diag = "$raceSummary ; FB: sin match ($fbDetail, ${fbMs}ms) | ${totalMs}ms"
+            Log.e("ZuneStreamDiag", "Carrera+FB fallida [${track.title}]: $diag")
             Result.failure(IllegalStateException(diag))
+        } finally {
+            activePlaybackSearchCount.decrementAndGet()
+            refreshPlaylistMatchingPauseState()
         }
     }
 
@@ -3724,6 +3907,7 @@ class HybridMusicRepository @Inject constructor(
                 throw ce
             } finally {
                 activePlaybackResolutionJob.compareAndSet(deferred, null)
+                refreshPlaylistMatchingPauseState()
             }
         }
     }
