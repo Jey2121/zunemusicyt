@@ -174,6 +174,13 @@ class ZunePlaybackService : MediaLibraryService() {
     private var isServiceDestroyed: Boolean = false
     @Volatile
     private var isCastTransferInProgress: Boolean = false
+    private val castQueueLock = Any()
+    @Volatile
+    private var castMasterQueue: List<MediaItem> = emptyList()
+    private val castWindowMasterIndices = mutableListOf<Int>()
+    @Volatile
+    private var castCurrentMasterIndex: Int = 0
+    private var castWindowFillJob: Job? = null
     @Volatile
     private var lastDirectSingleStartToken: String? = null
     private var lastAudioOutputState: AudioOutputState = AudioOutputState()
@@ -465,7 +472,9 @@ class ZunePlaybackService : MediaLibraryService() {
         local.pause()
 
         castTransferJob?.cancel()
+        castWindowFillJob?.cancel()
         if (savedQueue.isEmpty()) {
+            clearCastMasterQueueState()
             local.stop()
             remote.repeatMode = savedRepeatMode
             remote.shuffleModeEnabled = savedShuffleMode
@@ -474,6 +483,12 @@ class ZunePlaybackService : MediaLibraryService() {
             refreshSessionCustomLayout()
             notifyAndroidAutoQueueChanged()
             return
+        }
+
+        synchronized(castQueueLock) {
+            castMasterQueue = savedQueue
+            castCurrentMasterIndex = savedIndex
+            castWindowMasterIndices.clear()
         }
 
         isCastTransferInProgress = true
@@ -487,6 +502,13 @@ class ZunePlaybackService : MediaLibraryService() {
                 }
                 if (!remote.isCastSessionAvailable) {
                     return@launch
+                }
+
+                synchronized(castQueueLock) {
+                    castMasterQueue = savedQueue
+                    castCurrentMasterIndex = savedIndex
+                    castWindowMasterIndices.clear()
+                    castWindowMasterIndices.addAll(resolvedForCast.windowMasterIndices)
                 }
 
                 // Cambio atómico de estado, cola y reproductor activo en el mismo turno del hilo principal
@@ -512,25 +534,35 @@ class ZunePlaybackService : MediaLibraryService() {
 
     /**
      * Transfiere de vuelta la reproducción desde [CastPlayer] (Chromecast) hacia [ExoPlayer] (local)
-     * preservando cola, pista activa, posición de reproducción y modos sin interrupciones bruscas.
+     * preservando cola completa, pista activa, posición de reproducción y modos sin perder canciones.
      */
     private fun transferPlaybackToLocal() {
         val local = exoPlayer ?: return
         val remote = castPlayer
         castTransferJob?.cancel()
+        castWindowFillJob?.cancel()
         val hadInFlightCastTransfer = isCastTransferInProgress
         isCastTransferInProgress = false
         if (activePlayer === local) {
             if (hadInFlightCastTransfer) {
+                clearCastMasterQueueState()
                 refreshSessionCustomLayout()
                 notifyAndroidAutoQueueChanged()
             }
             return
         }
 
-        val savedQueue = remote?.let(::snapshotPlayerMediaItems).orEmpty()
-        val savedIndex = (remote?.currentMediaItemIndex ?: 0)
-            .coerceIn(0, (savedQueue.size - 1).coerceAtLeast(0))
+        val remoteWindowIndex = remote?.currentMediaItemIndex ?: C.INDEX_UNSET
+        val savedQueue: List<MediaItem>
+        val resolvedMasterIndex: Int
+        synchronized(castQueueLock) {
+            savedQueue = castMasterQueue.ifEmpty {
+                remote?.let(::snapshotPlayerMediaItems).orEmpty()
+            }
+            resolvedMasterIndex = castWindowMasterIndices.getOrNull(remoteWindowIndex)
+                ?: castCurrentMasterIndex
+        }
+        val savedIndex = resolvedMasterIndex.coerceIn(0, (savedQueue.size - 1).coerceAtLeast(0))
         val savedPositionMs = (remote?.currentPosition ?: 0L).coerceAtLeast(0L)
         val wasPlaying = remote?.let { it.playWhenReady || it.isPlaying } ?: false
         val savedRepeatMode = remote?.repeatMode ?: local.repeatMode
@@ -547,6 +579,8 @@ class ZunePlaybackService : MediaLibraryService() {
                 Log.w(SERVICE_LOG_TAG, "Error limpiando CastPlayer al volver a reproducción local: ${e.message}")
             }
         }
+
+        clearCastMasterQueueState()
 
         if (savedQueue.isNotEmpty()) {
             val restoredLocalItems = savedQueue.map { item ->
@@ -581,84 +615,227 @@ class ZunePlaybackService : MediaLibraryService() {
 
     private data class CastResolvedQueue(
         val items: List<MediaItem>,
-        val mappedStartIndex: Int
+        val mappedStartIndex: Int,
+        val windowMasterIndices: List<Int>
     )
 
+    private fun clearCastMasterQueueState() {
+        synchronized(castQueueLock) {
+            castMasterQueue = emptyList()
+            castWindowMasterIndices.clear()
+            castCurrentMasterIndex = 0
+        }
+    }
+
+    private suspend fun resolveSingleCastMediaItem(
+        item: MediaItem,
+        isPriority: Boolean,
+        prefs: ZuneUserPreferences
+    ): MediaItem? {
+        val track = item.toTrack()
+        val mappedVideoId = track.videoId?.takeIf { it.isNotBlank() }
+            ?: playbackCache.getMappedYouTubeVideoId(track.id)
+            ?: playbackCache.getMappedYouTubeVideoIdBySignature(track.title, track.artist)
+        val effectiveTrack = if (mappedVideoId != null && track.videoId.isNullOrBlank()) {
+            track.copy(videoId = mappedVideoId)
+        } else {
+            track
+        }
+        val directHttps = item.localConfiguration?.uri?.toString()
+            ?.takeUnless { TrackMediaMapper.isBlockedDeezerPreviewUrl(it) }
+            ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        val cached = effectiveTrack.videoId?.let { playbackCache.getValidStream(it) }
+
+        return when {
+            cached != null && cached.streamUrl.startsWith("http") -> {
+                effectiveTrack.copy(
+                    streamUrl = cached.streamUrl,
+                    mimeType = cached.mimeType,
+                    audioFormat = cached.audioFormat,
+                    bitrateKbps = cached.bitrateKbps
+                ).toMediaItem(
+                    resolvedUri = cached.streamUrl,
+                    resolvedMimeType = cached.mimeType,
+                    forCastRemote = true
+                )
+            }
+            directHttps != null -> {
+                effectiveTrack.toMediaItem(
+                    resolvedUri = directHttps,
+                    resolvedMimeType = item.localConfiguration?.mimeType ?: effectiveTrack.mimeType,
+                    forCastRemote = true
+                )
+            }
+            effectiveTrack.isRemote && !prefs.isOfflineMode -> {
+                // Preferimos AAC/M4A (preferOpus = false) para máxima compatibilidad en Chromecast
+                val resolved = withContext(Dispatchers.IO) {
+                    repository.resolveStreamForPlayback(
+                        track = effectiveTrack,
+                        preferOpus = false,
+                        qualityPreset = prefs.audioQuality,
+                        allowOnlineResolution = true,
+                        isPrioritySelection = isPriority
+                    )
+                }.getOrNull()
+                resolved?.let { (enriched, stream) ->
+                    if (stream.streamUrl.startsWith("http")) {
+                        if (effectiveTrack.isDeezerCatalog || effectiveTrack.isSpotifyCatalog) {
+                            playbackCache.putMappedYouTubeVideoId(
+                                catalogTrackId = effectiveTrack.id,
+                                videoId = stream.videoId,
+                                title = effectiveTrack.title,
+                                artist = effectiveTrack.artist
+                            )
+                        }
+                        playbackCache.putStream(stream)
+                        enriched.toMediaItem(
+                            resolvedUri = stream.streamUrl,
+                            resolvedMimeType = stream.mimeType,
+                            forCastRemote = true
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
     /**
-     * Convierte la cola en [MediaItem]s compatibles con el receptor Chromecast (URLs HTTPS directas
-     * y MIME explícito). Prioriza resolver la pista actual al instante y prepara las adyacentes.
+     * Resuelve únicamente la pista actual y las 2 siguientes para enviar a Google Cast sin
+     * resolver toda la lista de golpe. La lista completa se conserva en [castMasterQueue].
      */
     private suspend fun resolveCastMediaItems(
         sourceItems: List<MediaItem>,
         priorityIndex: Int
     ): CastResolvedQueue {
+        if (sourceItems.isEmpty()) {
+            return CastResolvedQueue(emptyList(), 0, emptyList())
+        }
         val prefs = preferencesDataStore.preferencesFlow.first()
+        val safeStart = priorityIndex.coerceIn(0, sourceItems.lastIndex)
+        val endInclusive = (safeStart + CAST_FORWARD_WINDOW_COUNT).coerceAtMost(sourceItems.lastIndex)
         val castItems = mutableListOf<MediaItem>()
+        val windowIndices = mutableListOf<Int>()
         var mappedStart = 0
 
-        sourceItems.forEachIndexed { index, item ->
-            val track = item.toTrack()
-            val directHttps = item.localConfiguration?.uri?.toString()
-                ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
-            val cached = track.videoId?.let { playbackCache.getValidStream(it) }
-
-            val castMediaItem: MediaItem? = when {
-                cached != null && cached.streamUrl.startsWith("http") -> {
-                    track.copy(
-                        streamUrl = cached.streamUrl,
-                        mimeType = cached.mimeType,
-                        audioFormat = cached.audioFormat,
-                        bitrateKbps = cached.bitrateKbps
-                    ).toMediaItem(
-                        resolvedUri = cached.streamUrl,
-                        resolvedMimeType = cached.mimeType,
-                        forCastRemote = true
-                    )
-                }
-                directHttps != null -> {
-                    track.toMediaItem(
-                        resolvedUri = directHttps,
-                        resolvedMimeType = item.localConfiguration?.mimeType ?: track.mimeType,
-                        forCastRemote = true
-                    )
-                }
-                !track.videoId.isNullOrBlank() &&
-                    !prefs.isOfflineMode &&
-                    (index == priorityIndex || index == priorityIndex + 1 || sourceItems.size <= 8) -> {
-                    // Preferimos AAC/M4A (preferOpus = false) para máxima compatibilidad en Chromecast
-                    val resolved = withContext(Dispatchers.IO) {
-                        repository.resolveStreamForPlayback(
-                            track = track,
-                            preferOpus = false,
-                            qualityPreset = prefs.audioQuality,
-                            isPrioritySelection = index == priorityIndex
-                        )
-                    }.getOrNull()
-                    resolved?.let { (enriched, stream) ->
-                        if (stream.streamUrl.startsWith("http")) {
-                            playbackCache.putStream(stream)
-                            enriched.toMediaItem(
-                                resolvedUri = stream.streamUrl,
-                                resolvedMimeType = stream.mimeType,
-                                forCastRemote = true
-                            )
-                        } else {
-                            null
-                        }
-                    }
-                }
-                else -> null
-            }
-
+        for (index in safeStart..endInclusive) {
+            val castMediaItem = resolveSingleCastMediaItem(
+                item = sourceItems[index],
+                isPriority = index == safeStart,
+                prefs = prefs
+            )
             if (castMediaItem != null) {
-                if (index == priorityIndex) {
+                if (index == safeStart) {
                     mappedStart = castItems.size
                 }
                 castItems += castMediaItem
+                windowIndices += index
             }
         }
 
-        return CastResolvedQueue(items = castItems, mappedStartIndex = mappedStart)
+        return CastResolvedQueue(
+            items = castItems,
+            mappedStartIndex = mappedStart,
+            windowMasterIndices = windowIndices
+        )
+    }
+
+    /**
+     * Mantiene poblada la ventana deslizante de Google Cast alrededor de la pista actual:
+     * agrega hasta las 2 siguientes y prepara la anterior si aún no está en [castPlayer],
+     * resolviendo únicamente las canciones faltantes.
+     */
+    private fun ensureCastWindowAroundCurrent() {
+        val remote = castPlayer ?: return
+        if (isServiceDestroyed || activePlayer !== remote) return
+
+        val masterSnapshot: List<MediaItem>
+        val currentMasterIdx: Int
+        val currentWindowIndices: Set<Int>
+        val remoteWindowIndex = remote.currentMediaItemIndex
+        synchronized(castQueueLock) {
+            masterSnapshot = castMasterQueue
+            if (masterSnapshot.isEmpty()) return
+            currentMasterIdx = castWindowMasterIndices.getOrNull(remoteWindowIndex)
+                ?: castCurrentMasterIndex
+            castCurrentMasterIndex = currentMasterIdx.coerceIn(0, masterSnapshot.lastIndex)
+            currentWindowIndices = castWindowMasterIndices.toSet()
+        }
+
+        val forwardTargets = buildList {
+            for (offset in 1..CAST_FORWARD_WINDOW_COUNT) {
+                val candidate = currentMasterIdx + offset
+                val target = when {
+                    candidate in masterSnapshot.indices -> candidate
+                    remote.repeatMode == Player.REPEAT_MODE_ALL && masterSnapshot.size > 1 ->
+                        candidate % masterSnapshot.size
+                    else -> continue
+                }
+                if (target != currentMasterIdx && target !in currentWindowIndices && target !in this) {
+                    add(target)
+                }
+            }
+        }
+        val prevTarget = (currentMasterIdx - 1).takeIf {
+            it in masterSnapshot.indices && it !in currentWindowIndices
+        }
+
+        if (forwardTargets.isEmpty() && prevTarget == null) return
+
+        castWindowFillJob?.cancel()
+        castWindowFillJob = serviceScope.launch {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            for (targetMasterIdx in forwardTargets) {
+                if (!isActive || isServiceDestroyed || castPlayer !== remote || activePlayer !== remote) return@launch
+                if (castMasterQueue !== masterSnapshot) return@launch
+                val resolvedItem = withContext(Dispatchers.IO) {
+                    resolveSingleCastMediaItem(
+                        item = masterSnapshot[targetMasterIdx],
+                        isPriority = false,
+                        prefs = prefs
+                    )
+                } ?: continue
+                if (!isActive || isServiceDestroyed || castPlayer !== remote || activePlayer !== remote) return@launch
+                if (castMasterQueue !== masterSnapshot) return@launch
+                val shouldAdd = synchronized(castQueueLock) {
+                    if (targetMasterIdx !in castWindowMasterIndices) {
+                        castWindowMasterIndices.add(targetMasterIdx)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldAdd) {
+                    remote.addMediaItem(resolvedItem)
+                }
+            }
+            if (prevTarget != null) {
+                if (!isActive || isServiceDestroyed || castPlayer !== remote || activePlayer !== remote) return@launch
+                if (castMasterQueue !== masterSnapshot) return@launch
+                val resolvedPrev = withContext(Dispatchers.IO) {
+                    resolveSingleCastMediaItem(
+                        item = masterSnapshot[prevTarget],
+                        isPriority = false,
+                        prefs = prefs
+                    )
+                } ?: return@launch
+                if (!isActive || isServiceDestroyed || castPlayer !== remote || activePlayer !== remote) return@launch
+                if (castMasterQueue !== masterSnapshot) return@launch
+                val shouldPrepend = synchronized(castQueueLock) {
+                    if (prevTarget !in castWindowMasterIndices) {
+                        castWindowMasterIndices.add(0, prevTarget)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldPrepend) {
+                    remote.addMediaItem(0, resolvedPrev)
+                }
+            }
+        }
     }
 
     /**
@@ -708,12 +885,26 @@ class ZunePlaybackService : MediaLibraryService() {
     }
 
     private fun notifyAndroidAutoQueueChanged() {
-        val count = (activePlayer ?: exoPlayer)?.mediaItemCount ?: 0
+        val count = if (activePlayer === castPlayer && castMasterQueue.isNotEmpty()) {
+            castMasterQueue.size
+        } else {
+            (activePlayer ?: exoPlayer)?.mediaItemCount ?: 0
+        }
         mediaLibrarySession?.notifyChildrenChanged(NODE_QUEUE, count, null)
     }
 
     private val castPlayerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val remote = castPlayer
+            if (remote != null) {
+                val windowIdx = remote.currentMediaItemIndex
+                synchronized(castQueueLock) {
+                    castWindowMasterIndices.getOrNull(windowIdx)?.let { masterIdx ->
+                        castCurrentMasterIndex = masterIdx
+                    }
+                }
+                ensureCastWindowAroundCurrent()
+            }
             mediaItem?.toTrack()?.let { playbackCache.recordPlayedTrack(it) }
             refreshSessionCustomLayout()
             notifyAndroidAutoQueueChanged()
@@ -729,6 +920,9 @@ class ZunePlaybackService : MediaLibraryService() {
 
         override fun onRepeatModeChanged(repeatMode: Int) {
             refreshSessionCustomLayout()
+            if (repeatMode == Player.REPEAT_MODE_ALL) {
+                ensureCastWindowAroundCurrent()
+            }
         }
     }
 
@@ -931,6 +1125,8 @@ class ZunePlaybackService : MediaLibraryService() {
         crossfadeWatcherJob?.cancel()
         fadeInJob?.cancel()
         castTransferJob?.cancel()
+        castWindowFillJob?.cancel()
+        clearCastMasterQueueState()
         cancelScheduledSponsorMessages()
         activeSponsorMediaId = null
         activeSponsorVideoId = null
@@ -2165,11 +2361,59 @@ class ZunePlaybackService : MediaLibraryService() {
     private suspend fun resolvePlayableMediaItems(
         items: List<MediaItem>,
         priorityIndex: Int = 0,
-        isCastTargetOverride: Boolean? = null
+        isCastTargetOverride: Boolean? = null,
+        appendToCastMasterQueue: Boolean = false
     ): MutableList<MediaItem> {
         val prefs = preferencesDataStore.preferencesFlow.first()
         val isCastTarget = isCastTargetOverride ?: (activePlayer === castPlayer && castPlayer != null)
         val preferOpus = if (isCastTarget) false else prefs.preferOpusAudio
+
+        if (isCastTarget) {
+            if (appendToCastMasterQueue) {
+                val baseMasterSize: Int
+                val currentMasterIdx: Int
+                val windowCopy: Set<Int>
+                synchronized(castQueueLock) {
+                    baseMasterSize = castMasterQueue.size
+                    castMasterQueue = castMasterQueue + items
+                    currentMasterIdx = castCurrentMasterIndex
+                    windowCopy = castWindowMasterIndices.toSet()
+                }
+                val addedForWindow = mutableListOf<MediaItem>()
+                items.forEachIndexed { offset, item ->
+                    val masterIdx = baseMasterSize + offset
+                    if (masterIdx in currentMasterIdx..(currentMasterIdx + CAST_FORWARD_WINDOW_COUNT) &&
+                        masterIdx !in windowCopy
+                    ) {
+                        val resolved = resolveSingleCastMediaItem(
+                            item = item,
+                            isPriority = masterIdx == currentMasterIdx,
+                            prefs = prefs
+                        )
+                        if (resolved != null) {
+                            synchronized(castQueueLock) {
+                                if (masterIdx !in castWindowMasterIndices) {
+                                    castWindowMasterIndices.add(masterIdx)
+                                    addedForWindow += resolved
+                                }
+                            }
+                        }
+                    }
+                }
+                return addedForWindow
+            }
+
+            castWindowFillJob?.cancel()
+            val safeStart = priorityIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+            val resolvedQueue = resolveCastMediaItems(sourceItems = items, priorityIndex = safeStart)
+            synchronized(castQueueLock) {
+                castMasterQueue = items
+                castCurrentMasterIndex = safeStart
+                castWindowMasterIndices.clear()
+                castWindowMasterIndices.addAll(resolvedQueue.windowMasterIndices)
+            }
+            return resolvedQueue.items.toMutableList()
+        }
 
         return items.mapIndexedNotNull { index, item ->
             val track = item.toTrack()
@@ -2187,58 +2431,7 @@ class ZunePlaybackService : MediaLibraryService() {
             val isAlreadyLocalFile = effectiveTrack.isLocal && existingUri.isNotBlank()
             val isDeezerOrUnresolvedRemote = effectiveTrack.isRemote && effectiveTrack.videoId.isNullOrBlank()
 
-            if (isCastTarget) {
-                // Cuando se transmite por Google Cast, cada pista debe llevar URL HTTPS directa y MIME explícito
-                val cached = effectiveTrack.videoId?.let { playbackCache.getValidStream(it) }
-                when {
-                    cached != null && cached.streamUrl.startsWith("http") -> {
-                        effectiveTrack.copy(
-                            streamUrl = cached.streamUrl,
-                            mimeType = cached.mimeType,
-                            audioFormat = cached.audioFormat,
-                            bitrateKbps = cached.bitrateKbps
-                        ).toMediaItem(
-                            resolvedUri = cached.streamUrl,
-                            resolvedMimeType = cached.mimeType,
-                            forCastRemote = true
-                        )
-                    }
-                    existingUri.startsWith("http") -> {
-                        effectiveTrack.toMediaItem(
-                            resolvedUri = existingUri,
-                            resolvedMimeType = item.localConfiguration?.mimeType ?: effectiveTrack.mimeType,
-                            forCastRemote = true
-                        )
-                    }
-                    (!effectiveTrack.videoId.isNullOrBlank() || isDeezerOrUnresolvedRemote) &&
-                        (index == priorityIndex || items.size <= 5) -> {
-                        repository.resolveStreamForPlayback(
-                            track = effectiveTrack,
-                            preferOpus = false,
-                            qualityPreset = prefs.audioQuality,
-                            allowOnlineResolution = !prefs.isOfflineMode
-                        ).getOrNull()
-                            ?.takeIf { (_, stream) -> stream.streamUrl.startsWith("http") }
-                            ?.let { (enrichedTrack, stream) ->
-                                if (effectiveTrack.isDeezerCatalog || effectiveTrack.isSpotifyCatalog) {
-                                    playbackCache.putMappedYouTubeVideoId(
-                                        catalogTrackId = effectiveTrack.id,
-                                        videoId = stream.videoId,
-                                        title = effectiveTrack.title,
-                                        artist = effectiveTrack.artist
-                                    )
-                                }
-                                playbackCache.putStream(stream)
-                                enrichedTrack.toMediaItem(
-                                    resolvedUri = stream.streamUrl,
-                                    resolvedMimeType = stream.mimeType,
-                                    forCastRemote = true
-                                )
-                            }
-                    }
-                    else -> null
-                }
-            } else if (isAlreadyLocalFile) {
+            if (isAlreadyLocalFile) {
                 item
             } else if (effectiveTrack.isLocal && effectiveTrack.mediaUri.isNotBlank()) {
                 effectiveTrack.toMediaItem(resolvedUri = effectiveTrack.mediaUri)
@@ -2578,6 +2771,10 @@ class ZunePlaybackService : MediaLibraryService() {
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> = serviceScope.asListenableFuture {
             val targetPackage = controller.packageName
+            val isExternalController = targetPackage.isNotBlank() && targetPackage != packageName
+            if (isExternalController && mediaItems.isNotEmpty()) {
+                playbackCache.resetAutoSkipCounter()
+            }
             val isCastTarget = activePlayer === castPlayer && castPlayer != null
             withContext(Dispatchers.IO) {
                 val skipNetworkResolution = !isCastTarget &&
@@ -2593,18 +2790,23 @@ class ZunePlaybackService : MediaLibraryService() {
                         return@withContext mutableListOf()
                     }
                 }
-                val hydrated = mediaItems.mapNotNull { item ->
-                    if (item.localConfiguration != null &&
-                        !isContextualMediaId(item.mediaId) &&
-                        isValidMediaItemMetadata(item)
-                    ) {
-                        indexTrackInGlobalCache(item.toTrack())
-                        item
-                    } else if (skipNetworkResolution) {
-                        indexTrackInGlobalCache(item.toTrack())
-                        item.toTrack().toMediaItem()
-                    } else {
-                        resolveMediaItemByIdForPlayback(item, targetPackage)
+                val hydrated = mediaItems.flatMap { item ->
+                    val voiceQuery = item.requestMetadata.searchQuery
+                    when {
+                        voiceQuery != null -> {
+                            resolveVoiceSearchMediaItems(voiceQuery, targetPackage).first
+                        }
+                        item.localConfiguration != null &&
+                            !isContextualMediaId(item.mediaId) &&
+                            isValidMediaItemMetadata(item) -> {
+                            indexTrackInGlobalCache(item.toTrack())
+                            listOf(item)
+                        }
+                        skipNetworkResolution -> {
+                            indexTrackInGlobalCache(item.toTrack())
+                            listOf(item.toTrack().toMediaItem())
+                        }
+                        else -> listOfNotNull(resolveMediaItemByIdForPlayback(item, targetPackage))
                     }
                 }
                 if (hydrated.isEmpty()) {
@@ -2613,7 +2815,8 @@ class ZunePlaybackService : MediaLibraryService() {
                 resolvePlayableMediaItems(
                     items = hydrated,
                     priorityIndex = if (skipNetworkResolution) -1 else 0,
-                    isCastTargetOverride = isCastTarget
+                    isCastTargetOverride = isCastTarget,
+                    appendToCastMasterQueue = isCastTarget
                 )
             }
         }
@@ -2633,6 +2836,10 @@ class ZunePlaybackService : MediaLibraryService() {
                     0,
                     C.TIME_UNSET
                 )
+            }
+            val isExternalController = targetPackage.isNotBlank() && targetPackage != packageName
+            if (isExternalController) {
+                playbackCache.resetAutoSkipCounter()
             }
             val isCastTarget = activePlayer === castPlayer && castPlayer != null
             val incomingSnapshot = mediaItems.toList()
@@ -2706,6 +2913,33 @@ class ZunePlaybackService : MediaLibraryService() {
                 return@launchCancellableSetMediaItems result
             }
 
+            // 0b. Intercepta búsquedas por voz de Android Auto (`requestMetadata.searchQuery`)
+            val anchorVoiceQuery = anchorItem.requestMetadata.searchQuery
+            if (incomingSnapshot.size == 1 && anchorVoiceQuery != null) {
+                val (voiceResult, voiceContext) = withContext(Dispatchers.IO) {
+                    val (voiceItems, ctx) = resolveVoiceSearchMediaItems(anchorVoiceQuery, targetPackage)
+                    if (voiceItems.isEmpty()) {
+                        return@withContext MediaSession.MediaItemsWithStartPosition(
+                            emptyList(),
+                            0,
+                            C.TIME_UNSET
+                        ) to null
+                    }
+                    val resolved = resolvePlayableMediaItems(
+                        items = voiceItems,
+                        priorityIndex = 0,
+                        isCastTargetOverride = isCastTarget
+                    )
+                    MediaSession.MediaItemsWithStartPosition(
+                        resolved,
+                        0,
+                        startPositionMs.takeIf { it >= 0L } ?: C.TIME_UNSET
+                    ) to ctx
+                }
+                voiceContext?.let(::updatePlaybackContext)
+                return@launchCancellableSetMediaItems voiceResult
+            }
+
             // 1. Intercepta selección individual de Android Auto (o mediaId contextual/sin metadatos)
             if (incomingSnapshot.size == 1 && anchorMediaId.isNotBlank()) {
                 val (result, pendingContext) = withContext(Dispatchers.IO) {
@@ -2732,7 +2966,13 @@ class ZunePlaybackService : MediaLibraryService() {
                             priorityIndex = safeStart,
                             isCastTargetOverride = isCastTarget
                         )
-                        val resolvedStart = safeStart.coerceIn(0, (resolved.size - 1).coerceAtLeast(0))
+                        val resolvedStart = if (isCastTarget) {
+                            synchronized(castQueueLock) {
+                                castWindowMasterIndices.indexOf(castCurrentMasterIndex)
+                            }.coerceIn(0, (resolved.size - 1).coerceAtLeast(0))
+                        } else {
+                            safeStart.coerceIn(0, (resolved.size - 1).coerceAtLeast(0))
+                        }
                         return@withContext MediaSession.MediaItemsWithStartPosition(
                             resolved,
                             resolvedStart,
@@ -2797,7 +3037,13 @@ class ZunePlaybackService : MediaLibraryService() {
                     priorityIndex = mappedStartIndex,
                     isCastTargetOverride = isCastTarget
                 )
-                val resolvedStart = mappedStartIndex.coerceIn(0, (resolved.size - 1).coerceAtLeast(0))
+                val resolvedStart = if (isCastTarget) {
+                    synchronized(castQueueLock) {
+                        castWindowMasterIndices.indexOf(castCurrentMasterIndex)
+                    }.coerceIn(0, (resolved.size - 1).coerceAtLeast(0))
+                } else {
+                    mappedStartIndex.coerceIn(0, (resolved.size - 1).coerceAtLeast(0))
+                }
                 MediaSession.MediaItemsWithStartPosition(resolved, resolvedStart, startPositionMs)
             }
 
@@ -4031,6 +4277,39 @@ class ZunePlaybackService : MediaLibraryService() {
                 playbackContextTitle = cleanQuery
             )
         }
+    }
+
+    private suspend fun resolveVoiceSearchMediaItems(
+        rawQuery: String,
+        targetPackage: String?
+    ): Pair<List<MediaItem>, ActivePlaybackContext> {
+        val cleanQuery = rawQuery.trim()
+        if (cleanQuery.isNotEmpty()) {
+            val found = executeHybridAndroidAutoSearch(cleanQuery, targetPackage)
+            found.forEach { item -> indexTrackInGlobalCache(item.toTrack()) }
+            val ctx = ActivePlaybackContext(
+                type = CONTEXT_SEARCH,
+                id = cleanQuery.lowercase(Locale.ROOT),
+                title = cleanQuery
+            )
+            return found to ctx
+        }
+        val fallbackTracks = loadRecentTracks().ifEmpty { loadLocalAndDownloadedTracks() }
+        val fallbackItems = enrichFavorites(fallbackTracks.distinctBy { it.id }).map { track ->
+            indexTrackInGlobalCache(track)
+            track.toMediaItem(
+                artworkUriOverride = resolveAccessibleArtworkUri(
+                    track.artworkUri,
+                    targetPackage,
+                    R.drawable.ic_auto_tab_music
+                ),
+                playbackContextType = CONTEXT_QUEUE,
+                playbackContextId = NODE_QUEUE,
+                playbackContextTitle = "Reproducción por voz"
+            )
+        }
+        val ctx = ActivePlaybackContext(type = CONTEXT_QUEUE, id = NODE_QUEUE, title = "Cola actual")
+        return fallbackItems to ctx
     }
 
     /**
@@ -5419,6 +5698,7 @@ class ZunePlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        private const val CAST_FORWARD_WINDOW_COUNT = 2
         const val NODE_ROOT = "root"
         const val LEGACY_NODE_ROOT = "zune_root"
         const val NODE_TAB_INICIO = "inicio"
