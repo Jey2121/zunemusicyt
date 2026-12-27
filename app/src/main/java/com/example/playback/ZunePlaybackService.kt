@@ -1783,6 +1783,12 @@ class ZunePlaybackService : MediaLibraryService() {
                     continue
                 }
 
+                if (player.repeatMode == Player.REPEAT_MODE_ONE) {
+                    if (player.volume != 1.0f) player.volume = 1.0f
+                    delay(CROSSFADE_IDLE_POLL_MS)
+                    continue
+                }
+
                 val durationMs = player.duration
                 val currentPosMs = player.currentPosition.coerceAtLeast(0L)
                 val hasNext = player.hasNextMediaItem()
@@ -2328,10 +2334,10 @@ class ZunePlaybackService : MediaLibraryService() {
 
         val durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         if (durationMs > 0L && segment.endMs >= durationMs - OUTRO_END_TOLERANCE_MS) {
-            if (player.hasNextMediaItem()) {
-                player.seekToNextMediaItem()
-            } else {
+            if (player.repeatMode == Player.REPEAT_MODE_ONE || !player.hasNextMediaItem()) {
                 player.seekTo(durationMs)
+            } else {
+                player.seekToNextMediaItem()
             }
         } else {
             player.seekTo(segment.endMs)
