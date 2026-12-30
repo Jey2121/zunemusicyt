@@ -54,6 +54,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -107,6 +108,20 @@ class InnerTubeXStreamEngine @Inject constructor(
             .readTimeout(PLAYER_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .writeTimeout(PLAYER_WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .callTimeout(PLAYER_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    /**
+     * Cliente OkHttp dedicado a búsquedas interactivas: comparte pool de conexiones y limita
+     * cada petición HTTP a 8 s con cancelación real al cambiar de consulta o agotar el tiempo.
+     */
+    private val searchOkHttpClient: OkHttpClient by lazy {
+        sharedOkHttpClient.newBuilder()
+            .connectTimeout(6_000L, TimeUnit.MILLISECONDS)
+            .readTimeout(7_500L, TimeUnit.MILLISECONDS)
+            .writeTimeout(6_000L, TimeUnit.MILLISECONDS)
+            .callTimeout(8_000L, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
             .build()
     }
 
@@ -881,18 +896,22 @@ class InnerTubeXStreamEngine @Inject constructor(
         query: String,
         limit: Int = 20
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanedQuery = query.trim()
-            if (cleanedQuery.isEmpty()) return@runCatching emptyList()
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
 
+        try {
+            var lastError: Throwable? = null
             val (strictSongs, topResults) = coroutineScope {
                 val strictDeferred = async {
-                    executeSearchWithFallback(
+                    val primary = executeSearchWithFallbackCancellable(
                         query = cleanedQuery,
                         params = SEARCH_PARAMS_SONGS,
                         isStrictSongsFilter = true
-                    ).ifEmpty {
-                        executeSearchWithFallback(
+                    )
+                    if (primary.isNotEmpty()) {
+                        primary
+                    } else {
+                        executeSearchWithFallbackCancellable(
                             query = cleanedQuery,
                             params = SEARCH_PARAMS_SONGS_ALT,
                             isStrictSongsFilter = true
@@ -900,21 +919,36 @@ class InnerTubeXStreamEngine @Inject constructor(
                     }
                 }
                 val topResultDeferred = async {
-                    executeSearchWithFallback(
+                    executeSearchWithFallbackCancellable(
                         query = cleanedQuery,
                         params = null,
                         isStrictSongsFilter = false
                     )
                 }
-                strictDeferred.await() to topResultDeferred.await()
+                val strictRes = runCatching { strictDeferred.await() }
+                    .onFailure { if (it is CancellationException) throw it; lastError = it }
+                    .getOrDefault(emptyList())
+                val topRes = runCatching { topResultDeferred.await() }
+                    .onFailure { if (it is CancellationException) throw it; lastError = lastError ?: it }
+                    .getOrDefault(emptyList())
+                strictRes to topRes
             }
 
-            InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
+            val merged = InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
                 query = cleanedQuery,
                 strictSongsCandidates = strictSongs,
                 topResultCandidates = topResults,
                 limit = limit
             )
+            if (merged.isEmpty() && lastError != null) {
+                Result.failure(lastError!!)
+            } else {
+                Result.success(merged)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
         }
     }
 
@@ -975,27 +1009,39 @@ class InnerTubeXStreamEngine @Inject constructor(
         }
     }
 
-    private fun executeSearchWithFallback(
+    private suspend fun executeSearchWithFallbackCancellable(
         query: String,
         params: String?,
         isStrictSongsFilter: Boolean
     ): List<ParsedOfficialSearchTrack> {
         val loginAttempts = if (hasAuthenticatedSession()) listOf(true, false) else listOf(false)
+        var lastError: Throwable? = null
+        var anySucceeded = false
         for (useAuth in loginAttempts) {
-            val parsed = runCatching {
-                val rawJson = executeWebRemixSearch(
+            currentCoroutineContext().ensureActive()
+            val parsed = try {
+                val rawJson = executeWebRemixSearchCancellable(
                     query = query,
                     params = params,
                     authenticated = useAuth
                 )
+                anySucceeded = true
                 InnerTubeOfficialSearchParser.parseSearchResponse(
                     rawJson = rawJson,
                     isStrictSongsFilter = isStrictSongsFilter
                 )
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                lastError = err
+                null
+            }
             if (!parsed.isNullOrEmpty()) {
                 return parsed
             }
+        }
+        if (!anySucceeded && lastError != null) {
+            throw lastError
         }
         return emptyList()
     }
@@ -1007,22 +1053,29 @@ class InnerTubeXStreamEngine @Inject constructor(
         query: String,
         limit: Int = 18
     ): Result<List<RemoteYouTubePlaylist>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanedQuery = query.trim()
-            if (cleanedQuery.isEmpty()) return@runCatching emptyList()
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
 
+        try {
+            var lastError: Throwable? = null
             val (featured, community) = coroutineScope {
                 val featuredDeferred = async {
-                    executeRawSearchWithFallback(cleanedQuery, SEARCH_PARAMS_FEATURED_PLAYLISTS) { raw ->
+                    executeRawSearchWithFallbackCancellable(cleanedQuery, SEARCH_PARAMS_FEATURED_PLAYLISTS) { raw ->
                         InnerTubeCategorySearchParser.parsePlaylistSearchResponse(raw, limit)
                     }
                 }
                 val communityDeferred = async {
-                    executeRawSearchWithFallback(cleanedQuery, SEARCH_PARAMS_PLAYLISTS) { raw ->
+                    executeRawSearchWithFallbackCancellable(cleanedQuery, SEARCH_PARAMS_PLAYLISTS) { raw ->
                         InnerTubeCategorySearchParser.parsePlaylistSearchResponse(raw, limit)
                     }
                 }
-                featuredDeferred.await() to communityDeferred.await()
+                val feat = runCatching { featuredDeferred.await() }
+                    .onFailure { if (it is CancellationException) throw it; lastError = it }
+                    .getOrDefault(emptyList())
+                val comm = runCatching { communityDeferred.await() }
+                    .onFailure { if (it is CancellationException) throw it; lastError = lastError ?: it }
+                    .getOrDefault(emptyList())
+                feat to comm
             }
 
             val merged = LinkedHashMap<String, RemoteYouTubePlaylist>()
@@ -1032,16 +1085,29 @@ class InnerTubeXStreamEngine @Inject constructor(
             }
 
             if (merged.isEmpty()) {
-                val general = executeRawSearchWithFallback(cleanedQuery, null) { raw ->
-                    InnerTubeCategorySearchParser.parsePlaylistSearchResponse(raw, limit)
-                }
+                val general = runCatching {
+                    executeRawSearchWithFallbackCancellable(cleanedQuery, null) { raw ->
+                        InnerTubeCategorySearchParser.parsePlaylistSearchResponse(raw, limit)
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    lastError = lastError ?: it
+                }.getOrDefault(emptyList())
                 general.forEach { playlist ->
                     val key = playlist.browseId.removePrefix("VL").lowercase(Locale.ROOT)
                     if (key.isNotBlank()) merged.putIfAbsent(key, playlist)
                 }
             }
 
-            merged.values.take(limit)
+            if (merged.isEmpty() && lastError != null) {
+                Result.failure(lastError!!)
+            } else {
+                Result.success(merged.values.take(limit))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
         }
     }
 
@@ -1052,23 +1118,127 @@ class InnerTubeXStreamEngine @Inject constructor(
         query: String,
         limit: Int = 18
     ): Result<List<RemoteSearchArtist>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanedQuery = query.trim()
-            if (cleanedQuery.isEmpty()) return@runCatching emptyList()
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
 
-            val strictArtists = executeRawSearchWithFallback(cleanedQuery, SEARCH_PARAMS_ARTISTS) { raw ->
-                InnerTubeCategorySearchParser.parseArtistSearchResponse(raw, limit)
-            }.ifEmpty {
-                executeRawSearchWithFallback(cleanedQuery, SEARCH_PARAMS_ARTISTS_ALT) { raw ->
-                    InnerTubeCategorySearchParser.parseArtistSearchResponse(raw, limit)
-                }
-            }.ifEmpty {
-                executeRawSearchWithFallback(cleanedQuery, null) { raw ->
-                    InnerTubeCategorySearchParser.parseArtistSearchResponse(raw, limit)
+        try {
+            var lastError: Throwable? = null
+            suspend fun runPass(params: String?): List<RemoteSearchArtist> {
+                return try {
+                    executeRawSearchWithFallbackCancellable(cleanedQuery, params) { raw ->
+                        InnerTubeCategorySearchParser.parseArtistSearchResponse(raw, limit)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    lastError = lastError ?: err
+                    emptyList()
                 }
             }
 
-            strictArtists.take(limit)
+            val strictArtists = runPass(SEARCH_PARAMS_ARTISTS)
+                .ifEmpty { runPass(SEARCH_PARAMS_ARTISTS_ALT) }
+                .ifEmpty { runPass(null) }
+
+            if (strictArtists.isEmpty() && lastError != null) {
+                Result.failure(lastError!!)
+            } else {
+                Result.success(strictArtists.take(limit))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
+    }
+
+    /**
+     * Busca álbumes oficiales en YouTube Music (`WEB_REMIX`).
+     */
+    suspend fun searchAlbums(
+        query: String,
+        limit: Int = 15
+    ): Result<List<RemoteArtistAlbum>> = withContext(Dispatchers.IO) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
+
+        try {
+            var lastError: Throwable? = null
+            suspend fun runPass(params: String?): List<RemoteArtistAlbum> {
+                return try {
+                    executeRawSearchWithFallbackCancellable(cleanedQuery, params) { raw ->
+                        InnerTubeCategorySearchParser.parseAlbumSearchResponse(raw, limit)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    lastError = lastError ?: err
+                    emptyList()
+                }
+            }
+
+            val albums = runPass(SEARCH_PARAMS_ALBUMS)
+                .ifEmpty { runPass(SEARCH_PARAMS_ALBUMS_ALT) }
+                .ifEmpty { runPass(null) }
+
+            if (albums.isEmpty() && lastError != null) {
+                Result.failure(lastError!!)
+            } else {
+                Result.success(albums.distinctBy { it.browseId }.take(limit))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
+    }
+
+    /**
+     * Obtiene playlists y álbumes en tendencia desde `FEmusic_charts` (con respaldo a `FEmusic_explore`).
+     */
+    suspend fun fetchChartPlaylistsAndAlbums(
+        limit: Int = 20
+    ): Result<Pair<List<RemoteYouTubePlaylist>, List<RemoteArtistAlbum>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val loginAttempts = if (hasAuthenticatedSession()) listOf(true, false) else listOf(false)
+            val playlists = LinkedHashMap<String, RemoteYouTubePlaylist>()
+            val albums = LinkedHashMap<String, RemoteArtistAlbum>()
+
+            for (browseId in listOf(BROWSE_CHARTS, BROWSE_EXPLORE)) {
+                var rawJson: String? = null
+                for (useAuth in loginAttempts) {
+                    val candidate = runCatching {
+                        executeWebRemixBrowse(
+                            browseId = browseId,
+                            params = null,
+                            authenticated = useAuth
+                        )
+                    }.getOrNull()
+                    if (!candidate.isNullOrBlank()) {
+                        rawJson = candidate
+                        break
+                    }
+                }
+                if (!rawJson.isNullOrBlank()) {
+                    if (playlists.size < limit) {
+                        InnerTubeLibraryParser.parsePlaylistsBrowseResponse(rawJson).forEach { pl ->
+                            if (playlists.size < limit) {
+                                playlists.putIfAbsent(pl.browseId, pl)
+                            }
+                        }
+                    }
+                    if (albums.size < limit) {
+                        InnerTubeCategorySearchParser.parseAlbumSearchResponse(rawJson, limit).forEach { album ->
+                            if (albums.size < limit) {
+                                albums.putIfAbsent(album.browseId, album)
+                            }
+                        }
+                    }
+                }
+                if (playlists.isNotEmpty() && albums.isNotEmpty()) break
+            }
+
+            playlists.values.take(limit) to albums.values.take(limit)
         }
     }
 
@@ -1178,26 +1348,119 @@ class InnerTubeXStreamEngine @Inject constructor(
         }
     }
 
-    private fun <T> executeRawSearchWithFallback(
+    private suspend fun <T> executeRawSearchWithFallbackCancellable(
         query: String,
         params: String?,
         parser: (String) -> List<T>
     ): List<T> {
         val loginAttempts = if (hasAuthenticatedSession()) listOf(true, false) else listOf(false)
+        var lastError: Throwable? = null
+        var anySucceeded = false
         for (useAuth in loginAttempts) {
-            val parsed = runCatching {
-                val rawJson = executeWebRemixSearch(
+            currentCoroutineContext().ensureActive()
+            val parsed = try {
+                val rawJson = executeWebRemixSearchCancellable(
                     query = query,
                     params = params,
                     authenticated = useAuth
                 )
+                anySucceeded = true
                 parser(rawJson)
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                lastError = err
+                null
+            }
             if (!parsed.isNullOrEmpty()) {
                 return parsed
             }
         }
+        if (!anySucceeded && lastError != null) {
+            throw lastError
+        }
         return emptyList()
+    }
+
+    private suspend fun executeWebRemixSearchCancellable(
+        query: String,
+        params: String?,
+        authenticated: Boolean
+    ): String {
+        val (hl, gl) = resolveWebRemixLocale()
+        val cleanParams = params?.trim()?.takeIf { it.isNotEmpty() }
+        val payloadJson = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", WEB_REMIX_CLIENT_NAME)
+                    put("clientVersion", WEB_REMIX_CLIENT_VERSION)
+                    put("hl", hl)
+                    put("gl", gl)
+                    if (authenticated) {
+                        val visitor = syncedVisitorData.trim()
+                        if (visitor.isNotBlank()) {
+                            put("visitorData", visitor)
+                        }
+                    }
+                }
+            }
+            put("query", query)
+            if (cleanParams != null) {
+                put("params", cleanParams)
+            }
+        }.toString()
+
+        val operationName = "search($query)"
+        val request = buildWebRemixPostRequest(
+            url = YT_MUSIC_SEARCH_URL,
+            payloadJson = payloadJson,
+            hl = hl,
+            gl = gl,
+            authenticated = authenticated
+        )
+
+        return suspendCancellableCoroutine { continuation ->
+            val call = searchOkHttpClient.newCall(request)
+            continuation.invokeOnCancellation {
+                call.cancel()
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { res ->
+                        val bodyText = try {
+                            res.body.string()
+                        } catch (e: Throwable) {
+                            if (continuation.isActive) continuation.resumeWithException(e)
+                            return
+                        }
+                        if (!continuation.isActive) return
+                        if (!res.isSuccessful) {
+                            continuation.resumeWithException(
+                                InnerTubeBrowseHttpException(
+                                    statusCode = res.code,
+                                    operation = operationName,
+                                    authenticated = authenticated
+                                )
+                            )
+                            return
+                        }
+                        if (bodyText.isBlank()) {
+                            continuation.resumeWithException(
+                                IllegalStateException("Respuesta vacía de YouTube Music en $operationName")
+                            )
+                            return
+                        }
+                        continuation.resume(bodyText)
+                    }
+                }
+            })
+        }
     }
 
     /**
@@ -1515,6 +1778,37 @@ class InnerTubeXStreamEngine @Inject constructor(
         authenticated: Boolean,
         operationName: String
     ): String {
+        val request = buildWebRemixPostRequest(
+            url = url,
+            payloadJson = payloadJson,
+            hl = hl,
+            gl = gl,
+            authenticated = authenticated
+        )
+
+        sharedOkHttpClient.newCall(request).execute().use { response ->
+            val bodyText = response.body.string()
+            if (!response.isSuccessful) {
+                throw InnerTubeBrowseHttpException(
+                    statusCode = response.code,
+                    operation = operationName,
+                    authenticated = authenticated
+                )
+            }
+            if (bodyText.isBlank()) {
+                error("Respuesta vacía de YouTube Music en $operationName")
+            }
+            return bodyText
+        }
+    }
+
+    private fun buildWebRemixPostRequest(
+        url: String,
+        payloadJson: String,
+        hl: String,
+        gl: String,
+        authenticated: Boolean
+    ): Request {
         val requestBuilder = Request.Builder()
             .url(url)
             .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
@@ -1545,21 +1839,7 @@ class InnerTubeXStreamEngine @Inject constructor(
                 requestBuilder.header("X-Goog-Visitor-Id", visitor)
             }
         }
-
-        sharedOkHttpClient.newCall(requestBuilder.build()).execute().use { response ->
-            val bodyText = response.body.string()
-            if (!response.isSuccessful) {
-                throw InnerTubeBrowseHttpException(
-                    statusCode = response.code,
-                    operation = operationName,
-                    authenticated = authenticated
-                )
-            }
-            if (bodyText.isBlank()) {
-                error("Respuesta vacía de YouTube Music en $operationName")
-            }
-            return bodyText
-        }
+        return requestBuilder.build()
     }
 
     private fun resolveWebRemixLocale(): Pair<String, String> {
@@ -2227,6 +2507,8 @@ class InnerTubeXStreamEngine @Inject constructor(
         private const val SEARCH_PARAMS_FEATURED_PLAYLISTS = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ="
         private const val SEARCH_PARAMS_ARTISTS = "EgWKAQIgAWoKEAkQBRAKEAMQBA=="
         private const val SEARCH_PARAMS_ARTISTS_ALT = "EgWKAQIgAQ=="
+        private const val SEARCH_PARAMS_ALBUMS = "EgWKAQIYAWoKEAkQBRAKEAMQBA=="
+        private const val SEARCH_PARAMS_ALBUMS_ALT = "EgWKAQIYAQ=="
         private const val WEB_REMIX_CLIENT_NAME = "WEB_REMIX"
         private const val WEB_REMIX_CLIENT_ID = "67"
         private const val WEB_REMIX_CLIENT_VERSION = "1.20250514.01.00"

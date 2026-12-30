@@ -109,6 +109,7 @@ fun SearchScreen(
     query: String,
     selectedFilter: SearchSourceFilter,
     isSearching: Boolean,
+    hasSearchError: Boolean = false,
     songResults: List<Track>,
     remotePlaylistResults: List<MoodPlaylistItem>,
     localPlaylistResults: List<HybridPlaylist>,
@@ -121,6 +122,7 @@ fun SearchScreen(
     playlists: List<HybridPlaylist> = emptyList(),
     statusMessage: String? = null,
     onQueryChange: (String) -> Unit,
+    onRetrySearch: () -> Unit = {},
     onSelectFilter: (SearchSourceFilter) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onOpenRemotePlaylist: (MoodPlaylistItem) -> Unit,
@@ -194,6 +196,7 @@ fun SearchScreen(
 
     val activeTrackId = playback.currentTrack?.id
     val isPlaying = playback.isPlaying
+    val playWhenReady = playback.playWhenReady
     val totalPlaylistMatches = localPlaylistResults.size + remotePlaylistResults.size
 
     LaunchedEffect(statusMessage) {
@@ -342,10 +345,12 @@ fun SearchScreen(
                             SearchSongsTabContent(
                                 query = query,
                                 isSearching = isSearching,
+                                hasSearchError = hasSearchError,
                                 isOfflineMode = isOfflineMode,
                                 songResults = songResults,
                                 activeTrackId = activeTrackId,
                                 isPlaying = isPlaying,
+                                playWhenReady = playWhenReady,
                                 onPlayTrack = { track, queue ->
                                     keyboardController?.hide()
                                     onPlayTrack(track, queue)
@@ -355,6 +360,7 @@ fun SearchScreen(
                                 onDownloadOffline = onDownloadOffline,
                                 onToggleFavorite = onToggleFavorite,
                                 onSwitchToLocal = { onSelectFilter(SearchSourceFilter.LOCAL) },
+                                onRetrySearch = onRetrySearch,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
@@ -365,6 +371,7 @@ fun SearchScreen(
                             SearchPlaylistsTabContent(
                                 query = query,
                                 isSearching = isSearching,
+                                hasSearchError = hasSearchError,
                                 localPlaylists = localPlaylistResults,
                                 remotePlaylists = remotePlaylistResults,
                                 onOpenLocalPlaylist = { playlist ->
@@ -381,6 +388,7 @@ fun SearchScreen(
                                     keyboardController?.hide()
                                     onOpenRemotePlaylist(playlist)
                                 },
+                                onRetrySearch = onRetrySearch,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
@@ -391,11 +399,13 @@ fun SearchScreen(
                             SearchArtistsTabContent(
                                 query = query,
                                 isSearching = isSearching,
+                                hasSearchError = hasSearchError,
                                 artists = artistResults,
                                 onOpenArtist = { artist ->
                                     keyboardController?.hide()
                                     onOpenArtist(artist)
                                 },
+                                onRetrySearch = onRetrySearch,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
@@ -732,16 +742,19 @@ private fun SearchEmptySuggestionsPane(
 private fun SearchSongsTabContent(
     query: String,
     isSearching: Boolean,
+    hasSearchError: Boolean = false,
     isOfflineMode: Boolean,
     songResults: List<Track>,
     activeTrackId: String?,
     isPlaying: Boolean,
+    playWhenReady: Boolean = isPlaying,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onEnqueueTrack: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onDownloadOffline: (Track) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onSwitchToLocal: () -> Unit,
+    onRetrySearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
@@ -787,7 +800,12 @@ private fun SearchSongsTabContent(
 
         songResults.isEmpty() -> {
             SearchCategoryEmptyMessage(
-                message = stringResource(R.string.search_no_results, query.trim()),
+                message = if (hasSearchError) {
+                    stringResource(R.string.search_empty_failed)
+                } else {
+                    stringResource(R.string.search_no_results, query.trim())
+                },
+                onRetry = if (hasSearchError) onRetrySearch else null,
                 modifier = modifier
             )
         }
@@ -835,6 +853,7 @@ private fun SearchSongsTabContent(
                                 track = topResult,
                                 isActive = isTopCurrent,
                                 isPlaying = isTopCurrent && isPlaying,
+                                playWhenReady = isTopCurrent && playWhenReady,
                                 onPlay = { onPlayTrack(topResult, songResults) },
                                 onEnqueue = { onEnqueueTrack(topResult) },
                                 onAddToPlaylist = { onAddToPlaylist(topResult) },
@@ -886,11 +905,13 @@ private fun SearchSongsTabContent(
 private fun SearchPlaylistsTabContent(
     query: String,
     isSearching: Boolean,
+    hasSearchError: Boolean = false,
     localPlaylists: List<HybridPlaylist>,
     remotePlaylists: List<MoodPlaylistItem>,
     onOpenLocalPlaylist: (HybridPlaylist) -> Unit,
     onPlayLocalPlaylist: (HybridPlaylist) -> Unit,
     onOpenRemotePlaylist: (MoodPlaylistItem) -> Unit,
+    onRetrySearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     when {
@@ -900,7 +921,12 @@ private fun SearchPlaylistsTabContent(
 
         localPlaylists.isEmpty() && remotePlaylists.isEmpty() -> {
             SearchCategoryEmptyMessage(
-                message = stringResource(R.string.search_no_playlists, query.trim()),
+                message = if (hasSearchError) {
+                    stringResource(R.string.search_empty_failed)
+                } else {
+                    stringResource(R.string.search_no_playlists, query.trim())
+                },
+                onRetry = if (hasSearchError) onRetrySearch else null,
                 modifier = modifier
             )
         }
@@ -969,8 +995,10 @@ private fun SearchPlaylistsTabContent(
 private fun SearchArtistsTabContent(
     query: String,
     isSearching: Boolean,
+    hasSearchError: Boolean = false,
     artists: List<SearchArtistResult>,
     onOpenArtist: (SearchArtistResult) -> Unit,
+    onRetrySearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     when {
@@ -980,7 +1008,12 @@ private fun SearchArtistsTabContent(
 
         artists.isEmpty() -> {
             SearchCategoryEmptyMessage(
-                message = stringResource(R.string.search_no_artists, query.trim()),
+                message = if (hasSearchError) {
+                    stringResource(R.string.search_empty_failed)
+                } else {
+                    stringResource(R.string.search_no_artists, query.trim())
+                },
+                onRetry = if (hasSearchError) onRetrySearch else null,
                 modifier = modifier
             )
         }
@@ -1111,11 +1144,13 @@ private fun SearchCategoryLoadingIndicator(modifier: Modifier = Modifier) {
 @Composable
 private fun SearchCategoryEmptyMessage(
     message: String,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    Column(
         modifier = modifier.padding(horizontal = 24.dp),
-        contentAlignment = Alignment.Center
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
             text = message,
@@ -1124,5 +1159,30 @@ private fun SearchCategoryEmptyMessage(
             textAlign = TextAlign.Center,
             color = ZuneTheme.colors.mutedMeta
         )
+        if (onRetry != null) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Surface(
+                modifier = Modifier
+                    .height(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onRetry)
+                    .testTag("search_retry_button"),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 22.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.search_retry),
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        color = Color.White
+                    )
+                }
+            }
+        }
     }
 }

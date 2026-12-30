@@ -531,7 +531,7 @@ private fun SettingsScreenPreview() {
     ZuneTheme {
         SettingsScreen(
             preferences = ZuneUserPreferences(
-                isDeezerConnected = true,
+                isDeezerConnected = false,
                 crossfadeSeconds = 6,
                 audioQuality = AudioQualityPreset.NORMAL,
                 reactiveVisualizerEnabled = true

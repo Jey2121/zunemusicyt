@@ -350,11 +350,7 @@ fun HomeScreen(
                                     isLoading = uiState.isLoadingGlobalCharts && uiState.globalChartPlaylists.isEmpty(),
                                     errorMessage = uiState.globalChartsError,
                                     onHeaderClick = {
-                                        if (preferences.isDeezerConnected) {
-                                            onOpenGlobalCharts()
-                                        } else {
-                                            onOpenSettings()
-                                        }
+                                        onOpenGlobalCharts()
                                     },
                                     onPlaylistClick = onOpenGlobalChartPlaylist,
                                     onOpenSettings = onOpenSettings,
@@ -764,8 +760,10 @@ private fun GlobalHitsSection(
             }
 
             if (playlists.isNotEmpty()) {
-                val hasTrackItems = playlists.firstOrNull()?.browseId
-                    ?.startsWith(com.example.data.remote.deezer.DeezerCatalogIds.TRACK_ITEM_PREFIX) == true
+                val firstBrowseId = playlists.firstOrNull()?.browseId.orEmpty()
+                val hasTrackItems =
+                    firstBrowseId.startsWith(com.example.data.remote.deezer.DeezerCatalogIds.TRACK_ITEM_PREFIX) ||
+                        firstBrowseId.startsWith(com.example.data.repository.HybridMusicRepository.CATALOG_TRACK_ITEM_PREFIX)
                 Text(
                     text = stringResource(
                         if (hasTrackItems) R.string.home_tracks_count else R.string.home_playlists_count,
@@ -2261,22 +2259,14 @@ internal fun FloatingZuneMiniPlayer(
                                 .background(Color(0xFFB8006D)),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (playback.isBuffering) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = stringResource(
-                                        if (playback.isPlaying) R.string.content_desc_pause else R.string.content_desc_play
-                                    ),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(23.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = if (playback.playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(
+                                    if (playback.playWhenReady) R.string.content_desc_pause else R.string.content_desc_play
+                                ),
+                                tint = Color.White,
+                                modifier = Modifier.size(23.dp)
+                            )
                         }
                     }
 

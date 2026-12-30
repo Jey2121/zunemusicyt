@@ -329,6 +329,7 @@ private fun ZuneAppRoot(
                             query = uiState.searchQuery,
                             selectedFilter = uiState.searchFilter,
                             isSearching = uiState.isSearching,
+                            hasSearchError = uiState.searchFailed,
                             songResults = uiState.searchResults,
                             remotePlaylistResults = uiState.searchRemotePlaylists,
                             localPlaylistResults = uiState.searchLocalPlaylists,
@@ -341,6 +342,7 @@ private fun ZuneAppRoot(
                             playlists = uiState.activeModeEditablePlaylists,
                             statusMessage = uiState.statusMessage,
                             onQueryChange = zuneViewModel::onSearchQueryChanged,
+                            onRetrySearch = zuneViewModel::retrySearch,
                             onSelectFilter = zuneViewModel::onSearchFilterChanged,
                             onPlayTrack = zuneViewModel::playTrack,
                             onOpenRemotePlaylist = { playlist ->

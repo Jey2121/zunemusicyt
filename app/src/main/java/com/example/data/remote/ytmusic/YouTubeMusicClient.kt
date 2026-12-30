@@ -884,19 +884,23 @@ class YouTubeMusicClient @Inject constructor(
             return@withContext Result.success(emptyList())
         }
 
+        var primaryError: Throwable? = null
         if (filter == YtMusicSearchFilter.SONGS) {
             refreshAuthSnapshotIfEmpty()
-            val officialTracks = innerTubeXStreamEngine
+            val officialResult = innerTubeXStreamEngine
                 .searchOfficialSongs(query = cleanedQuery, limit = limit)
-                .getOrNull()
-                .orEmpty()
+                .onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    primaryError = err
+                }
+            val officialTracks = officialResult.getOrNull().orEmpty()
             if (officialTracks.isNotEmpty()) {
                 persistActiveVisitorDataIfNeeded()
                 return@withContext Result.success(officialTracks)
             }
         }
 
-        runCatching {
+        val fallbackResult = runCatching {
             ensureInitialized()
             val youtubeService = ServiceList.YouTube
             val queryHandler = youtubeService.searchQHFactory.fromQuery(
@@ -930,6 +934,14 @@ class YouTubeMusicClient @Inject constructor(
                 .distinctBy { it.first.id }
                 .take(limit)
                 .map { it.first }
+        }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
+        }
+
+        if (fallbackResult.isSuccess && fallbackResult.getOrNull().isNullOrEmpty() && primaryError != null) {
+            Result.failure(primaryError!!)
+        } else {
+            fallbackResult
         }
     }
 
@@ -949,6 +961,33 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     /**
+     * Busca álbumes oficiales en YouTube Music (`WEB_REMIX`).
+     */
+    suspend fun searchAlbums(
+        query: String,
+        limit: Int = 15
+    ): Result<List<RemoteArtistAlbum>> = withContext(ioDispatcher) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.searchAlbums(query = cleanedQuery, limit = limit).also {
+            persistActiveVisitorDataIfNeeded()
+        }
+    }
+
+    /**
+     * Obtiene playlists y álbumes en tendencia desde los rankings de YouTube Music (`FEmusic_charts`).
+     */
+    suspend fun fetchChartPlaylistsAndAlbums(
+        limit: Int = 20
+    ): Result<Pair<List<RemoteYouTubePlaylist>, List<RemoteArtistAlbum>>> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.fetchChartPlaylistsAndAlbums(limit = limit).also {
+            persistActiveVisitorDataIfNeeded()
+        }
+    }
+
+    /**
      * Busca perfiles oficiales de artistas en YouTube Music priorizando InnerTube (`WEB_REMIX`),
      * con respaldo automático a NewPipeExtractor (`MUSIC_ARTISTS`).
      */
@@ -960,8 +999,13 @@ class YouTubeMusicClient @Inject constructor(
         if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
 
         refreshAuthSnapshotIfEmpty()
+        var primaryError: Throwable? = null
         val innerTubeArtists = innerTubeXStreamEngine
             .searchOfficialArtists(query = cleanedQuery, limit = limit)
+            .onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                primaryError = err
+            }
             .getOrNull()
             .orEmpty()
         if (innerTubeArtists.isNotEmpty()) {
@@ -969,7 +1013,7 @@ class YouTubeMusicClient @Inject constructor(
             return@withContext Result.success(innerTubeArtists)
         }
 
-        searchArtists(query = cleanedQuery, limit = limit).map { fallbackArtists ->
+        val fallbackResult = searchArtists(query = cleanedQuery, limit = limit).map { fallbackArtists ->
             fallbackArtists.map { artist ->
                 val browseId = artist.channelUrl
                     ?.substringAfter("/channel/", missingDelimiterValue = "")
@@ -985,6 +1029,11 @@ class YouTubeMusicClient @Inject constructor(
                         ?: artist.avatarUrl
                 )
             }
+        }
+        if (fallbackResult.isSuccess && fallbackResult.getOrNull().isNullOrEmpty() && primaryError != null) {
+            Result.failure(primaryError!!)
+        } else {
+            fallbackResult
         }
     }
 
@@ -1045,6 +1094,7 @@ class YouTubeMusicClient @Inject constructor(
             } else {
                 // Respaldo: extraer artistas únicos desde canciones coincidentes
                 val songsResult = searchTracks(cleanedQuery, YtMusicSearchFilter.SONGS, limit = limit)
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                     .getOrDefault(emptyList())
                 songsResult
                     .distinctBy { it.artist.lowercase() }

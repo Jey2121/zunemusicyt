@@ -133,6 +133,72 @@ internal object InnerTubeCategorySearchParser {
         return resultsByBrowseId.values.take(limit)
     }
 
+    fun parseAlbumSearchResponse(
+        rawJson: String,
+        limit: Int
+    ): List<RemoteArtistAlbum> {
+        if (rawJson.isBlank()) return emptyList()
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull() ?: return emptyList()
+        val results = LinkedHashMap<String, RemoteArtistAlbum>()
+
+        walkJson(root) { obj ->
+            if (results.size >= limit) return@walkJson
+
+            obj["musicResponsiveListItemRenderer"]?.asObjectOrNull()?.let { item ->
+                parseAlbumFromResponsiveItem(item)?.let { album ->
+                    results.putIfAbsent(album.browseId, album)
+                }
+            }
+
+            obj["musicTwoRowItemRenderer"]?.asObjectOrNull()?.let { twoRow ->
+                parseAlbumFromTwoRow(twoRow)?.let { album ->
+                    results.putIfAbsent(album.browseId, album)
+                }
+            }
+        }
+
+        return results.values.take(limit)
+    }
+
+    private fun parseAlbumFromResponsiveItem(renderer: JsonObject): RemoteArtistAlbum? {
+        val nav = extractBrowseEndpoint(renderer["navigationEndpoint"])
+            ?: extractBrowseEndpoint(renderer["flexColumns"])
+            ?: return null
+        if (!isAlbumBrowseEndpoint(nav.browseId, nav.pageType)) return null
+
+        val flexColumns = renderer["flexColumns"]?.asArrayOrNull().orEmpty()
+        val title = extractFlexColumnText(flexColumns.getOrNull(0)).trim()
+        if (title.isBlank()) return null
+
+        val subtitleRaw = flexColumns.drop(1)
+            .map { extractFlexColumnText(it).trim() }
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+        val year = Regex("\\b(19|20)\\d{2}\\b").find(subtitleRaw)?.value.orEmpty()
+        val subtitleTokens = subtitleRaw
+            .split("•", "·")
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it != year }
+            .map { token ->
+                when {
+                    token.equals("Album", ignoreCase = true) -> "Álbum"
+                    token.equals("Single", ignoreCase = true) -> "Sencillo"
+                    else -> token
+                }
+            }
+        val artwork = InnerTubeOfficialSearchParser.upgradeThumbnailUrlToHighRes(
+            extractBestThumbnailUrl(renderer["thumbnail"])
+        )
+
+        return RemoteArtistAlbum(
+            browseId = nav.browseId.trim(),
+            title = title,
+            year = year,
+            subtitle = subtitleTokens.joinToString(" · ").ifBlank { if (year.isNotBlank()) "Álbum" else "" },
+            artworkUri = artwork
+        )
+    }
+
     fun parseArtistDetailResponse(
         rawJson: String,
         browseId: String,

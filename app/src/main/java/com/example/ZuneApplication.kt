@@ -12,7 +12,7 @@ import coil3.network.ktor3.KtorNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.allowHardware
 import coil3.request.crossfade
-import com.example.data.remote.deezer.DeezerApiClient
+import com.example.data.remote.metadata.MetadataProvider
 import com.example.data.remote.ytmusic.YouTubeMusicClient
 import com.example.data.repository.HybridMusicRepository
 import com.example.playback.ZunePlaybackCache
@@ -36,7 +36,7 @@ class ZuneApplication : Application(), SingletonImageLoader.Factory {
     lateinit var baseOkHttpClient: OkHttpClient
 
     @Inject
-    lateinit var deezerApiClient: DeezerApiClient
+    lateinit var metadataProvider: MetadataProvider
 
     @Inject
     lateinit var youTubeMusicClient: YouTubeMusicClient
@@ -102,8 +102,8 @@ class ZuneApplication : Application(), SingletonImageLoader.Factory {
         } else {
             memoryCache?.let { it.trimToSize(it.maxSize / 2L) }
         }
-        if (::deezerApiClient.isInitialized) {
-            deezerApiClient.trimMemory(aggressive = aggressive)
+        if (::metadataProvider.isInitialized) {
+            metadataProvider.trimMemory(aggressive = aggressive)
         }
         if (::youTubeMusicClient.isInitialized) {
             youTubeMusicClient.trimMemory(aggressive = aggressive)

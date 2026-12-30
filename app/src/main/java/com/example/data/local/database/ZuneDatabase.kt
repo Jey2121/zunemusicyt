@@ -173,6 +173,35 @@ interface PlaylistDao {
             "WHERE trackId = :trackId AND (trackId LIKE 'dz:%' OR trackId LIKE 'sp\\_%' ESCAPE '\\')"
     )
     suspend fun clearCatalogTrackVideoId(trackId: String)
+
+    @Transaction
+    @Query(
+        "SELECT * FROM playlists WHERE sourceBrowseId LIKE 'dz\\_%' ESCAPE '\\' " +
+            "OR id IN (SELECT DISTINCT playlistId FROM playlist_tracks WHERE trackId LIKE 'dz:%')"
+    )
+    suspend fun getLegacyDeezerPlaylistsOnce(): List<PlaylistWithTracks>
+
+    @Query(
+        "UPDATE playlist_tracks SET " +
+            "album = :album, " +
+            "durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END, " +
+            "artworkUri = CASE WHEN (:artworkUri IS NOT NULL AND :artworkUri != '') THEN :artworkUri ELSE artworkUri END, " +
+            "videoId = CASE WHEN (:videoId IS NOT NULL AND :videoId != '') THEN :videoId ELSE videoId END " +
+            "WHERE trackId = :trackId"
+    )
+    suspend fun updateTrackMetadataInPlace(
+        trackId: String,
+        album: String,
+        durationMs: Long,
+        artworkUri: String?,
+        videoId: String?
+    )
+
+    @Query(
+        "UPDATE playlists SET coverArtworkUri = :coverUri, updatedAtEpochMs = :updatedAt " +
+            "WHERE id = :playlistId AND (coverArtworkUri IS NULL OR coverArtworkUri = '')"
+    )
+    suspend fun updatePlaylistCoverIfBlank(playlistId: Long, coverUri: String, updatedAt: Long)
 }
 
 /**
@@ -225,6 +254,25 @@ interface HistoryDao {
             ")"
     )
     suspend fun trimHistory(keepCount: Int = 60)
+
+    @Query("SELECT * FROM recently_played_history WHERE trackId LIKE 'dz:%' ORDER BY isFavorite DESC, playedAtEpochMs DESC")
+    suspend fun getLegacyDeezerTracksOnce(): List<RecentlyPlayedEntity>
+
+    @Query(
+        "UPDATE recently_played_history SET " +
+            "album = :album, " +
+            "durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END, " +
+            "artworkUri = CASE WHEN (:artworkUri IS NOT NULL AND :artworkUri != '') THEN :artworkUri ELSE artworkUri END, " +
+            "videoId = CASE WHEN (:videoId IS NOT NULL AND :videoId != '') THEN :videoId ELSE videoId END " +
+            "WHERE trackId = :trackId"
+    )
+    suspend fun updateTrackMetadataInPlace(
+        trackId: String,
+        album: String,
+        durationMs: Long,
+        artworkUri: String?,
+        videoId: String?
+    )
 }
 
 /**
@@ -319,6 +367,25 @@ interface FollowedArtistDao {
         artistId: String,
         browseId: String,
         accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    )
+
+    @Query(
+        "SELECT * FROM followed_artists WHERE " +
+            "artistId LIKE 'dz\\_artist:%' ESCAPE '\\' OR browseId LIKE 'dz\\_artist:%' ESCAPE '\\'"
+    )
+    suspend fun getLegacyDeezerArtistsOnce(): List<FollowedArtistEntity>
+
+    @Query(
+        "UPDATE followed_artists SET " +
+            "browseId = CASE WHEN (:browseId IS NOT NULL AND :browseId != '') THEN :browseId ELSE browseId END, " +
+            "thumbnailUrl = CASE WHEN (:thumbnailUrl IS NOT NULL AND :thumbnailUrl != '') THEN :thumbnailUrl ELSE thumbnailUrl END " +
+            "WHERE accountKey = :accountKey AND artistId = :artistId"
+    )
+    suspend fun updateArtistMetadataInPlace(
+        accountKey: String,
+        artistId: String,
+        browseId: String?,
+        thumbnailUrl: String?
     )
 }
 

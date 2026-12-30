@@ -323,7 +323,7 @@ sealed interface DeezerPublicImportTarget {
 }
 
 /**
- * Paquete global de rankings y tendencias obtenido desde `GET https://api.deezer.com/chart`.
+ * Modelo legado de rankings (sin dependencia de red).
  */
 @Immutable
 data class DeezerChartBundle(

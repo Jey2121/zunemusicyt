@@ -61,10 +61,13 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -87,6 +90,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
@@ -204,6 +208,7 @@ data class PlaybackUiState(
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
+    val playWhenReady: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -392,6 +397,7 @@ data class HomeUiState(
     val searchQuery: String = "",
     val searchFilter: SearchSourceFilter = SearchSourceFilter.SONGS,
     val isSearching: Boolean = false,
+    val searchFailed: Boolean = false,
     val searchResults: List<Track> = emptyList(),
     val searchRemotePlaylists: List<MoodPlaylistItem> = emptyList(),
     val searchLocalPlaylists: List<HybridPlaylist> = emptyList(),
@@ -652,6 +658,8 @@ class ZuneViewModel @Inject constructor(
     private var moodDetailJob: Job? = null
     private var moodPlaylistJob: Job? = null
     private var playlistDownloadJob: Job? = null
+    private var activeSearchJob: Job? = null
+    private val activeSearchGeneration = AtomicLong(0L)
     private var artistDetailJob: Job? = null
     private var shareLyricsJob: Job? = null
     private var songRadioJob: Job? = null
@@ -745,12 +753,8 @@ class ZuneViewModel @Inject constructor(
             }
 
             // 3. Activamos observadores reactivos y refresco online en segundo plano
-            if (!initialPrefs.isDeezerConnected) {
-                launch(Dispatchers.IO) {
-                    runCatchingCancellable {
-                        preferencesDataStore.connectDeezer()
-                    }
-                }
+            if (!isLocalOnlyMode(initialPrefs, isNetworkOnline.value)) {
+                repository.scheduleLegacyDeezerMigrationIfNeeded()
             }
             observeRoomRecentlyPlayed()
             observeRoomFavoriteTracks()
@@ -1394,7 +1398,6 @@ class ZuneViewModel @Inject constructor(
         if (tab == HomeTab.MUSIC) {
             val current = _uiState.value
             if (current.isOnline &&
-                userPreferences.value.isDeezerConnected &&
                 current.globalChartPlaylists.isEmpty() &&
                 !current.isLoadingGlobalCharts
             ) {
@@ -1593,15 +1596,12 @@ class ZuneViewModel @Inject constructor(
     }
 
     /**
-     * Carga los elementos de "Éxitos Globales" desde el endpoint público de Deezer
-     * (`GET https://api.deezer.com/chart/0/tracks?limit=25` con respaldo automático a
-     * `GET https://api.deezer.com/playlist/3155776842/tracks?limit=25` y caché local en DataStore).
-     * Respeta estrictamente la separación Online/Offline y el estado activo de Deezer.
+     * Carga los elementos de "Éxitos Globales" desde el proveedor principal (YouTube Music)
+     * con respaldo en la última lista persistida en DataStore.
      */
     fun loadGlobalChartsPlaylists(forceRefresh: Boolean = false) {
         val current = _uiState.value
-        val deezerActive = userPreferences.value.isDeezerConnected
-        if (isLocalOnlyMode() || !deezerActive) {
+        if (isLocalOnlyMode()) {
             globalChartsJob?.cancel()
             _uiState.update { state ->
                 state.copy(
@@ -1653,7 +1653,7 @@ class ZuneViewModel @Inject constructor(
                         state.copy(
                             isLoadingGlobalCharts = false,
                             globalChartsError = error.localizedMessage?.takeIf { it.isNotBlank() }
-                                ?: "No se pudieron cargar las canciones de Éxitos Globales de Deezer."
+                                ?: "No se pudieron cargar las canciones de Éxitos Globales."
                         )
                     }
                 }
@@ -1666,9 +1666,13 @@ class ZuneViewModel @Inject constructor(
      * completa (hasta 25 pistas) como cola de reproducción.
      */
     fun playGlobalHitTrack(item: MoodPlaylistItem) {
-        val deezerTrackId = com.example.data.remote.deezer.DeezerCatalogIds.extractTrackItemId(item.browseId)
-            ?: return
-        val expectedId = com.example.data.remote.deezer.DeezerCatalogIds.trackId(deezerTrackId)
+        val expectedId = when {
+            item.browseId.startsWith(HybridMusicRepository.CATALOG_TRACK_ITEM_PREFIX) ->
+                item.browseId.removePrefix(HybridMusicRepository.CATALOG_TRACK_ITEM_PREFIX)
+            else -> DeezerCatalogIds.extractTrackItemId(item.browseId)
+                ?.let { DeezerCatalogIds.trackId(it) }
+                ?: return
+        }
         viewModelScope.launch {
             val cachedTracks = repository.getCachedGlobalHitsTracks()
             val selected = cachedTracks.firstOrNull { it.id == expectedId }
@@ -1699,7 +1703,7 @@ class ZuneViewModel @Inject constructor(
             secondaryArtworkUri = _uiState.value.globalChartPlaylists.getOrNull(1)?.artworkUri,
             browseId = com.example.data.remote.deezer.DeezerCatalogIds.MOOD_CHARTS_BROWSE_ID,
             params = "",
-            sectionTitle = "Deezer Charts",
+            sectionTitle = "Éxitos Globales",
             stripeColorArgb = 0xFFEC008CL
         )
         openMoodCategory(targetMood)
@@ -3523,18 +3527,33 @@ class ZuneViewModel @Inject constructor(
             filterLocalPlaylistsForQuery(trimmed)
         }
 
+        // Cancela de inmediato cualquier búsqueda anterior en curso
+        activeSearchJob?.cancel()
+        activeSearchJob = null
+        activeSearchGeneration.incrementAndGet()
+
         _uiState.update { state ->
             state.copy(
                 searchQuery = query,
                 isSearching = trimmed.isNotEmpty() && !offlineMode,
+                searchFailed = false,
                 searchLocalResults = instantLocalTracks,
                 searchLocalPlaylists = instantLocalPlaylists,
-                searchResults = if (trimmed.isEmpty()) emptyList() else state.searchResults,
-                searchRemotePlaylists = if (trimmed.isEmpty()) emptyList() else state.searchRemotePlaylists,
-                searchArtists = if (trimmed.isEmpty()) emptyList() else state.searchArtists
+                searchResults = instantLocalTracks,
+                searchRemotePlaylists = emptyList(),
+                searchArtists = emptyList()
             )
         }
         searchQueryFlow.value = query
+    }
+
+    /**
+     * Reintenta inmediatamente la búsqueda actual tras un fallo o tiempo de espera agotado.
+     */
+    fun retrySearch() {
+        val query = _uiState.value.searchQuery.trim()
+        if (query.isEmpty()) return
+        launchIncrementalSearch(query)
     }
 
     /**
@@ -3781,7 +3800,8 @@ class ZuneViewModel @Inject constructor(
     }
 
     fun isDeezerTrackItem(browseId: String): Boolean {
-        return DeezerCatalogIds.extractTrackItemId(browseId) != null
+        return DeezerCatalogIds.extractTrackItemId(browseId) != null ||
+            browseId.startsWith(HybridMusicRepository.CATALOG_TRACK_ITEM_PREFIX)
     }
 
     fun isArtistCurrentlyFollowed(
@@ -4447,7 +4467,8 @@ class ZuneViewModel @Inject constructor(
                     if (onlineActive && _uiState.value.moodMoments.isEmpty() && !_uiState.value.isLoadingMoodCategories) {
                         loadMoodCategories(forceRefresh = false)
                     }
-                    if (onlineActive && prefs.isDeezerConnected) {
+                    if (onlineActive) {
+                        repository.scheduleLegacyDeezerMigrationIfNeeded()
                         if (_uiState.value.globalChartPlaylists.isEmpty() && !_uiState.value.isLoadingGlobalCharts) {
                             loadGlobalChartsPlaylists(forceRefresh = false)
                         }
@@ -5274,9 +5295,13 @@ class ZuneViewModel @Inject constructor(
                 .distinctUntilChanged()
                 .collectLatest { query ->
                     if (query.isEmpty()) {
+                        activeSearchJob?.cancel()
+                        activeSearchJob = null
+                        activeSearchGeneration.incrementAndGet()
                         _uiState.update {
                             it.copy(
                                 isSearching = false,
+                                searchFailed = false,
                                 searchResults = emptyList(),
                                 searchRemotePlaylists = emptyList(),
                                 searchLocalPlaylists = emptyList(),
@@ -5286,106 +5311,173 @@ class ZuneViewModel @Inject constructor(
                         }
                         return@collectLatest
                     }
+                    launchIncrementalSearch(query)
+                }
+        }
+    }
 
-                    val favoriteIds = _uiState.value.favoriteTracks.map { it.id }.toSet()
-                    val localMatches = filterLocalTracksForQuery(query, favoriteIds)
-                    val localPlaylistMatches = filterLocalPlaylistsForQuery(query)
-                    val offlineOnly = isLocalOnlyMode(userPreferences.value)
+    private fun launchIncrementalSearch(query: String) {
+        activeSearchJob?.cancel()
+        val generation = activeSearchGeneration.incrementAndGet()
 
-                    if (offlineOnly) {
-                        val offlineArtists = localMatches
-                            .groupBy { it.artist.trim().lowercase() }
-                            .values
-                            .mapNotNull { group ->
-                                val lead = group.firstOrNull() ?: return@mapNotNull null
-                                SearchArtistResult(
-                                    browseId = "local_artist_${lead.artist.lowercase()}",
-                                    name = lead.artist,
-                                    subtitle = "${group.size} canciones en dispositivo",
-                                    avatarUrl = group.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
-                                )
-                            }
-                        _uiState.update { state ->
-                            state.copy(
-                                isSearching = false,
-                                searchResults = emptyList(),
-                                searchRemotePlaylists = emptyList(),
-                                searchLocalPlaylists = localPlaylistMatches,
-                                searchArtists = offlineArtists,
-                                searchLocalResults = localMatches
-                            )
-                        }
-                        return@collectLatest
-                    }
+        val favoriteIds = _uiState.value.favoriteTracks.map { it.id }.toSet()
+        val localMatches = filterLocalTracksForQuery(query, favoriteIds)
+        val localPlaylistMatches = filterLocalPlaylistsForQuery(query)
+        val offlineOnly = isLocalOnlyMode(userPreferences.value)
 
-                    _uiState.update { state ->
-                        state.copy(
-                            isSearching = true,
-                            searchLocalResults = localMatches,
-                            searchLocalPlaylists = localPlaylistMatches
-                        )
-                    }
+        if (offlineOnly) {
+            val offlineArtists = localMatches
+                .groupBy { it.artist.trim().lowercase() }
+                .values
+                .mapNotNull { group ->
+                    val lead = group.firstOrNull() ?: return@mapNotNull null
+                    SearchArtistResult(
+                        browseId = "local_artist_${lead.artist.lowercase()}",
+                        name = lead.artist,
+                        subtitle = "${group.size} canciones en dispositivo",
+                        avatarUrl = group.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                    )
+                }
+            _uiState.update { state ->
+                state.copy(
+                    isSearching = false,
+                    searchFailed = false,
+                    searchResults = emptyList(),
+                    searchRemotePlaylists = emptyList(),
+                    searchLocalPlaylists = localPlaylistMatches,
+                    searchArtists = offlineArtists,
+                    searchLocalResults = localMatches
+                )
+            }
+            return
+        }
 
-                    val (hybridOnlineSongs, deezerPlaylists, deezerAlbums, ytPlaylists, deezerArtists, ytArtists) = coroutineScope {
-                        val songsDeferred = async {
-                            repository.searchHybridOnlineTracks(query = query, limit = 24)
-                                .getOrDefault(emptyList())
-                        }
-                        val dzPlaylistsDeferred = async {
-                            repository.searchDeezerPlaylists(query = query, limit = 12)
-                                .getOrDefault(emptyList())
-                        }
-                        val dzAlbumsDeferred = async {
-                            repository.searchDeezerAlbums(query = query, limit = 8)
-                                .getOrDefault(emptyList())
-                        }
-                        val ytPlaylistsDeferred = async {
-                            repository.searchYouTubePlaylists(query = query, limit = 12)
-                                .getOrDefault(emptyList())
-                        }
-                        val dzArtistsDeferred = async {
-                            repository.searchDeezerArtists(query = query, limit = 12)
-                                .getOrDefault(emptyList())
-                        }
-                        val ytArtistsDeferred = async {
-                            repository.searchYouTubeArtists(query = query, limit = 12)
-                                .getOrDefault(emptyList())
-                        }
-                        SearchParallelBundle(
-                            onlineSongs = songsDeferred.await(),
-                            deezerPlaylists = dzPlaylistsDeferred.await(),
-                            deezerAlbums = dzAlbumsDeferred.await(),
-                            ytPlaylists = ytPlaylistsDeferred.await(),
-                            deezerArtists = dzArtistsDeferred.await(),
-                            ytArtists = ytArtistsDeferred.await()
-                        )
-                    }
+        _uiState.update { state ->
+            state.copy(
+                isSearching = true,
+                searchFailed = false,
+                searchResults = localMatches,
+                searchRemotePlaylists = emptyList(),
+                searchLocalPlaylists = localPlaylistMatches,
+                searchArtists = emptyList(),
+                searchLocalResults = localMatches
+            )
+        }
 
-                    // Combina resultados Locales (prioritarios) + metadatos de Deezer y respaldo YT Music sin duplicados
-                    val seenSongSignatures = HashSet<String>(localMatches.size + hybridOnlineSongs.size)
-                    val combinedSongs = ArrayList<Track>(localMatches.size + hybridOnlineSongs.size)
+        // 4 fuentes independientes de YouTube Music (sin dependencia ni duplicados con Deezer)
+        val totalSources = 4
+        val remainingSources = AtomicInteger(totalSources)
+        val failedSources = AtomicInteger(0)
+        val playlistsLock = Any()
+        var loadedPlaylists: List<MoodPlaylistItem> = emptyList()
+        var loadedAlbums: List<MoodPlaylistItem> = emptyList()
+
+        fun mergeAndPublishPlaylists() {
+            val combined = synchronized(playlistsLock) {
+                (loadedPlaylists + loadedAlbums).distinctBy { it.browseId }
+            }
+            if (generation != activeSearchGeneration.get()) return
+            _uiState.update { state ->
+                if (generation != activeSearchGeneration.get()) state
+                else state.copy(searchRemotePlaylists = combined)
+            }
+        }
+
+        fun markSourceFinished(failed: Boolean) {
+            if (failed) failedSources.incrementAndGet()
+            val left = remainingSources.decrementAndGet()
+            if (left == 0 && generation == activeSearchGeneration.get()) {
+                val allFailed = failedSources.get() >= totalSources
+                _uiState.update { state ->
+                    if (generation != activeSearchGeneration.get()) state
+                    else state.copy(
+                        isSearching = false,
+                        searchFailed = allFailed
+                    )
+                }
+            }
+        }
+
+        activeSearchJob = viewModelScope.launch {
+            // 1. Canciones (YouTube Music)
+            launch {
+                val outcome = runTimedSearchSource(
+                    sourceName = "ytm_songs",
+                    query = query
+                ) {
+                    repository.searchYouTubeTracks(query = query, limit = 24)
+                }
+                if (generation != activeSearchGeneration.get()) return@launch
+                outcome?.let { remoteSongs ->
+                    val seenSongSignatures = HashSet<String>(localMatches.size + remoteSongs.size)
+                    val combinedSongs = ArrayList<Track>(localMatches.size + remoteSongs.size)
                     localMatches.forEach { localTrack ->
                         val sig = repository.buildTrackMatchSignature(localTrack.title, localTrack.artist)
                         if (sig.isNotEmpty()) seenSongSignatures.add(sig)
                         combinedSongs.add(localTrack)
                     }
-                    hybridOnlineSongs.forEach { remoteTrack ->
+                    remoteSongs.forEach { remoteTrack ->
                         val sig = repository.buildTrackMatchSignature(remoteTrack.title, remoteTrack.artist)
                         if (sig.isEmpty() || seenSongSignatures.add(sig)) {
                             combinedSongs.add(remoteTrack)
                         }
                     }
-
                     val hydratedSongs = combinedSongs
                         .distinctBy { it.id }
                         .map { track -> if (track.id in favoriteIds) track.copy(isFavorite = true) else track }
+                    _uiState.update { state ->
+                        if (generation != activeSearchGeneration.get()) state
+                        else state.copy(searchResults = hydratedSongs)
+                    }
+                }
+                markSourceFinished(failed = outcome == null)
+            }
 
-                    val combinedRemotePlaylists = (deezerPlaylists + deezerAlbums + ytPlaylists)
-                        .distinctBy { it.browseId }
+            // 2. Playlists (YouTube Music)
+            launch {
+                val outcome = runTimedSearchSource(
+                    sourceName = "ytm_playlists",
+                    query = query
+                ) {
+                    repository.searchYouTubePlaylists(query = query, limit = 12)
+                }
+                if (generation != activeSearchGeneration.get()) return@launch
+                if (outcome != null) {
+                    synchronized(playlistsLock) { loadedPlaylists = outcome }
+                    mergeAndPublishPlaylists()
+                }
+                markSourceFinished(failed = outcome == null)
+            }
 
-                    val seenArtistNames = HashSet<String>(deezerArtists.size + ytArtists.size)
+            // 3. Álbumes (YouTube Music)
+            launch {
+                val outcome = runTimedSearchSource(
+                    sourceName = "ytm_albums",
+                    query = query
+                ) {
+                    repository.searchDeezerAlbums(query = query, limit = 8)
+                }
+                if (generation != activeSearchGeneration.get()) return@launch
+                if (outcome != null) {
+                    synchronized(playlistsLock) { loadedAlbums = outcome }
+                    mergeAndPublishPlaylists()
+                }
+                markSourceFinished(failed = outcome == null)
+            }
+
+            // 4. Artistas (YouTube Music)
+            launch {
+                val outcome = runTimedSearchSource(
+                    sourceName = "ytm_artists",
+                    query = query
+                ) {
+                    repository.searchYouTubeArtists(query = query, limit = 12)
+                }
+                if (generation != activeSearchGeneration.get()) return@launch
+                outcome?.let { ytArtists ->
+                    val seenArtistNames = HashSet<String>(ytArtists.size)
                     val mappedArtists = buildList {
-                        (deezerArtists + ytArtists).forEach { artist ->
+                        ytArtists.forEach { artist ->
                             val key = artist.name.trim().lowercase(Locale.ROOT)
                             if (key.isNotEmpty() && seenArtistNames.add(key)) {
                                 add(
@@ -5399,29 +5491,68 @@ class ZuneViewModel @Inject constructor(
                             }
                         }
                     }
-
                     _uiState.update { state ->
-                        state.copy(
-                            isSearching = false,
-                            searchResults = hydratedSongs,
-                            searchRemotePlaylists = combinedRemotePlaylists,
-                            searchLocalPlaylists = localPlaylistMatches,
-                            searchArtists = mappedArtists,
-                            searchLocalResults = localMatches
-                        )
+                        if (generation != activeSearchGeneration.get()) state
+                        else state.copy(searchArtists = mappedArtists)
                     }
                 }
+                markSourceFinished(failed = outcome == null)
+            }
         }
     }
 
-    private data class SearchParallelBundle(
-        val onlineSongs: List<Track>,
-        val deezerPlaylists: List<MoodPlaylistItem>,
-        val deezerAlbums: List<MoodPlaylistItem>,
-        val ytPlaylists: List<MoodPlaylistItem>,
-        val deezerArtists: List<com.example.data.remote.ytmusic.RemoteSearchArtist>,
-        val ytArtists: List<com.example.data.remote.ytmusic.RemoteSearchArtist>
-    )
+    private suspend fun <T> runTimedSearchSource(
+        sourceName: String,
+        query: String,
+        fetcher: suspend () -> Result<T>
+    ): T? {
+        val startNs = System.nanoTime()
+        return try {
+            val result = withTimeout(SEARCH_SOURCE_TIMEOUT_MS) {
+                fetcher()
+            }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            result.fold(
+                onSuccess = { value ->
+                    val count = (value as? Collection<*>)?.size ?: -1
+                    Log.d(
+                        SEARCH_LOG_TAG,
+                        "Fuente '$sourceName' OK (${elapsedMs}ms, items=$count, query='$query')"
+                    )
+                    value
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(
+                        SEARCH_LOG_TAG,
+                        "Fuente '$sourceName' falló (${elapsedMs}ms, query='$query'): ${err.javaClass.simpleName}: ${err.message}"
+                    )
+                    null
+                }
+            )
+        } catch (timeout: TimeoutCancellationException) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            Log.w(
+                SEARCH_LOG_TAG,
+                "Fuente '$sourceName' agotó límite de ${SEARCH_SOURCE_TIMEOUT_MS}ms (${elapsedMs}ms, query='$query')"
+            )
+            null
+        } catch (ce: CancellationException) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            Log.d(
+                SEARCH_LOG_TAG,
+                "Fuente '$sourceName' cancelada (${elapsedMs}ms, query='$query')"
+            )
+            throw ce
+        } catch (err: Throwable) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            Log.w(
+                SEARCH_LOG_TAG,
+                "Fuente '$sourceName' falló (${elapsedMs}ms, query='$query'): ${err.javaClass.simpleName}: ${err.message}"
+            )
+            null
+        }
+    }
 
     private fun buildFavoriteArtistItems(favorites: List<FavoriteArtistPreference>): List<HomeArtistItem> {
         if (favorites.isEmpty()) return emptyList()
@@ -5790,5 +5921,7 @@ class ZuneViewModel @Inject constructor(
     private companion object {
         private const val PENDING_LIKE_OVERRIDE_TTL_MS = 60_000L
         private const val MAX_HOME_ARTISTS_COUNT = 20
+        private const val SEARCH_SOURCE_TIMEOUT_MS = 8_000L
+        private const val SEARCH_LOG_TAG = "ZuneSearch"
     }
 }

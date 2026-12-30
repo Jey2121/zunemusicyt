@@ -226,6 +226,7 @@ class ZunePlayerController @Inject constructor(
                 queue = effectiveQueue,
                 currentIndex = startIndex,
                 isPlaying = false,
+                playWhenReady = true,
                 isBuffering = true,
                 positionMs = 0L,
                 durationMs = track.durationMs,
@@ -399,12 +400,13 @@ class ZunePlayerController @Inject constructor(
                     bufferingWatchdogJob?.cancel()
                     bufferingWatchdogTrackId = null
                     lastFailedOrTimedOutTrackId = activeTrack.id
+                    controller.playWhenReady = false
                     controller.stop()
-                    _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
+                    _playbackState.update { it.copy(isBuffering = false, isPlaying = false, playWhenReady = false) }
                 }
                 controller.playbackState == Player.STATE_IDLE -> {
                     lastFailedOrTimedOutTrackId = null
-                    _playbackState.update { it.copy(isBuffering = true, playbackError = null) }
+                    _playbackState.update { it.copy(isBuffering = true, playWhenReady = true, playbackError = null) }
                     startBufferingWatchdog(activeTrack.id)
                     controller.prepare()
                     controller.play()
@@ -671,6 +673,10 @@ class ZunePlayerController @Inject constructor(
             }
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            mediaController?.let { syncFromController(it) }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             mediaController?.let { syncFromController(it) }
         }
@@ -788,12 +794,14 @@ class ZunePlayerController @Inject constructor(
                                 "AUTO_SKIP (watchdog) detenido (límite ${ZunePlaybackCache.MAX_CONSECUTIVE_AUTO_SKIPS} saltos seguidos) [${currentTrack.title}] reason=$diagnostic"
                             )
                             lastFailedOrTimedOutTrackId = trackId
+                            controller.playWhenReady = false
                             controller.stop()
                             _playbackState.update { current ->
                                 if (current.currentTrack?.id == trackId && current.isBuffering && !current.isPlaying) {
                                     current.copy(
                                         isBuffering = false,
                                         isPlaying = false,
+                                        playWhenReady = false,
                                         playbackError = null
                                     )
                                 } else {
@@ -811,12 +819,14 @@ class ZunePlayerController @Inject constructor(
                 )
                 lastFailedOrTimedOutTrackId = trackId
                 bufferingWatchdogTrackId = null
+                controller?.playWhenReady = false
                 controller?.stop()
                 _playbackState.update { current ->
                     if (current.currentTrack?.id == trackId && current.isBuffering && !current.isPlaying) {
                         current.copy(
                             isBuffering = false,
                             isPlaying = false,
+                            playWhenReady = false,
                             playbackError = null
                         )
                     } else {
@@ -836,6 +846,7 @@ class ZunePlayerController @Inject constructor(
             _playbackState.update { state ->
                 state.copy(
                     isPlaying = controller.isPlaying,
+                    playWhenReady = controller.playWhenReady && controller.playerError == null,
                     isBuffering = controller.playbackState == Player.STATE_BUFFERING,
                     isRemotePlayback = isRemote
                 )
@@ -917,11 +928,18 @@ class ZunePlayerController @Inject constructor(
             }
             val effectiveSyncedQueue = if (keepPlannedQueueDuringLoad) state.queue else syncedQueue
             val effectiveSyncedIndex = if (keepPlannedQueueDuringLoad) state.currentIndex else currentIdx
+            val isStoppedByRemoteError = isRemote &&
+                controller.playbackState == Player.STATE_IDLE &&
+                controller.playerError != null
+            val effectivePlayWhenReady = controller.playWhenReady &&
+                !isTrackBlockedAfterFailure &&
+                !isStoppedByRemoteError
             state.copy(
                 currentTrack = activeTrack ?: state.currentTrack,
                 queue = effectiveSyncedQueue,
                 currentIndex = effectiveSyncedIndex,
                 isPlaying = controller.isPlaying,
+                playWhenReady = effectivePlayWhenReady,
                 isBuffering = isBufferingNow,
                 positionMs = currentPos,
                 durationMs = duration,

@@ -66,7 +66,6 @@ import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -953,8 +952,7 @@ fun NowPlayingScreen(
 
                     // Controles de transporte principales
                     NowPlayingTransportControls(
-                        isPlaying = playback.isPlaying,
-                        isBuffering = playback.isBuffering,
+                        playWhenReady = playback.playWhenReady,
                         isShuffleEnabled = playback.isShuffleEnabled,
                         repeatMode = playback.repeatMode,
                         onToggleShuffle = onToggleShuffle,
@@ -1279,8 +1277,7 @@ private fun ZuneElapsedTimeText(
  */
 @Composable
 private fun NowPlayingTransportControls(
-    isPlaying: Boolean,
-    isBuffering: Boolean,
+    playWhenReady: Boolean,
     isShuffleEnabled: Boolean,
     repeatMode: ZuneRepeatMode,
     onToggleShuffle: () -> Unit,
@@ -1359,22 +1356,14 @@ private fun NowPlayingTransportControls(
                 .testTag("now_playing_play_pause_button"),
             contentAlignment = Alignment.Center
         ) {
-            if (isBuffering) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(28.dp),
-                    strokeWidth = 2.8.dp,
-                    color = Color.White
-                )
-            } else {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = stringResource(
-                        if (isPlaying) R.string.content_desc_pause else R.string.content_desc_play
-                    ),
-                    tint = Color.White,
-                    modifier = Modifier.size(34.dp)
-                )
-            }
+            Icon(
+                imageVector = if (playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = stringResource(
+                    if (playWhenReady) R.string.content_desc_pause else R.string.content_desc_play
+                ),
+                tint = Color.White,
+                modifier = Modifier.size(34.dp)
+            )
         }
 
         // Siguiente

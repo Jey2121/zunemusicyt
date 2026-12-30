@@ -150,6 +150,7 @@ internal fun TopSearchResultCard(
     track: Track,
     isActive: Boolean,
     isPlaying: Boolean,
+    playWhenReady: Boolean = isPlaying,
     onPlay: () -> Unit,
     onEnqueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
@@ -309,7 +310,7 @@ internal fun TopSearchResultCard(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (isActive && isPlaying) {
+                            imageVector = if (isActive && playWhenReady) {
                                 Icons.Rounded.Pause
                             } else {
                                 Icons.Rounded.PlayArrow

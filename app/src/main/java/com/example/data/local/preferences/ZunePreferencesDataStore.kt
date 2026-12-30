@@ -84,8 +84,7 @@ data class DownloadedPlaylistGroupPreference(
 
 /**
  * Caché local persistida en DataStore de la última respuesta exitosa de «Éxitos Globales»
- * (Deezer) para mostrar resultados ante errores temporales de red, HTTP 403 o límites de cuota
- * sin modificar el esquema de `ZuneDatabase`.
+ * para mostrar resultados ante errores temporales de red sin modificar el esquema de `ZuneDatabase`.
  */
 @Immutable
 @Serializable
@@ -93,7 +92,7 @@ data class CachedGlobalHitItem(
     val id: String,
     val title: String,
     val artist: String,
-    val album: String = "Deezer",
+    val album: String = "Éxitos Globales",
     val durationMs: Long = 0L,
     val artworkUri: String? = null,
     val albumId: Long? = null,
@@ -129,8 +128,8 @@ data class ZuneUserPreferences(
     val removedCollectionRemotePlaylistKeys: Set<String> = emptySet(),
     val removedCollectionSongIds: Set<String> = emptySet(),
     val downloadedPlaylistGroups: List<DownloadedPlaylistGroupPreference> = emptyList(),
-    // Catálogo público Deezer activo automáticamente en segundo plano (sin OAuth)
-    val isDeezerConnected: Boolean = true,
+    // Estado legado de Deezer (desactivado por defecto; la fuente principal es YouTube Music)
+    val isDeezerConnected: Boolean = false,
     val deezerUserId: String = "",
     val deezerDisplayName: String = "",
     val deezerAvatarUrl: String = "",
@@ -367,7 +366,7 @@ class ZunePreferencesDataStore @Inject constructor(
                 removedCollectionRemotePlaylistKeys = prefs[Keys.REMOVED_COLLECTION_REMOTE_PLAYLIST_KEYS] ?: emptySet(),
                 removedCollectionSongIds = prefs[Keys.REMOVED_COLLECTION_SONG_IDS] ?: emptySet(),
                 downloadedPlaylistGroups = parsedDownloadedGroups,
-                isDeezerConnected = prefs[Keys.IS_DEEZER_CONNECTED] ?: true,
+                isDeezerConnected = prefs[Keys.IS_DEEZER_CONNECTED] ?: false,
                 deezerUserId = prefs[Keys.DEEZER_USER_ID].orEmpty(),
                 deezerDisplayName = prefs[Keys.DEEZER_DISPLAY_NAME].orEmpty(),
                 deezerAvatarUrl = prefs[Keys.DEEZER_AVATAR_URL].orEmpty(),
@@ -847,7 +846,7 @@ class ZunePreferencesDataStore @Inject constructor(
     }
 
     /**
-     * Guarda en DataStore la última respuesta exitosa de «Éxitos Globales» de Deezer.
+     * Guarda en DataStore la última respuesta exitosa de «Éxitos Globales».
      */
     suspend fun saveCachedGlobalHits(
         items: List<CachedGlobalHitItem>,
@@ -862,7 +861,7 @@ class ZunePreferencesDataStore @Inject constructor(
     }
 
     /**
-     * Lee desde DataStore la última respuesta exitosa de «Éxitos Globales» de Deezer.
+     * Lee desde DataStore la última respuesta exitosa de «Éxitos Globales».
      */
     suspend fun getCachedGlobalHits(): List<CachedGlobalHitItem> {
         val raw = runCatching {

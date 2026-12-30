@@ -211,9 +211,11 @@ class ZunePlaybackService : MediaLibraryService() {
     private var cachedDeezerExploreTracks: List<Track> = emptyList()
     private val cachedDeezerPlaylistTitles = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
     private val cachedDeezerPlaylistCovers = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
+    private val cachedDeezerPlaylistBrowseIds = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
     private val cachedDeezerPlaylistTracks = BoundedLruCache<Long, List<Track>>(MAX_DEEZER_TRACK_LIST_CACHE)
     private val cachedDeezerAlbumTitles = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
     private val cachedDeezerAlbumCovers = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
+    private val cachedDeezerAlbumBrowseIds = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
     private val cachedDeezerAlbumTracks = BoundedLruCache<Long, List<Track>>(MAX_DEEZER_TRACK_LIST_CACHE)
     private val cachedMoodGenreEntries = BoundedLruCache<String, MoodGenreAutoEntry>(MAX_GROUP_ENTRIES_CACHE)
     private val cachedRemoteUserPlaylists = BoundedLruCache<String, RemoteYouTubePlaylist>(MAX_GROUP_ENTRIES_CACHE)
@@ -1100,9 +1102,11 @@ class ZunePlaybackService : MediaLibraryService() {
         cachedDeezerExploreTracks = emptyList()
         cachedDeezerPlaylistTitles.clear()
         cachedDeezerPlaylistCovers.clear()
+        cachedDeezerPlaylistBrowseIds.clear()
         cachedDeezerPlaylistTracks.clear()
         cachedDeezerAlbumTitles.clear()
         cachedDeezerAlbumCovers.clear()
+        cachedDeezerAlbumBrowseIds.clear()
         cachedDeezerAlbumTracks.clear()
         cachedMoodGenreEntries.clear()
         cachedRemoteUserPlaylists.clear()
@@ -2009,6 +2013,7 @@ class ZunePlaybackService : MediaLibraryService() {
         )
         Log.e(SERVICE_LOG_TAG, "No se pudo cargar (${failedTrack.title}): $diagnostic")
         if (isServiceDestroyed) {
+            player.playWhenReady = false
             player.stop()
             return
         }
@@ -2048,6 +2053,7 @@ class ZunePlaybackService : MediaLibraryService() {
                         "ZuneStreamDiag",
                         "AUTO_SKIP detenido (límite ${ZunePlaybackCache.MAX_CONSECUTIVE_AUTO_SKIPS} saltos seguidos) [${failedTrack.title}] reason=$diagnostic"
                     )
+                    player.playWhenReady = false
                     player.stop()
                     return
                 }
@@ -2058,6 +2064,7 @@ class ZunePlaybackService : MediaLibraryService() {
             "ZuneStreamDiag",
             "Sin auto-skip [${failedTrack.title}] (hasNext=$hasNext, online=$hasInternet, playWhenReady=$notPaused)"
         )
+        player.playWhenReady = false
         player.stop()
     }
 
@@ -2115,7 +2122,10 @@ class ZunePlaybackService : MediaLibraryService() {
         streamRenewalJob = serviceScope.launch {
             val prefs = preferencesDataStore.preferencesFlow.first()
             if (prefs.isOfflineMode) {
-                exoPlayer?.takeIf { it === player }?.stop()
+                exoPlayer?.takeIf { it === player }?.let { active ->
+                    active.playWhenReady = false
+                    active.stop()
+                }
                 return@launch
             }
 
@@ -4176,13 +4186,12 @@ class ZunePlaybackService : MediaLibraryService() {
             return found
         }
 
-        // 3. Respaldo directo en https://api.deezer.com/track/{cleanTrackId} para IDs numéricos
-        val prefs = preferencesDataStore.preferencesFlow.first()
-        if (!prefs.isOfflineMode && cleanId.all(Char::isDigit)) {
-            val deezerTrack = runCatching { repository.fetchDeezerTrackById(cleanId).getOrNull() }.getOrNull()
-            if (deezerTrack != null && isValidTrackMetadata(deezerTrack, rawTrackId)) {
-                indexTrackInGlobalCache(deezerTrack)
-                return deezerTrack
+        // 3. Respaldo en caché local/memoria para pistas legadas (sin llamadas a api.deezer.com)
+        if (cleanId.all(Char::isDigit)) {
+            val cachedTrack = runCatching { repository.fetchDeezerTrackById(cleanId).getOrNull() }.getOrNull()
+            if (cachedTrack != null && isValidTrackMetadata(cachedTrack, rawTrackId)) {
+                indexTrackInGlobalCache(cachedTrack)
+                return cachedTrack
             }
         }
         return null
@@ -4390,25 +4399,22 @@ class ZunePlaybackService : MediaLibraryService() {
         val prefs = preferencesDataStore.preferencesFlow.first()
         val items = mutableListOf<MediaItem>()
 
-        // Grupo 1 — "Playlists para ti" (GET /chart/0/playlists?limit=15)
+        // Grupo 1 — "Playlists para ti" (YouTube Music vía MetadataProvider)
         val chartPlaylists = if (!prefs.isOfflineMode) {
-            runCatching { repository.fetchDeezerChartPlaylists(limit = 15).getOrDefault(emptyList()) }
+            runCatching { repository.fetchChartPlaylists(limit = 15).getOrDefault(emptyList()) }
                 .getOrDefault(emptyList())
         } else {
             emptyList()
         }
         if (chartPlaylists.isNotEmpty()) {
             chartPlaylists.forEach { pl ->
-                val plId = pl.id ?: return@forEach
-                val title = pl.title?.trim().orEmpty().ifBlank { "Playlist Deezer" }
-                val nbTracks = pl.nbTracks ?: 0
-                val subtitle = when {
-                    nbTracks == 1 -> "1 canción"
-                    nbTracks > 1 -> "$nbTracks canciones"
-                    else -> pl.ownerName
-                }
-                val cover = pl.bestCoverUrl
+                val browseId = pl.browseId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+                val plId = browseId.hashCode().toLong() and 0x7FFFFFFFL
+                val title = pl.title.trim().ifBlank { "Playlist" }
+                val subtitle = pl.subtitle.ifBlank { "YouTube Music" }
+                val cover = pl.artworkUri
                 cachedDeezerPlaylistTitles[plId] = title
+                cachedDeezerPlaylistBrowseIds[plId] = browseId
                 if (!cover.isNullOrBlank()) cachedDeezerPlaylistCovers[plId] = cover
                 items += TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_PLAYLIST_SLASH$plId",
@@ -4464,20 +4470,22 @@ class ZunePlaybackService : MediaLibraryService() {
             )
         }
 
-        // Grupo 3 — "Álbumes destacados" (GET /chart/0/albums?limit=15)
+        // Grupo 3 — "Álbumes destacados" (YouTube Music vía MetadataProvider)
         val chartAlbums = if (!prefs.isOfflineMode) {
-            runCatching { repository.fetchDeezerChartAlbums(limit = 15).getOrDefault(emptyList()) }
+            runCatching { repository.fetchChartAlbums(limit = 15).getOrDefault(emptyList()) }
                 .getOrDefault(emptyList())
         } else {
             emptyList()
         }
         if (chartAlbums.isNotEmpty()) {
             chartAlbums.forEach { album ->
-                val albumId = album.id ?: return@forEach
-                val title = album.title?.trim().orEmpty().ifBlank { "Álbum Deezer" }
-                val artistName = album.artist?.name?.trim().orEmpty().ifBlank { "Deezer" }
-                val cover = album.bestCoverUrl
+                val browseId = album.browseId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+                val albumId = browseId.hashCode().toLong() and 0x7FFFFFFFL
+                val title = album.title.trim().ifBlank { "Álbum" }
+                val artistName = album.subtitle.ifBlank { "Álbum" }
+                val cover = album.artworkUri
                 cachedDeezerAlbumTitles[albumId] = title
+                cachedDeezerAlbumBrowseIds[albumId] = browseId
                 if (!cover.isNullOrBlank()) cachedDeezerAlbumCovers[albumId] = cover
                 items += TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_ALBUM_SLASH$albumId",
@@ -4520,37 +4528,12 @@ class ZunePlaybackService : MediaLibraryService() {
         val prefs = preferencesDataStore.preferencesFlow.first()
         val entries = linkedMapOf<String, MoodGenreAutoEntry>()
 
-        val deezerGenres = if (!prefs.isOfflineMode) {
-            runCatching { repository.fetchDeezerGenres(limit = 20).getOrDefault(emptyList()) }
-                .getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
-        val genreCoverByNormalizedName = deezerGenres.mapNotNull { dto ->
-            val name = dto.name?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            val cover = dto.bestArtworkUrl?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            name to cover
-        }.toMap()
-
         val moods: List<MoodMoment> = if (!prefs.isOfflineMode) {
             runCatching { repository.fetchYouTubeMoodCategories().getOrDefault(emptyList()) }
                 .getOrDefault(emptyList())
                 .ifEmpty { HybridMusicRepository.DEFAULT_MOOD_MOMENTS }
         } else {
             HybridMusicRepository.DEFAULT_MOOD_MOMENTS
-        }
-
-        deezerGenres.forEach { genre ->
-            val id = genre.id ?: return@forEach
-            val name = genre.name?.trim().orEmpty()
-            if (name.isEmpty()) return@forEach
-            val entryId = "dz_genre_$id"
-            entries[entryId] = MoodGenreAutoEntry(
-                id = entryId,
-                title = name,
-                query = name,
-                artworkUri = genre.bestArtworkUrl
-            )
         }
 
         moods.forEach { mood ->
@@ -4561,7 +4544,6 @@ class ZunePlaybackService : MediaLibraryService() {
             if (!alreadyPresent) {
                 val entryId = toStableGroupKey(mood.id.ifBlank { mood.title })
                 val cover = mood.primaryArtworkUri?.takeIf { it.isNotBlank() }
-                    ?: genreCoverByNormalizedName[normalized]
                 entries[entryId] = MoodGenreAutoEntry(
                     id = entryId,
                     title = mood.title,
@@ -4604,15 +4586,16 @@ class ZunePlaybackService : MediaLibraryService() {
         val items = mutableListOf<MediaItem>()
         if (entry?.isGlobalCharts == true) {
             val chartPlaylists = runCatching {
-                repository.fetchDeezerChartPlaylists(limit = 15).getOrDefault(emptyList())
+                repository.fetchChartPlaylists(limit = 15).getOrDefault(emptyList())
             }.getOrDefault(emptyList())
             chartPlaylists.forEach { pl ->
-                val plId = pl.id ?: return@forEach
-                val title = pl.title?.trim().orEmpty().ifBlank { "Playlist Deezer" }
-                val nbTracks = pl.nbTracks ?: 0
-                val subtitle = if (nbTracks > 0) "$nbTracks canciones" else pl.ownerName
-                val cover = pl.bestCoverUrl
+                val browseId = pl.browseId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+                val plId = browseId.hashCode().toLong() and 0x7FFFFFFFL
+                val title = pl.title.trim().ifBlank { "Playlist" }
+                val subtitle = pl.subtitle.ifBlank { "YouTube Music" }
+                val cover = pl.artworkUri
                 cachedDeezerPlaylistTitles[plId] = title
+                cachedDeezerPlaylistBrowseIds[plId] = browseId
                 if (!cover.isNullOrBlank()) cachedDeezerPlaylistCovers[plId] = cover
                 items += TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_PLAYLIST_SLASH$plId",
@@ -4629,17 +4612,19 @@ class ZunePlaybackService : MediaLibraryService() {
         }
 
         val playlists = runCatching {
-            repository.fetchDeezerPlaylistsForQuery(query = query, limit = 18).getOrDefault(emptyList())
+            repository.fetchPlaylistsForQuery(query = query, limit = 18).getOrDefault(emptyList())
         }.getOrDefault(emptyList())
 
         playlists.forEach { item ->
-            val plId = DeezerCatalogIds.extractPlaylistId(item.browseId) ?: return@forEach
+            val browseId = item.browseId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+            val plId = browseId.hashCode().toLong() and 0x7FFFFFFFL
             cachedDeezerPlaylistTitles[plId] = item.title
+            cachedDeezerPlaylistBrowseIds[plId] = browseId
             if (!item.artworkUri.isNullOrBlank()) cachedDeezerPlaylistCovers[plId] = item.artworkUri
             items += TrackMediaMapper.buildBrowsableFolder(
                 mediaId = "$PREFIX_DZ_PLAYLIST_SLASH$plId",
                 title = item.title,
-                subtitle = item.subtitle.ifBlank { "Deezer" },
+                subtitle = item.subtitle.ifBlank { "YouTube Music" },
                 mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
                 artworkUri = resolveAccessibleArtworkUri(
                     item.artworkUri,
@@ -4764,9 +4749,18 @@ class ZunePlaybackService : MediaLibraryService() {
             indexContainerInGlobalCache("$PREFIX_DZ_PLAYLIST_SLASH$playlistId", cached)
             return cached
         }
+        val browseId = cachedDeezerPlaylistBrowseIds[playlistId]
+            ?: DeezerCatalogIds.playlistBrowseId(playlistId)
         val loaded = runCatching {
-            repository.fetchDeezerPlaylistTracks(playlistId = playlistId, limit = 50)
-                .getOrDefault(emptyList())
+            repository.fetchCuratedPlaylistDetail(
+                playlist = com.example.data.repository.MoodPlaylistItem(
+                    browseId = browseId,
+                    title = cachedDeezerPlaylistTitles[playlistId].orEmpty(),
+                    subtitle = "",
+                    artworkUri = cachedDeezerPlaylistCovers[playlistId]
+                ),
+                maxTracks = 50
+            ).getOrNull()?.tracks.orEmpty()
         }.getOrDefault(emptyList())
         if (loaded.isNotEmpty()) {
             cachedDeezerPlaylistTracks[playlistId] = loaded
@@ -4780,8 +4774,18 @@ class ZunePlaybackService : MediaLibraryService() {
             indexContainerInGlobalCache("$PREFIX_DZ_ALBUM_SLASH$albumId", cached)
             return cached
         }
+        val browseId = cachedDeezerAlbumBrowseIds[albumId]
+            ?: DeezerCatalogIds.albumBrowseId(albumId)
         val detail = runCatching {
-            repository.fetchDeezerAlbumDetail(albumId = albumId, maxTracks = 50).getOrNull()
+            repository.fetchCuratedPlaylistDetail(
+                playlist = com.example.data.repository.MoodPlaylistItem(
+                    browseId = browseId,
+                    title = cachedDeezerAlbumTitles[albumId].orEmpty(),
+                    subtitle = "",
+                    artworkUri = cachedDeezerAlbumCovers[albumId]
+                ),
+                maxTracks = 50
+            ).getOrNull()
         }.getOrNull()
         if (detail != null) {
             if (detail.title.isNotBlank()) cachedDeezerAlbumTitles[albumId] = detail.title
@@ -4817,20 +4821,22 @@ class ZunePlaybackService : MediaLibraryService() {
         val prefs = preferencesDataStore.preferencesFlow.first()
         val items = mutableListOf<MediaItem>()
 
-        // Grupo 1 — "Lanzamientos y álbumes"
+        // Grupo 1 — "Lanzamientos y álbumes" (YouTube Music vía MetadataProvider)
         val releases = if (!prefs.isOfflineMode) {
-            runCatching { repository.fetchDeezerEditorialReleases(limit = 15).getOrDefault(emptyList()) }
+            runCatching { repository.fetchEditorialReleases(limit = 15).getOrDefault(emptyList()) }
                 .getOrDefault(emptyList())
         } else {
             emptyList()
         }
         if (releases.isNotEmpty()) {
             releases.forEach { album ->
-                val albumId = album.id ?: return@forEach
-                val title = album.title?.trim().orEmpty().ifBlank { "Álbum Deezer" }
-                val artistName = album.artist?.name?.trim().orEmpty().ifBlank { "Lanzamiento" }
-                val cover = album.bestCoverUrl
+                val browseId = album.browseId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+                val albumId = browseId.hashCode().toLong() and 0x7FFFFFFFL
+                val title = album.title.trim().ifBlank { "Álbum" }
+                val artistName = album.subtitle.ifBlank { "Lanzamiento" }
+                val cover = album.artworkUri
                 cachedDeezerAlbumTitles[albumId] = title
+                cachedDeezerAlbumBrowseIds[albumId] = browseId
                 if (!cover.isNullOrBlank()) cachedDeezerAlbumCovers[albumId] = cover
                 items += TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_ALBUM_SLASH$albumId",

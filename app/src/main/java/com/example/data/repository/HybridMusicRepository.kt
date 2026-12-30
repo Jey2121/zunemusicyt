@@ -29,13 +29,9 @@ import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.CachedGlobalHitItem
 import com.example.data.local.preferences.FavoriteArtistPreference
 import com.example.data.local.preferences.ZunePreferencesDataStore
-import com.example.data.remote.deezer.DeezerAlbumDto
-import com.example.data.remote.deezer.DeezerApiClient
 import com.example.data.remote.deezer.DeezerCatalogIds
-import com.example.data.remote.deezer.DeezerChartBundle
-import com.example.data.remote.deezer.DeezerGenreDto
-import com.example.data.remote.deezer.DeezerPlaylistDto
-import com.example.data.remote.deezer.DeezerPublicImportTarget
+import com.example.data.remote.metadata.MetadataChartBundle
+import com.example.data.remote.metadata.MetadataProvider
 import com.example.data.remote.spotify.SpotifyCatalogIds
 import com.example.data.remote.spotify.SpotifyImportedPlaylistRef
 import com.example.data.remote.spotify.SpotifyPublicClient
@@ -295,7 +291,7 @@ class HybridMusicRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val localMediaScanner: LocalMediaScanner,
     private val youTubeMusicClient: YouTubeMusicClient,
-    private val deezerApiClient: DeezerApiClient,
+    private val metadataProvider: MetadataProvider,
     private val spotifyPublicClient: SpotifyPublicClient,
     private val preferencesDataStore: ZunePreferencesDataStore,
     private val playlistDao: PlaylistDao,
@@ -309,11 +305,9 @@ class HybridMusicRepository @Inject constructor(
     private val backgroundPlaylistMatchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val playlistMatchSemaphore = Semaphore(MAX_CONCURRENT_PLAYLIST_VIDEO_MATCHES)
     private val activePlaylistMatchJobs = ConcurrentHashMap<Long, Job>()
-    private suspend fun isDeezerSyncEnabled(): Boolean {
-        return runCatchingCancellable { preferencesDataStore.preferencesFlow.first().isDeezerConnected }
-            .onFailure { Log.w("HybridMusicRepo", "Error leyendo estado de sincronización Deezer: ${it.message}") }
-            .getOrDefault(false)
-    }
+    private val legacyMigrationJob = AtomicReference<Job?>(null)
+    @Volatile
+    private var legacyMigrationAttempted = false
     private val downloadClient: OkHttpClient by lazy {
         baseOkHttpClient.newBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -369,13 +363,11 @@ class HybridMusicRepository @Inject constructor(
     @Volatile
     private var cachedGlobalHitsTracks: List<Track> = emptyList()
     @Volatile
-    private var cachedDeezerChartPlaylists: List<DeezerPlaylistDto> = emptyList()
+    private var cachedChartPlaylists: List<MoodPlaylistItem> = emptyList()
     @Volatile
-    private var cachedDeezerChartAlbums: List<DeezerAlbumDto> = emptyList()
+    private var cachedChartAlbums: List<MoodPlaylistItem> = emptyList()
     @Volatile
-    private var cachedDeezerEditorialReleases: List<DeezerAlbumDto> = emptyList()
-    @Volatile
-    private var cachedDeezerGenres: List<DeezerGenreDto> = emptyList()
+    private var cachedEditorialReleases: List<MoodPlaylistItem> = emptyList()
     private val cachedDeezerPlaylistTracks = BoundedLruCache<Long, List<Track>>(MAX_DEEZER_PLAYLIST_CACHE)
     private val cachedDeezerAlbumDetails = BoundedLruCache<Long, RemotePlaylistDetail>(MAX_DEEZER_ALBUM_CACHE)
     private val cachedDeezerTracksByCleanId = BoundedLruCache<String, Track>(MAX_DEEZER_TRACK_CACHE)
@@ -405,10 +397,9 @@ class HybridMusicRepository @Inject constructor(
             artistAvatarCache.clear()
             artistAvatarDiskLoaded = false
             cachedGlobalHitsTracks = emptyList()
-            cachedDeezerChartPlaylists = emptyList()
-            cachedDeezerChartAlbums = emptyList()
-            cachedDeezerEditorialReleases = emptyList()
-            cachedDeezerGenres = emptyList()
+            cachedChartPlaylists = emptyList()
+            cachedChartAlbums = emptyList()
+            cachedEditorialReleases = emptyList()
             cachedLocalScanTracks = emptyList()
             cachedLocalScanAtMs = 0L
             deezerToYouTubeVideoCache.trimToSize(64)
@@ -1062,6 +1053,20 @@ class HybridMusicRepository @Inject constructor(
             )
         )
         historyDao.trimHistory(keepCount = 60)
+
+        val missingMeta = trackToSave.artworkUri.isNullOrBlank() ||
+            trackToSave.album.isBlank() ||
+            trackToSave.album.equals("Deezer", ignoreCase = true) ||
+            trackToSave.album.equals("YouTube Music", ignoreCase = true) ||
+            trackToSave.album.equals("Desconocido", ignoreCase = true) ||
+            trackToSave.durationMs <= 0L
+        if (missingMeta && trackToSave.source == TrackSource.YOUTUBE_MUSIC && trackToSave.durationMs > 0L) {
+            backgroundPlaylistMatchScope.launch {
+                runCatchingCancellable {
+                    enrichAndPersistSingleTrackMetadata(trackToSave, allowFallback = true)
+                }
+            }
+        }
     }
 
     /**
@@ -1335,31 +1340,26 @@ class HybridMusicRepository @Inject constructor(
             }
         }
 
-        val deezerEnabled = isDeezerSyncEnabled()
-        val (initialGroups, deezerChart) = coroutineScope {
+        val (initialGroups, chartBundle) = coroutineScope {
             val seedsDeferred = async {
                 seedPairs.map { (label, query) ->
                     async {
-                        val tracks = youTubeMusicClient.searchTracks(query = query, limit = 10)
+                        val tracks = metadataProvider.searchTracks(query = query, limit = 10)
                             .getOrDefault(emptyList())
                         label to tracks
                     }
                 }.awaitAll()
             }
             val chartDeferred = async {
-                if (deezerEnabled) {
-                    deezerApiClient.fetchChart(limit = 20).getOrNull()
-                } else {
-                    null
-                }
+                metadataProvider.fetchChart(limit = 20).getOrNull()
             }
             seedsDeferred.await() to chartDeferred.await()
         }
 
         val combinedGroups = initialGroups.toMutableList()
-        val chartTracks = deezerChart?.tracks.orEmpty()
+        val chartTracks = chartBundle?.tracks.orEmpty()
         if (chartTracks.isNotEmpty()) {
-            combinedGroups.add(0, "Tendencias Globales · Deezer" to chartTracks)
+            combinedGroups.add(0, "Tendencias Globales" to chartTracks)
         }
         var interleaved = interleaveTrackGroups(combinedGroups)
 
@@ -1919,32 +1919,25 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
-     * Obtiene las categorías reales de "Estados de ánimo y géneros" desde YouTube Music
-     * (`FEmusic_moods_and_genres`) enriquecidas con tendencias globales de Deezer (`GET /chart`).
+     * Obtiene las categorías reales de "Estados de ánimo y géneros" desde el proveedor principal
+     * (YouTube Music), incluyendo la sección editorial de Éxitos Globales.
      */
     suspend fun fetchYouTubeMoodCategories(): Result<List<MoodMoment>> = coroutineScope {
-        val deezerEnabled = isDeezerSyncEnabled()
-        val ytDeferred = async { youTubeMusicClient.fetchMoodsAndGenresCategories() }
-        val deezerChartDeferred = async {
-            if (deezerEnabled) {
-                deezerApiClient.fetchChart(limit = 16).getOrNull()
-            } else {
-                null
-            }
-        }
+        val ytDeferred = async { metadataProvider.fetchMoodCategories() }
+        val chartDeferred = async { metadataProvider.fetchChart(limit = 16).getOrNull() }
 
         val ytResult = ytDeferred.await()
-        val chartBundle = deezerChartDeferred.await()
+        val chartBundle = chartDeferred.await()
         val chartCoverPrimary = chartBundle?.playlists?.firstOrNull()?.artworkUri
             ?: chartBundle?.tracks?.firstOrNull()?.artworkUri
         val chartCoverSecondary = chartBundle?.playlists?.getOrNull(1)?.artworkUri
             ?: chartBundle?.tracks?.getOrNull(1)?.artworkUri
 
-        val deezerTrendingMoment = if (chartBundle != null &&
-            (chartBundle.playlists.isNotEmpty() || chartBundle.albums.isNotEmpty())
+        val trendingMoment = if (chartBundle != null &&
+            (chartBundle.playlists.isNotEmpty() || chartBundle.albums.isNotEmpty() || chartBundle.tracks.isNotEmpty())
         ) {
             MoodMoment(
-                id = "dz_mood_global_charts",
+                id = "yt_mood_global_charts",
                 title = "Éxitos Globales",
                 ytMusicQuery = "Top Hits",
                 pastelLightHex = 0xFFFCEEF5,
@@ -1955,7 +1948,7 @@ class HybridMusicRepository @Inject constructor(
                 secondaryArtworkUri = chartCoverSecondary,
                 browseId = DeezerCatalogIds.MOOD_CHARTS_BROWSE_ID,
                 params = "",
-                sectionTitle = "Deezer Charts",
+                sectionTitle = "Éxitos Globales",
                 stripeColorArgb = 0xFFEC008CL
             )
         } else {
@@ -1985,14 +1978,14 @@ class HybridMusicRepository @Inject constructor(
                     )
                 }
                 val combined = buildList {
-                    deezerTrendingMoment?.let { add(it) }
+                    trendingMoment?.let { add(it) }
                     addAll(mapped)
                 }
                 Result.success(combined)
             },
             onFailure = { error ->
-                if (deezerTrendingMoment != null) {
-                    Result.success(listOf(deezerTrendingMoment) + DEFAULT_MOOD_MOMENTS)
+                if (trendingMoment != null) {
+                    Result.success(listOf(trendingMoment) + DEFAULT_MOOD_MOMENTS)
                 } else {
                     Result.failure(error)
                 }
@@ -2001,13 +1994,12 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
-     * Consulta las playlists oficiales de YouTube Music y las playlists públicas curadas de Deezer
-     * para un estado de ánimo o momento específico.
+     * Consulta las playlists oficiales de YouTube Music para un estado de ánimo o momento específico.
      */
     suspend fun fetchMoodCategoryPlaylists(mood: MoodMoment): Result<MoodCategoryContent> = coroutineScope {
         if (mood.browseId == DeezerCatalogIds.MOOD_CHARTS_BROWSE_ID) {
-            val playlistsDeferred = async { deezerApiClient.fetchChartPlaylists(limit = 30) }
-            val chartDeferred = async { deezerApiClient.fetchChart(limit = 24) }
+            val playlistsDeferred = async { metadataProvider.fetchChartPlaylists(limit = 30) }
+            val chartDeferred = async { metadataProvider.fetchChart(limit = 24) }
             val playlistsResult = playlistsDeferred.await()
             val chartResult = chartDeferred.await()
 
@@ -2032,7 +2024,7 @@ class HybridMusicRepository @Inject constructor(
                 if (resolvedPlaylists.isNotEmpty()) {
                     add(
                         MoodPlaylistSection(
-                            title = "Playlists en tendencia · Deezer",
+                            title = "Playlists en tendencia",
                             playlists = resolvedPlaylists
                         )
                     )
@@ -2040,7 +2032,7 @@ class HybridMusicRepository @Inject constructor(
                 if (resolvedAlbums.isNotEmpty()) {
                     add(
                         MoodPlaylistSection(
-                            title = "Álbumes destacados · Deezer",
+                            title = "Álbumes destacados",
                             playlists = resolvedAlbums
                         )
                     )
@@ -2054,23 +2046,11 @@ class HybridMusicRepository @Inject constructor(
             )
         }
 
-        val deezerEnabled = isDeezerSyncEnabled()
-        val deezerDeferred = async {
-            if (deezerEnabled) {
-                deezerApiClient.searchPlaylists(
-                    query = mood.title.ifBlank { mood.ytMusicQuery },
-                    limit = 14
-                ).getOrDefault(emptyList())
-            } else {
-                emptyList()
-            }
-        }
-
         var targetBrowseId = mood.browseId
         var targetParams = mood.params
 
         if (targetBrowseId.isBlank()) {
-            val refreshed = youTubeMusicClient.fetchMoodsAndGenresCategories().getOrNull().orEmpty()
+            val refreshed = metadataProvider.fetchMoodCategories().getOrNull().orEmpty()
             val normalizedTarget = normalizeMoodKey(mood.title)
             val matched = refreshed.firstOrNull { normalizeMoodKey(it.title) == normalizedTarget }
                 ?: refreshed.firstOrNull {
@@ -2084,18 +2064,16 @@ class HybridMusicRepository @Inject constructor(
         }
 
         val ytResult = if (targetBrowseId.isNotBlank()) {
-            youTubeMusicClient.fetchMoodCategoryPlaylists(
+            metadataProvider.fetchMoodCategoryPlaylists(
                 browseId = targetBrowseId,
                 params = targetParams,
                 fallbackTitle = mood.title
             )
         } else {
             Result.failure(
-                IllegalStateException("No se pudo resolver el identificador de YouTube Music para ${mood.title}")
+                IllegalStateException("No se pudo cargar la categoría ${mood.title}")
             )
         }
-
-        val deezerPlaylists = deezerDeferred.await()
 
         ytResult.fold(
             onSuccess = { detail ->
@@ -2113,33 +2091,26 @@ class HybridMusicRepository @Inject constructor(
                         }
                     )
                 }
-                val mergedSections = buildList {
-                    if (deezerPlaylists.isNotEmpty()) {
-                        add(
-                            MoodPlaylistSection(
-                                title = "Curadas en Deezer",
-                                playlists = deezerPlaylists
-                            )
-                        )
-                    }
-                    addAll(ytSections)
-                }
                 Result.success(
                     MoodCategoryContent(
                         title = detail.title.ifBlank { mood.title },
-                        sections = mergedSections
+                        sections = ytSections
                     )
                 )
             },
             onFailure = { error ->
-                if (deezerPlaylists.isNotEmpty()) {
+                val fallbackPlaylists = metadataProvider.searchPlaylists(
+                    query = mood.title.ifBlank { mood.ytMusicQuery },
+                    limit = 14
+                ).getOrDefault(emptyList())
+                if (fallbackPlaylists.isNotEmpty()) {
                     Result.success(
                         MoodCategoryContent(
                             title = mood.title,
                             sections = listOf(
                                 MoodPlaylistSection(
-                                    title = "Curadas en Deezer",
-                                    playlists = deezerPlaylists
+                                    title = "Playlists recomendadas",
+                                    playlists = fallbackPlaylists
                                 )
                             )
                         )
@@ -2152,46 +2123,67 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
-     * Recupera cabecera y listado completo de pistas de una playlist o álbum curado,
-     * soportando tanto **Deezer** (`dz_playlist:<id>`, `dz_album:<id>`) como **YouTube Music**.
+     * Recupera cabecera y listado completo de pistas de una playlist o álbum curado.
+     * Las referencias legadas de Deezer (`dz_playlist:`, `dz_album:`) se resuelven sin errores
+     * contra playlists guardadas o búsqueda en YouTube Music sin llamar a `api.deezer.com`.
      */
     suspend fun fetchCuratedPlaylistDetail(
         playlist: MoodPlaylistItem,
         maxTracks: Int = 60
     ): Result<com.example.data.remote.ytmusic.RemotePlaylistDetail> {
-        DeezerCatalogIds.extractTrackItemId(playlist.browseId)?.let {
+        if (playlist.browseId.startsWith(DeezerCatalogIds.TRACK_ITEM_PREFIX) ||
+            playlist.browseId.startsWith(CATALOG_TRACK_ITEM_PREFIX)
+        ) {
             val cachedTracks = getCachedGlobalHitsTracks()
             if (cachedTracks.isNotEmpty()) {
                 return Result.success(
                     com.example.data.remote.ytmusic.RemotePlaylistDetail(
                         browseId = playlist.browseId,
                         title = "Éxitos Globales",
-                        subtitle = "Deezer Charts · ${cachedTracks.size} pistas",
+                        subtitle = "${cachedTracks.size} pistas",
                         artworkUri = playlist.artworkUri ?: cachedTracks.firstOrNull()?.artworkUri,
                         tracks = cachedTracks
                     )
                 )
             }
         }
-        DeezerCatalogIds.extractPlaylistId(playlist.browseId)?.let { deezerPlaylistId ->
-            return deezerApiClient.fetchPlaylistDetail(
-                playlistId = deezerPlaylistId,
-                fallbackTitle = playlist.title,
-                fallbackSubtitle = playlist.subtitle,
-                fallbackArtworkUri = playlist.artworkUri,
-                maxTracks = maxTracks
-            )
+        if (DeezerCatalogIds.extractPlaylistId(playlist.browseId) != null ||
+            DeezerCatalogIds.extractAlbumId(playlist.browseId) != null
+        ) {
+            val saved = playlistDao.getBySourceBrowseId(playlist.browseId)
+            if (saved != null && saved.tracks.isNotEmpty()) {
+                return Result.success(
+                    RemotePlaylistDetail(
+                        browseId = playlist.browseId,
+                        title = saved.playlist.name.ifBlank { playlist.title },
+                        subtitle = saved.playlist.description.ifBlank { playlist.subtitle },
+                        artworkUri = saved.playlist.coverArtworkUri ?: playlist.artworkUri,
+                        tracks = saved.toDomain().tracks
+                    )
+                )
+            }
+            val fallbackQuery = listOf(playlist.title, playlist.subtitle)
+                .filter { it.isNotBlank() && !it.equals("Deezer", ignoreCase = true) }
+                .joinToString(" ")
+                .trim()
+            if (fallbackQuery.isNotBlank()) {
+                val foundTracks = metadataProvider.searchTracks(fallbackQuery, limit = maxTracks)
+                    .getOrDefault(emptyList())
+                if (foundTracks.isNotEmpty()) {
+                    return Result.success(
+                        RemotePlaylistDetail(
+                            browseId = playlist.browseId,
+                            title = playlist.title,
+                            subtitle = playlist.subtitle,
+                            artworkUri = playlist.artworkUri ?: foundTracks.firstOrNull()?.artworkUri,
+                            tracks = foundTracks
+                        )
+                    )
+                }
+            }
+            return Result.failure(IllegalStateException("Contenido no disponible"))
         }
-        DeezerCatalogIds.extractAlbumId(playlist.browseId)?.let { deezerAlbumId ->
-            return deezerApiClient.fetchAlbumDetail(
-                albumId = deezerAlbumId,
-                fallbackTitle = playlist.title,
-                fallbackSubtitle = playlist.subtitle,
-                fallbackArtworkUri = playlist.artworkUri,
-                maxTracks = maxTracks
-            )
-        }
-        return youTubeMusicClient.fetchCuratedPlaylistDetail(
+        return metadataProvider.fetchPlaylistDetail(
             browseId = playlist.browseId,
             fallbackTitle = playlist.title,
             fallbackSubtitle = playlist.subtitle,
@@ -2204,80 +2196,47 @@ class HybridMusicRepository @Inject constructor(
      * Busca en YouTube Music canciones y mezclas para el estado de ánimo/momento seleccionado.
      */
     suspend fun searchMoodTracks(mood: MoodMoment, limit: Int = 18): Result<List<Track>> {
-        return youTubeMusicClient.searchTracks(query = mood.ytMusicQuery, limit = limit)
+        return metadataProvider.searchTracks(query = mood.ytMusicQuery, limit = limit)
     }
 
     /**
-     * Búsqueda directa de canciones oficiales en YouTube Music delegada al cliente extractor.
+     * Búsqueda directa de canciones oficiales en YouTube Music mediante [MetadataProvider].
      */
     suspend fun searchYouTubeTracks(query: String, limit: Int = 15): Result<List<Track>> {
-        return youTubeMusicClient.searchTracks(query = query, limit = limit)
+        return metadataProvider.searchTracks(query = query, limit = limit)
     }
 
     /**
-     * Búsqueda pública de canciones en Deezer (`GET /search?q=`) con carátulas `cover_xl` (1000x1000).
+     * Búsqueda de canciones delegada al [MetadataProvider] principal (YouTube Music).
      */
     suspend fun searchDeezerTracks(query: String, limit: Int = 20): Result<List<Track>> {
-        return deezerApiClient.searchTracks(query = query, limit = limit)
+        return metadataProvider.searchTracks(query = query, limit = limit)
     }
 
     /**
-     * Búsqueda híbrida online de canciones que combina metadatos/carátulas de alta resolución de
-     * **Deezer** con el catálogo de **YouTube Music**, eliminando duplicados por título y artista.
+     * Búsqueda híbrida online de canciones vía [MetadataProvider] (YouTube Music).
      */
-    suspend fun searchHybridOnlineTracks(query: String, limit: Int = 24): Result<List<Track>> = coroutineScope {
+    suspend fun searchHybridOnlineTracks(query: String, limit: Int = 24): Result<List<Track>> {
         val cleanQuery = query.trim()
-        if (cleanQuery.isEmpty()) return@coroutineScope Result.success(emptyList())
-
-        val deezerEnabled = isDeezerSyncEnabled()
-        val deezerDeferred = async {
-            if (deezerEnabled) {
-                deezerApiClient.searchTracks(query = cleanQuery, limit = limit)
-            } else {
-                Result.success(emptyList())
-            }
-        }
-        val ytDeferred = async { youTubeMusicClient.searchTracks(query = cleanQuery, limit = limit) }
-
-        val deezerTracks = deezerDeferred.await().getOrDefault(emptyList())
-        val ytTracks = ytDeferred.await().getOrDefault(emptyList())
-
-        val seenSignatures = HashSet<String>(deezerTracks.size + ytTracks.size)
-        val merged = ArrayList<Track>(limit)
-
-        // Prioriza Deezer cuando está conectado por metadatos limpios y carátulas cover_xl (1000x1000)
-        deezerTracks.forEach { track ->
-            val sig = buildTrackMatchSignature(track.title, track.artist)
-            if (sig.isEmpty() || seenSignatures.add(sig)) {
-                merged.add(track)
-            }
-        }
-        ytTracks.forEach { track ->
-            val sig = buildTrackMatchSignature(track.title, track.artist)
-            if (sig.isEmpty() || seenSignatures.add(sig)) {
-                merged.add(track)
-            }
-        }
-
-        Result.success(merged.distinctBy { it.id }.take(limit))
+        if (cleanQuery.isEmpty()) return Result.success(emptyList())
+        return metadataProvider.searchTracks(query = cleanQuery, limit = limit)
+            .map { it.distinctBy { track -> track.id }.take(limit) }
     }
 
     /**
-     * Búsqueda de playlists públicas y álbumes en Deezer (`GET /search/playlist` y `/search/album`).
+     * Búsqueda de playlists y álbumes delegada al [MetadataProvider] principal (YouTube Music).
      */
     suspend fun searchDeezerPlaylists(query: String, limit: Int = 16): Result<List<MoodPlaylistItem>> {
-        if (!isDeezerSyncEnabled()) return Result.success(emptyList())
-        return deezerApiClient.searchPlaylists(query = query, limit = limit)
+        return metadataProvider.searchPlaylists(query = query, limit = limit)
     }
 
     suspend fun searchDeezerAlbums(query: String, limit: Int = 12): Result<List<MoodPlaylistItem>> {
-        if (!isDeezerSyncEnabled()) return Result.success(emptyList())
-        return deezerApiClient.searchAlbums(query = query, limit = limit)
+        return metadataProvider.searchAlbums(query = query, limit = limit)
     }
 
     /**
-     * Devuelve el mapa en caché (memoria LRU + archivo persistente en disco) de fotos de artistas
-     * de Deezer, sin realizar peticiones de red. Seguro para usarse tanto online como offline.
+     * Devuelve el mapa en caché (memoria LRU + archivo persistente en disco) de fotos de artistas,
+     * sin realizar peticiones de red. Seguro para usarse tanto online como offline.
      */
     suspend fun getCachedArtistAvatarsMap(): Map<String, String> = withContext(Dispatchers.IO) {
         ensureArtistAvatarDiskCacheLoaded()
@@ -2293,9 +2252,8 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
-     * Resuelve la foto circular (`picture_xl` / `picture_big`) de un artista usando el cliente
-     * público estandarizado de Deezer (`search/artist?q={nombre}&limit=1`) con caché LRU en memoria
-     * y persistencia en disco para no repetir peticiones entre recomposiciones ni reinicios.
+     * Resuelve la foto circular de un artista usando el [MetadataProvider] principal (YouTube Music)
+     * con caché LRU en memoria y persistencia en disco para no repetir peticiones.
      */
     suspend fun resolveArtistAvatarUrl(
         rawArtistName: String,
@@ -2317,7 +2275,7 @@ class HybridMusicRepository @Inject constructor(
         if (!allowNetwork) return@withContext null
 
         val searchResult = runCatchingCancellable {
-            deezerApiClient.searchArtists(query = cleanName, limit = 1)
+            metadataProvider.searchArtists(query = cleanName, limit = 1)
         }.getOrElse { return@withContext null }
 
         if (searchResult.isFailure) {
@@ -2398,111 +2356,71 @@ class HybridMusicRepository @Inject constructor(
         query: String,
         limit: Int = 18
     ): Result<List<com.example.data.remote.ytmusic.RemoteSearchArtist>> {
-        if (!isDeezerSyncEnabled()) return Result.success(emptyList())
-        return deezerApiClient.searchArtists(query = query, limit = limit)
+        return metadataProvider.searchArtists(query = query, limit = limit)
     }
 
-    suspend fun fetchDeezerChart(limit: Int = 24): Result<DeezerChartBundle> {
-        if (!isDeezerSyncEnabled()) return Result.success(DeezerChartBundle())
-        return deezerApiClient.fetchChart(limit = limit)
+    suspend fun fetchMetadataChart(limit: Int = 24): Result<MetadataChartBundle> {
+        return metadataProvider.fetchChart(limit = limit)
     }
 
-    suspend fun fetchDeezerChartPlaylists(limit: Int = 15): Result<List<DeezerPlaylistDto>> {
-        if (!isDeezerSyncEnabled()) return Result.success(cachedDeezerChartPlaylists.take(limit))
-        val remote = deezerApiClient.fetchChartPlaylistItems(limit = limit)
+    suspend fun fetchChartPlaylists(limit: Int = 15): Result<List<MoodPlaylistItem>> {
+        val remote = metadataProvider.fetchChartPlaylists(limit = limit)
         val list = remote.getOrNull().orEmpty()
         if (list.isNotEmpty()) {
-            cachedDeezerChartPlaylists = list
+            cachedChartPlaylists = list
             return Result.success(list)
         }
-        val cached = cachedDeezerChartPlaylists
+        val cached = cachedChartPlaylists
         if (cached.isNotEmpty()) return Result.success(cached.take(limit))
         return remote
     }
 
-    suspend fun fetchDeezerChartAlbums(limit: Int = 15): Result<List<DeezerAlbumDto>> {
-        if (!isDeezerSyncEnabled()) return Result.success(cachedDeezerChartAlbums.take(limit))
-        val remote = deezerApiClient.fetchChartAlbums(limit = limit)
+    suspend fun fetchChartAlbums(limit: Int = 15): Result<List<MoodPlaylistItem>> {
+        val remote = metadataProvider.fetchChartAlbums(limit = limit)
         val list = remote.getOrNull().orEmpty()
         if (list.isNotEmpty()) {
-            cachedDeezerChartAlbums = list
+            cachedChartAlbums = list
             return Result.success(list)
         }
-        val cached = cachedDeezerChartAlbums
+        val cached = cachedChartAlbums
         if (cached.isNotEmpty()) return Result.success(cached.take(limit))
         return remote
     }
 
-    suspend fun fetchDeezerEditorialReleases(limit: Int = 15): Result<List<DeezerAlbumDto>> {
-        if (!isDeezerSyncEnabled()) return Result.success(cachedDeezerEditorialReleases.take(limit))
-        val remote = deezerApiClient.fetchEditorialReleases(limit = limit)
+    suspend fun fetchEditorialReleases(limit: Int = 15): Result<List<MoodPlaylistItem>> {
+        val remote = metadataProvider.fetchEditorialReleases(limit = limit)
         val list = remote.getOrNull().orEmpty()
         if (list.isNotEmpty()) {
-            cachedDeezerEditorialReleases = list
+            cachedEditorialReleases = list
             return Result.success(list)
         }
-        val cached = cachedDeezerEditorialReleases
+        val cached = cachedEditorialReleases
         if (cached.isNotEmpty()) return Result.success(cached.take(limit))
-        val chartFallback = cachedDeezerChartAlbums
+        val chartFallback = cachedChartAlbums
         if (chartFallback.isNotEmpty()) return Result.success(chartFallback.take(limit))
         return remote
     }
 
-    suspend fun fetchDeezerGenres(limit: Int = 20): Result<List<DeezerGenreDto>> {
-        if (!isDeezerSyncEnabled()) return Result.success(cachedDeezerGenres.take(limit))
-        val remote = deezerApiClient.fetchGenres(limit = limit)
-        val list = remote.getOrNull().orEmpty()
-        if (list.isNotEmpty()) {
-            cachedDeezerGenres = list
-            return Result.success(list)
-        }
-        val cached = cachedDeezerGenres
-        if (cached.isNotEmpty()) return Result.success(cached.take(limit))
-        return remote
-    }
-
-    suspend fun fetchDeezerPlaylistTracks(
-        playlistId: Long,
+    suspend fun fetchRemotePlaylistTracks(
+        browseId: String,
         limit: Int = 50
     ): Result<List<Track>> {
-        if (!isDeezerSyncEnabled()) {
-            return Result.success(cachedDeezerPlaylistTracks[playlistId].orEmpty().take(limit))
-        }
-        val remote = deezerApiClient.fetchPlaylistTracks(playlistId = playlistId, limit = limit)
-        val tracks = remote.getOrNull().orEmpty()
-        if (tracks.isNotEmpty()) {
-            cachedDeezerPlaylistTracks[playlistId] = tracks
-            return Result.success(tracks)
-        }
-        val cached = cachedDeezerPlaylistTracks[playlistId].orEmpty()
-        if (cached.isNotEmpty()) return Result.success(cached.take(limit))
-        return remote
+        return metadataProvider.fetchPlaylistDetail(browseId = browseId, maxTracks = limit)
+            .map { it.tracks.take(limit) }
     }
 
-    suspend fun fetchDeezerAlbumDetail(
-        albumId: Long,
+    suspend fun fetchRemoteAlbumDetail(
+        browseId: String,
         maxTracks: Int = 50
     ): Result<RemotePlaylistDetail> {
-        if (!isDeezerSyncEnabled()) {
-            return cachedDeezerAlbumDetails[albumId]?.let { Result.success(it) }
-                ?: Result.failure(IllegalStateException("Álbum no disponible sin conexión"))
-        }
-        val remote = deezerApiClient.fetchAlbumDetail(albumId = albumId, maxTracks = maxTracks)
-        val detail = remote.getOrNull()
-        if (detail != null && detail.tracks.isNotEmpty()) {
-            cachedDeezerAlbumDetails[albumId] = detail
-            return Result.success(detail)
-        }
-        cachedDeezerAlbumDetails[albumId]?.let { return Result.success(it) }
-        return remote
+        return metadataProvider.fetchAlbumDetail(browseId = browseId, maxTracks = maxTracks)
     }
 
-    suspend fun fetchDeezerPlaylistsForQuery(
+    suspend fun fetchPlaylistsForQuery(
         query: String,
         limit: Int = 15
     ): Result<List<MoodPlaylistItem>> {
-        if (!isDeezerSyncEnabled()) return Result.success(emptyList())
-        return deezerApiClient.searchPlaylists(query = query, limit = limit)
+        return metadataProvider.searchPlaylists(query = query, limit = limit)
     }
 
     suspend fun fetchArtistTopTracksForAuto(
@@ -2510,49 +2428,35 @@ class HybridMusicRepository @Inject constructor(
         preferredDeezerArtistId: Long? = null,
         limit: Int = 20
     ): List<Track> {
-        if (!isDeezerSyncEnabled()) return emptyList()
-        if (preferredDeezerArtistId != null && preferredDeezerArtistId > 0L) {
-            val detail = deezerApiClient.fetchArtistDetail(
-                artistId = preferredDeezerArtistId,
-                fallbackName = artistName,
-                maxTracks = limit
-            ).getOrNull()
-            if (detail != null && detail.topTracks.isNotEmpty()) {
-                return detail.topTracks
-            }
-        }
         val cleanName = artistName.trim()
         if (cleanName.isEmpty()) return emptyList()
-        val artistMatch = deezerApiClient.searchArtists(cleanName, limit = 3)
+        val artistMatch = metadataProvider.searchArtists(cleanName, limit = 3)
             .getOrNull()
             .orEmpty()
             .firstOrNull()
-        val resolvedId = artistMatch?.let { DeezerCatalogIds.extractArtistId(it.browseId) }
-        if (resolvedId != null && resolvedId > 0L) {
-            val detail = deezerApiClient.fetchArtistDetail(
-                artistId = resolvedId,
-                fallbackName = artistMatch.name,
+        val resolvedBrowseId = artistMatch?.browseId?.takeIf { it.isNotBlank() }
+        if (resolvedBrowseId != null) {
+            val detail = metadataProvider.fetchArtistDetail(
+                browseId = resolvedBrowseId,
+                fallbackName = artistMatch.name.ifBlank { cleanName },
                 maxTracks = limit
             ).getOrNull()
             if (detail != null && detail.topTracks.isNotEmpty()) {
                 return detail.topTracks
             }
         }
-        return deezerApiClient.searchTracks(cleanName, limit = limit).getOrDefault(emptyList())
+        return metadataProvider.searchTracks(cleanName, limit = limit).getOrDefault(emptyList())
     }
 
     /**
-     * Obtiene las pistas de «Éxitos Globales» desde Deezer:
-     * 1) `GET https://api.deezer.com/chart/0/tracks?limit=25`
-     * 2) Respaldo automático a `GET https://api.deezer.com/playlist/3155776842/tracks?limit=25`
-     * 3) Respaldo local persistido en DataStore si la red o el límite de peticiones fallan.
+     * Obtiene las pistas de «Éxitos Globales» desde el [MetadataProvider] principal (YouTube Music)
+     * con respaldo en la última lista persistida en DataStore.
      */
     suspend fun fetchGlobalHitsTracks(
         limit: Int = 25,
         forceRefresh: Boolean = false
     ): Result<List<Track>> {
-        if (!isDeezerSyncEnabled()) return Result.success(emptyList())
-        val remoteResult = deezerApiClient.fetchGlobalHitsTracks(
+        val remoteResult = metadataProvider.fetchGlobalHitsTracks(
             limit = limit,
             bypassCache = forceRefresh
         )
@@ -2599,15 +2503,12 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
-     * Obtiene los elementos de «Éxitos Globales» desde el endpoint público de Deezer
-     * (`/chart/0/tracks?limit=25` con respaldo a `/playlist/3155776842/tracks?limit=25`
-     * y caché local en DataStore).
+     * Obtiene las tarjetas de «Éxitos Globales» desde el proveedor principal (YouTube Music).
      */
     suspend fun fetchGlobalChartsPlaylists(
         limit: Int = 25,
         forceRefresh: Boolean = false
     ): Result<List<MoodPlaylistItem>> {
-        if (!isDeezerSyncEnabled()) return Result.success(emptyList())
         return fetchGlobalHitsTracks(
             limit = limit,
             forceRefresh = forceRefresh
@@ -2617,12 +2518,17 @@ class HybridMusicRepository @Inject constructor(
     }
 
     private fun Track.toGlobalHitCardItem(): MoodPlaylistItem {
+        val browseId = if (id.startsWith(DeezerCatalogIds.TRACK_PREFIX)) {
+            DeezerCatalogIds.trackItemBrowseId(id)
+        } else {
+            "$CATALOG_TRACK_ITEM_PREFIX$id"
+        }
         return MoodPlaylistItem(
-            browseId = DeezerCatalogIds.trackItemBrowseId(id),
+            browseId = browseId,
             title = title,
             subtitle = artist,
             artworkUri = artworkUri,
-            sectionTitle = "Éxitos Globales · Deezer"
+            sectionTitle = "Éxitos Globales"
         )
     }
 
@@ -2641,134 +2547,233 @@ class HybridMusicRepository @Inject constructor(
 
     private fun CachedGlobalHitItem.toDomainTrackOrNull(): Track? {
         val cleanId = id.trim()
-        val numericId = cleanId.removePrefix(DeezerCatalogIds.TRACK_PREFIX).toLongOrNull()
-            ?: return null
         val cleanTitle = title.trim()
-        if (cleanTitle.isEmpty()) return null
-        return Track(
-            id = DeezerCatalogIds.trackId(numericId),
-            title = cleanTitle,
-            artist = artist.trim().ifBlank { "Artista desconocido" },
-            album = album.trim().ifBlank { "Deezer" },
-            durationMs = durationMs.coerceAtLeast(0L),
-            source = TrackSource.YOUTUBE_MUSIC,
-            mediaUri = "zune-dz://$numericId",
-            artworkUri = artworkUri?.trim()?.takeIf { it.isNotBlank() },
-            videoId = null,
-            albumId = albumId,
-            trackNumber = trackNumber,
-            audioFormat = AudioFormat.OPUS
-        )
+        if (cleanId.isEmpty() || cleanTitle.isEmpty()) return null
+        val legacyNumericId = cleanId.removePrefix(DeezerCatalogIds.TRACK_PREFIX)
+            .takeIf { cleanId.startsWith(DeezerCatalogIds.TRACK_PREFIX) }
+            ?.toLongOrNull()
+        return if (legacyNumericId != null) {
+            Track(
+                id = DeezerCatalogIds.trackId(legacyNumericId),
+                title = cleanTitle,
+                artist = artist.trim().ifBlank { "Artista desconocido" },
+                album = album.trim().ifBlank { "Éxitos Globales" },
+                durationMs = durationMs.coerceAtLeast(0L),
+                source = TrackSource.YOUTUBE_MUSIC,
+                mediaUri = "zune-dz://$legacyNumericId",
+                artworkUri = artworkUri?.trim()?.takeIf { it.isNotBlank() },
+                videoId = null,
+                albumId = albumId,
+                trackNumber = trackNumber,
+                audioFormat = AudioFormat.OPUS
+            )
+        } else {
+            val videoId = cleanId.removePrefix("ytm:").trim().takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
+                ?: return null
+            Track(
+                id = cleanId,
+                title = cleanTitle,
+                artist = artist.trim().ifBlank { "Artista desconocido" },
+                album = album.trim().ifBlank { "Éxitos Globales" },
+                durationMs = durationMs.coerceAtLeast(0L),
+                source = TrackSource.YOUTUBE_MUSIC,
+                mediaUri = "zune-ytm://$videoId",
+                artworkUri = artworkUri?.trim()?.takeIf { it.isNotBlank() },
+                videoId = videoId,
+                albumId = albumId,
+                trackNumber = trackNumber,
+                audioFormat = AudioFormat.OPUS
+            )
+        }
     }
 
     /**
-     * Importa una playlist pública o las listas públicas de un usuario de Deezer (sin OAuth)
-     * directamente a la pestaña Colección en Room (`accountKey = "shared"`).
+     * La API pública de Deezer fue retirada; se conserva únicamente la firma para no romper
+     * llamadas existentes sin realizar peticiones externas.
      */
-    suspend fun importDeezerPublicSource(rawInput: String): Result<DeezerPublicImportSummary> = withContext(Dispatchers.IO) {
-        val target = deezerApiClient.parsePublicImportInput(rawInput)
-            ?: return@withContext Result.failure(
-                IllegalArgumentException("Ingresa un ID numérico o enlace público válido de Deezer.")
-            )
+    suspend fun importDeezerPublicSource(rawInput: String): Result<DeezerPublicImportSummary> =
+        Result.failure(
+            IllegalStateException("La importación desde Deezer ya no está disponible.")
+        )
 
-        suspend fun importSinglePlaylist(playlistId: Long): Result<DeezerPublicImportSummary> {
-            val detail = deezerApiClient.fetchPlaylistDetail(playlistId = playlistId, maxTracks = 80)
-                .getOrElse { return Result.failure(it) }
-            if (detail.tracks.isEmpty()) {
-                return Result.failure(IllegalStateException("La playlist pública de Deezer no contiene pistas disponibles."))
-            }
-            val browseId = DeezerCatalogIds.playlistBrowseId(playlistId)
-            val savedId = savePlaylistToLibrary(
-                sourceBrowseId = browseId,
-                title = detail.title.ifBlank { "Playlist Deezer #$playlistId" },
-                description = detail.subtitle.ifBlank { "Deezer" },
-                coverArtworkUri = detail.artworkUri,
-                tracks = detail.tracks
-            )
-            schedulePlaylistVideoIdMatching(
-                playlistId = savedId,
-                sourceBrowseId = browseId,
-                fallbackTracks = detail.tracks
-            )
-            return Result.success(
-                DeezerPublicImportSummary(
-                    importedPlaylists = listOf(
-                        DeezerImportedPlaylistRef(
-                            savedPlaylistId = savedId,
-                            sourceBrowseId = browseId,
-                            title = detail.title.ifBlank { "Playlist Deezer #$playlistId" }
-                        )
-                    )
+    /**
+     * Enriquecimiento puntual de una sola pista (usa respaldo iTunes con límite 20/min solo si faltan
+     * datos o carátula) y persistencia en las tablas existentes de Room para no repetir consultas.
+     */
+    suspend fun enrichAndPersistSingleTrackMetadata(
+        track: Track,
+        allowFallback: Boolean = true
+    ): Track = withContext(Dispatchers.IO) {
+        val enriched = metadataProvider.enrichSingleTrackMetadata(
+            track = track,
+            allowFallback = allowFallback
+        )
+        if (enriched.album != track.album ||
+            enriched.artworkUri != track.artworkUri ||
+            enriched.durationMs != track.durationMs
+        ) {
+            runCatchingCancellable {
+                historyDao.updateTrackMetadataInPlace(
+                    trackId = enriched.id,
+                    album = enriched.album,
+                    durationMs = enriched.durationMs,
+                    artworkUri = enriched.artworkUri,
+                    videoId = enriched.videoId
                 )
-            )
-        }
-
-        suspend fun importUserPublicPlaylists(userId: Long): Result<DeezerPublicImportSummary> {
-            val profile = deezerApiClient.fetchUserProfile(userId)
-                .getOrElse { return Result.failure(it) }
-            val userPlaylists = deezerApiClient.fetchUserPlaylists(userId = userId, limit = 10)
-                .getOrDefault(emptyList())
-
-            val importedRefs = mutableListOf<DeezerImportedPlaylistRef>()
-            for (item in userPlaylists.take(8)) {
-                val pid = DeezerCatalogIds.extractPlaylistId(item.browseId) ?: continue
-                val detail = deezerApiClient.fetchPlaylistDetail(
-                    playlistId = pid,
-                    fallbackTitle = item.title,
-                    fallbackSubtitle = item.subtitle,
-                    fallbackArtworkUri = item.artworkUri,
-                    maxTracks = 60
-                ).getOrNull() ?: continue
-                if (detail.tracks.isEmpty()) continue
-                val savedId = savePlaylistToLibrary(
-                    sourceBrowseId = item.browseId,
-                    title = detail.title.ifBlank { item.title },
-                    description = detail.subtitle.ifBlank { "Deezer · ${profile.displayName}" },
-                    coverArtworkUri = detail.artworkUri ?: item.artworkUri,
-                    tracks = detail.tracks
-                )
-                schedulePlaylistVideoIdMatching(
-                    playlistId = savedId,
-                    sourceBrowseId = item.browseId,
-                    fallbackTracks = detail.tracks
-                )
-                importedRefs.add(
-                    DeezerImportedPlaylistRef(
-                        savedPlaylistId = savedId,
-                        sourceBrowseId = item.browseId,
-                        title = detail.title.ifBlank { item.title }
-                    )
+                playlistDao.updateTrackMetadataInPlace(
+                    trackId = enriched.id,
+                    album = enriched.album,
+                    durationMs = enriched.durationMs,
+                    artworkUri = enriched.artworkUri,
+                    videoId = enriched.videoId
                 )
             }
+        }
+        enriched
+    }
 
-            return Result.success(
-                DeezerPublicImportSummary(
-                    userId = profile.userId.toString(),
-                    displayName = profile.displayName,
-                    avatarUrl = profile.avatarUrl.orEmpty(),
-                    importedPlaylists = importedRefs
-                )
-            )
+    /**
+     * Migra en segundo plano favoritos, playlists y artistas seguidos guardados desde Deezer
+     * hacia metadatos de YouTube Music sin borrar ningún registro si alguna búsqueda falla.
+     * Nunca invoca iTunes en bucle sobre una playlist ni muestra errores técnicos al usuario.
+     */
+    fun scheduleLegacyDeezerMigrationIfNeeded() {
+        if (legacyMigrationAttempted) return
+        val existing = legacyMigrationJob.get()
+        if (existing?.isActive == true) return
+        legacyMigrationAttempted = true
+        val job = backgroundPlaylistMatchScope.launch {
+            runCatchingCancellable {
+                migrateLegacyDeezerLibraryInternal()
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w("HybridMusicRepo", "Migración silenciosa pendiente: ${err.javaClass.simpleName}")
+            }
+        }
+        legacyMigrationJob.set(job)
+    }
+
+    private suspend fun migrateLegacyDeezerLibraryInternal() = withContext(Dispatchers.IO) {
+        val legacyHistory = runCatchingCancellable {
+            historyDao.getLegacyDeezerTracksOnce()
+        }.getOrDefault(emptyList())
+        val legacyPlaylists = runCatchingCancellable {
+            playlistDao.getLegacyDeezerPlaylistsOnce()
+        }.getOrDefault(emptyList())
+        val legacyArtists = runCatchingCancellable {
+            followedArtistDao.getLegacyDeezerArtistsOnce()
+        }.getOrDefault(emptyList())
+
+        if (legacyHistory.isEmpty() && legacyPlaylists.isEmpty() && legacyArtists.isEmpty()) {
+            return@withContext
         }
 
-        when (target) {
-            is DeezerPublicImportTarget.PlaylistId -> importSinglePlaylist(target.id)
-            is DeezerPublicImportTarget.UserId -> importUserPublicPlaylists(target.id)
-            is DeezerPublicImportTarget.AutoNumericId -> {
-                // Intenta primero como playlist pública; si no existe, prueba como usuario público
-                val playlistAttempt = importSinglePlaylist(target.id)
-                if (playlistAttempt.isSuccess) {
-                    playlistAttempt
-                } else {
-                    val userAttempt = importUserPublicPlaylists(target.id)
-                    if (userAttempt.isSuccess) {
-                        userAttempt
-                    } else {
-                        Result.failure(
-                            IllegalStateException("No se encontró ninguna playlist ni perfil público de Deezer con el ID ${target.id}.")
+        val pendingTracks = LinkedHashMap<String, Track>()
+        legacyHistory.forEach { entity ->
+            if (entity.videoId.isNullOrBlank() || entity.artworkUri.isNullOrBlank()) {
+                pendingTracks.putIfAbsent(entity.trackId, entity.toDomain())
+            }
+        }
+        legacyPlaylists.forEach { plWithTracks ->
+            plWithTracks.toDomain().tracks.forEach { track ->
+                if (track.id.startsWith(DeezerCatalogIds.TRACK_PREFIX) &&
+                    (track.videoId.isNullOrBlank() || track.artworkUri.isNullOrBlank())
+                ) {
+                    pendingTracks.putIfAbsent(track.id, track)
+                }
+            }
+        }
+
+        // 1. Actualizar pistas legadas de Deezer en Room usando solo YouTube Music (nunca borrar)
+        for ((trackId, track) in pendingTracks) {
+            playbackPauseSignal.first { !it }
+            val cleanQuery = "${track.title} ${track.artist}".trim()
+            if (cleanQuery.isBlank()) continue
+            val match = runCatchingCancellable {
+                val candidates = metadataProvider.searchTracks(query = cleanQuery, limit = 5)
+                    .getOrDefault(emptyList())
+                pickStrictYouTubeMigrationMatch(track, candidates)
+            }.getOrNull() ?: continue
+
+            val resolvedVideoId = match.videoId?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) }
+            val resolvedArtwork = match.artworkUri?.takeIf { it.startsWith("http") } ?: track.artworkUri
+            val resolvedAlbum = track.album.takeUnless {
+                it.isBlank() || it.equals("Deezer", ignoreCase = true)
+            } ?: match.album.takeIf { it.isNotBlank() } ?: track.album
+            val resolvedDuration = if (track.durationMs > 0L) track.durationMs else match.durationMs
+
+            runCatchingCancellable {
+                historyDao.updateTrackMetadataInPlace(
+                    trackId = trackId,
+                    album = resolvedAlbum,
+                    durationMs = resolvedDuration,
+                    artworkUri = resolvedArtwork,
+                    videoId = resolvedVideoId
+                )
+                playlistDao.updateTrackMetadataInPlace(
+                    trackId = trackId,
+                    album = resolvedAlbum,
+                    durationMs = resolvedDuration,
+                    artworkUri = resolvedArtwork,
+                    videoId = resolvedVideoId
+                )
+                if (resolvedVideoId != null) {
+                    cacheMappedVideoId(track, track, resolvedVideoId)
+                }
+            }
+        }
+
+        // 2. Completar carátula de playlists legadas vacías sin borrar ni alterar sus pistas
+        legacyPlaylists.forEach { plWithTracks ->
+            if (plWithTracks.playlist.coverArtworkUri.isNullOrBlank()) {
+                val firstCover = plWithTracks.tracks
+                    .firstOrNull { !it.artworkUri.isNullOrBlank() }
+                    ?.artworkUri
+                if (!firstCover.isNullOrBlank()) {
+                    runCatchingCancellable {
+                        playlistDao.updatePlaylistCoverIfBlank(
+                            playlistId = plWithTracks.playlist.id,
+                            coverUri = firstCover,
+                            updatedAt = System.currentTimeMillis()
                         )
                     }
                 }
+            }
+        }
+
+        // 3. Actualizar artistas seguidos legados con browseId/foto de YouTube Music sin borrar ninguno
+        legacyArtists.forEach { entity ->
+            playbackPauseSignal.first { !it }
+            val cleanName = entity.name.trim()
+            if (cleanName.isBlank()) return@forEach
+            val found = runCatchingCancellable {
+                metadataProvider.searchArtists(query = cleanName, limit = 3)
+                    .getOrDefault(emptyList())
+                    .firstOrNull { it.browseId.startsWith("UC") && it.name.equals(cleanName, ignoreCase = true) }
+            }.getOrNull() ?: return@forEach
+
+            runCatchingCancellable {
+                followedArtistDao.updateArtistMetadataInPlace(
+                    accountKey = entity.accountKey,
+                    artistId = entity.artistId,
+                    browseId = found.browseId,
+                    thumbnailUrl = found.avatarUrl?.takeIf { it.startsWith("http") }
+                )
+            }
+        }
+    }
+
+    private fun pickStrictYouTubeMigrationMatch(source: Track, candidates: List<Track>): Track? {
+        val targetSig = buildTrackMatchSignature(source.title, source.artist)
+        if (targetSig.isEmpty()) return null
+        return candidates.firstOrNull { cand ->
+            val candVideo = cand.videoId?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) } ?: return@firstOrNull false
+            val candSig = buildTrackMatchSignature(cand.title, cand.artist)
+            if (candSig != targetSig) return@firstOrNull false
+            if (source.durationMs > 0L && cand.durationMs > 0L) {
+                kotlin.math.abs(cand.durationMs - source.durationMs) <= 5_000L
+            } else {
+                candVideo.isNotEmpty()
             }
         }
     }
@@ -2921,8 +2926,9 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
-     * Recupera el detalle de un artista (cabecera, top canciones, álbumes, relacionados y playlists),
-     * soportando tanto **Deezer** (`dz_artist:<id>`) como **YouTube Music**.
+     * Recupera el detalle de un artista (cabecera, top canciones, álbumes, relacionados y playlists)
+     * mediante [MetadataProvider] (YouTube Music). Para artistas legados de Deezer (`dz_artist:<id>`),
+     * resuelve el canal oficial por nombre sin llamar a `api.deezer.com`.
      */
     suspend fun fetchArtistDetail(
         browseId: String,
@@ -2931,17 +2937,17 @@ class HybridMusicRepository @Inject constructor(
         fallbackAvatarUrl: String? = null,
         maxTracks: Int = 25
     ): Result<com.example.data.remote.ytmusic.RemoteArtistDetail> {
-        DeezerCatalogIds.extractArtistId(browseId)?.let { deezerArtistId ->
-            return deezerApiClient.fetchArtistDetail(
-                artistId = deezerArtistId,
-                fallbackName = artistName,
-                fallbackSubtitle = fallbackSubtitle,
-                fallbackAvatarUrl = fallbackAvatarUrl,
-                maxTracks = maxTracks
-            )
+        val effectiveBrowseId = if (DeezerCatalogIds.extractArtistId(browseId) != null) {
+            val matched = metadataProvider.searchArtists(query = artistName, limit = 3)
+                .getOrNull()
+                .orEmpty()
+                .firstOrNull { it.browseId.startsWith("UC") }
+            matched?.browseId ?: artistName
+        } else {
+            browseId
         }
-        return youTubeMusicClient.fetchArtistDetail(
-            browseId = browseId,
+        return metadataProvider.fetchArtistDetail(
+            browseId = effectiveBrowseId,
             fallbackName = artistName,
             fallbackSubtitle = fallbackSubtitle,
             fallbackAvatarUrl = fallbackAvatarUrl,
@@ -2950,64 +2956,16 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
-     * Obtiene los Top Tracks y tendencias globales combinando **Deezer Charts** (`GET /chart`,
-     * con carátulas `cover_xl` 1000x1000) y los éxitos regionales de YouTube Music para poblar
-     * la sección "Más escuchadas" de la pestaña **Music**.
+     * Obtiene los Top Tracks y tendencias globales desde el proveedor principal (YouTube Music).
      */
-    suspend fun fetchRegionalTopTracks(limit: Int = 24): Result<List<Track>> = coroutineScope {
-        val deezerEnabled = isDeezerSyncEnabled()
-        val deezerDeferred = async {
-            if (deezerEnabled) {
-                deezerApiClient.fetchChart(limit = limit).map { it.tracks }
-            } else {
-                Result.success(emptyList())
-            }
-        }
-        val ytDeferred = async { youTubeMusicClient.fetchRegionalTopTracks(limit = limit) }
-
-        val deezerTracks = deezerDeferred.await().getOrDefault(emptyList())
-        val ytTracks = ytDeferred.await().getOrDefault(emptyList())
-
-        // Índice de carátulas HD de Deezer por firma título+artista para enriquecer visualmente
-        // las pistas nativas de YouTube Music SIN reemplazar sus videoIds ni su motor de audio.
-        val deezerArtworkBySignature = HashMap<String, String>(deezerTracks.size)
-        deezerTracks.forEach { dzTrack ->
-            val sig = buildTrackMatchSignature(dzTrack.title, dzTrack.artist)
-            val art = dzTrack.artworkUri?.takeIf { it.startsWith("http") }
-            if (sig.isNotEmpty() && art != null) {
-                deezerArtworkBySignature.putIfAbsent(sig, art)
-            }
-        }
-
-        val seenSignatures = HashSet<String>(deezerTracks.size + ytTracks.size)
-        val combined = ArrayList<Track>(limit)
-
-        // 1. Prioriza pistas nativas de YouTube Music (reproducción directa con videoId real)
-        ytTracks.forEach { ytTrack ->
-            val sig = buildTrackMatchSignature(ytTrack.title, ytTrack.artist)
-            if (sig.isEmpty() || seenSignatures.add(sig)) {
-                val upgradedArtwork = if (sig.isNotEmpty()) {
-                    deezerArtworkBySignature[sig] ?: ytTrack.artworkUri
-                } else {
-                    ytTrack.artworkUri
-                }
-                combined.add(
-                    if (upgradedArtwork != ytTrack.artworkUri) ytTrack.copy(artworkUri = upgradedArtwork) else ytTrack
-                )
-            }
-        }
-        // 2. Añade pistas exclusivas de Deezer solo si no existía coincidencia nativa de YT Music
-        deezerTracks.forEach { dzTrack ->
-            val sig = buildTrackMatchSignature(dzTrack.title, dzTrack.artist)
-            if (sig.isEmpty() || seenSignatures.add(sig)) {
-                combined.add(dzTrack)
-            }
-        }
-
-        if (combined.isNotEmpty()) {
-            Result.success(combined.distinctBy { it.id }.take(limit))
+    suspend fun fetchRegionalTopTracks(limit: Int = 24): Result<List<Track>> {
+        val tracksResult = metadataProvider.fetchGlobalHitsTracks(limit = limit)
+        val tracks = tracksResult.getOrDefault(emptyList())
+        return if (tracks.isNotEmpty()) {
+            Result.success(tracks.distinctBy { it.id }.take(limit))
         } else {
-            Result.failure(IllegalStateException("No se pudieron cargar las tendencias globales"))
+            tracksResult.exceptionOrNull()?.let { Result.failure(it) }
+                ?: Result.failure(IllegalStateException("No se pudieron cargar las tendencias globales"))
         }
     }
 
@@ -3089,21 +3047,24 @@ class HybridMusicRepository @Inject constructor(
     }
 
     /**
-     * Consulta una pista individual de Deezer (`GET /track/{cleanTrackId}`) con caché en memoria.
+     * Consulta únicamente la caché local/en memoria para una pista legada de Deezer
+     * (sin llamadas de red a `api.deezer.com`).
      */
     suspend fun fetchDeezerTrackById(rawTrackId: String): Result<Track> {
         val cleanId = rawTrackId.trim()
             .removePrefix(DeezerCatalogIds.TRACK_PREFIX)
             .removePrefix("ytm:")
             .trim()
-        val numericId = cleanId.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.toLongOrNull()
-            ?.takeIf { it > 0L }
-            ?: return Result.failure(IllegalArgumentException("ID numérico de Deezer inválido: $rawTrackId"))
-
         cachedDeezerTracksByCleanId[cleanId]?.let { return Result.success(it) }
-        return deezerApiClient.fetchTrackById(numericId).onSuccess { track ->
-            cachedDeezerTracksByCleanId[cleanId] = track
+        val localHit = cachedGlobalHitsTracks.firstOrNull {
+            it.id == rawTrackId.trim() || it.id == "${DeezerCatalogIds.TRACK_PREFIX}$cleanId"
         }
+        if (localHit != null) return Result.success(localHit)
+        val historyHit: Track? = runCatchingCancellable {
+            historyDao.getById("${DeezerCatalogIds.TRACK_PREFIX}$cleanId")?.toDomain()
+        }.getOrNull()
+        if (historyHit != null) return Result.success(historyHit)
+        return Result.failure(NoSuchElementException("Metadatos legados no disponibles en caché"))
     }
 
     private fun isInvalidTrackTitle(title: String, rawId: String): Boolean {
@@ -4500,6 +4461,7 @@ class HybridMusicRepository @Inject constructor(
     }
 
     companion object {
+        const val CATALOG_TRACK_ITEM_PREFIX = "catalog_track:"
         private val YOUTUBE_VIDEO_ID_PATTERN = Regex("^[A-Za-z0-9_-]{11}$")
         private const val STRICT_MATCH_SEARCH_LIMIT = 12
         private const val PARALLEL_RESOLUTION_TIMEOUT_MS = 12_000L
