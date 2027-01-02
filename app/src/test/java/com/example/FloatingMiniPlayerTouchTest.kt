@@ -51,7 +51,6 @@ class FloatingMiniPlayerTouchTest {
         var openCount = 0
         var toggleCount = 0
         var nextCount = 0
-        var prevCount = 0
 
         composeTestRule.setContent {
             ZuneTheme {
@@ -59,11 +58,9 @@ class FloatingMiniPlayerTouchTest {
                     track = sampleTrack,
                     playback = samplePlayback,
                     swipeUpEnabled = true,
-                    horizontalSwipeEnabled = true,
                     onOpenNowPlaying = { openCount++ },
                     onTogglePlayPause = { toggleCount++ },
-                    onSkipNext = { nextCount++ },
-                    onSkipPrevious = { prevCount++ }
+                    onSkipNext = { nextCount++ }
                 )
             }
         }
@@ -82,7 +79,6 @@ class FloatingMiniPlayerTouchTest {
         assertEquals(0, openCount)
         assertEquals(0, toggleCount)
         assertEquals(0, nextCount)
-        assertEquals(0, prevCount)
     }
 
     @Test

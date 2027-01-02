@@ -346,7 +346,6 @@ fun HomeScreen(
                             item(key = "global_hits_section", contentType = "global_hits_carousel") {
                                 GlobalHitsSection(
                                     playlists = uiState.globalChartPlaylists,
-                                    isDeezerConnected = preferences.isDeezerConnected,
                                     isLoading = uiState.isLoadingGlobalCharts && uiState.globalChartPlaylists.isEmpty(),
                                     errorMessage = uiState.globalChartsError,
                                     onHeaderClick = {
@@ -712,7 +711,6 @@ private fun isIndividualRecentTrack(track: Track): Boolean {
 @Composable
 private fun GlobalHitsSection(
     playlists: List<MoodPlaylistItem>,
-    isDeezerConnected: Boolean,
     isLoading: Boolean,
     errorMessage: String?,
     onHeaderClick: () -> Unit,
@@ -762,8 +760,8 @@ private fun GlobalHitsSection(
             if (playlists.isNotEmpty()) {
                 val firstBrowseId = playlists.firstOrNull()?.browseId.orEmpty()
                 val hasTrackItems =
-                    firstBrowseId.startsWith(com.example.data.remote.deezer.DeezerCatalogIds.TRACK_ITEM_PREFIX) ||
-                        firstBrowseId.startsWith(com.example.data.repository.HybridMusicRepository.CATALOG_TRACK_ITEM_PREFIX)
+                    firstBrowseId.startsWith(com.example.data.remote.catalog.CatalogIds.LEGACY_TRACK_ITEM_PREFIX) ||
+                        firstBrowseId.startsWith(com.example.data.remote.catalog.CatalogIds.TRACK_ITEM_PREFIX)
                 Text(
                     text = stringResource(
                         if (hasTrackItems) R.string.home_tracks_count else R.string.home_playlists_count,

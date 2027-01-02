@@ -3,7 +3,7 @@ package com.example.data.remote.spotify
 import com.example.domain.model.Track
 
 /**
- * Identificadores prefijados (`sp_`) para evitar colisiones con pistas o playlists de Deezer (`dz:`).
+ * Identificadores prefijados (`sp_`) para evitar colisiones con pistas o playlists de otros orígenes.
  */
 object SpotifyCatalogIds {
     const val TRACK_PREFIX = "sp_"

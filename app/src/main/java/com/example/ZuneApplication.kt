@@ -15,6 +15,7 @@ import coil3.request.crossfade
 import com.example.data.remote.metadata.MetadataProvider
 import com.example.data.remote.ytmusic.YouTubeMusicClient
 import com.example.data.repository.HybridMusicRepository
+import com.example.diagnostics.ZuneDiagnosticLog
 import com.example.playback.ZunePlaybackCache
 import com.example.ui.components.clearCoilMemoryKeyIndex
 import dagger.hilt.android.HiltAndroidApp
@@ -46,6 +47,12 @@ class ZuneApplication : Application(), SingletonImageLoader.Factory {
 
     @Inject
     lateinit var playbackCache: ZunePlaybackCache
+
+    override fun onCreate() {
+        super.onCreate()
+        ZuneDiagnosticLog.init(this)
+        ZuneDiagnosticLog.installCrashHandler()
+    }
 
     private val coilHttpClient: HttpClient by lazy {
         HttpClient(OkHttp) {

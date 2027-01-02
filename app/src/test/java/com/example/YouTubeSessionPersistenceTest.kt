@@ -136,7 +136,7 @@ class YouTubeSessionPersistenceTest {
         assertEquals(1, playlists.size)
         assertEquals("VLPLabc123456789", playlists.first().browseId)
         assertEquals("Favoritas Nocturnas", playlists.first().title)
-        assertEquals("https://lh3.googleusercontent.com/cover-hd", playlists.first().artworkUri)
+        assertEquals("https://lh3.googleusercontent.com/cover-hd=w544-h544-l90-rj", playlists.first().artworkUri)
 
         val tracksJson = """
             {
@@ -216,6 +216,6 @@ class YouTubeSessionPersistenceTest {
         assertNotNull(profile)
         assertEquals("Alex Zune", profile?.name)
         assertEquals("alex@example.com", profile?.email)
-        assertEquals("https://lh3.googleusercontent.com/avatar.jpg", profile?.avatarUrl)
+        assertEquals("https://lh3.googleusercontent.com/avatar.jpg=w544-h544-l90-rj", profile?.avatarUrl)
     }
 }

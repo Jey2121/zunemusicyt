@@ -17,6 +17,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.example.data.remote.ytmusic.YouTubeMusicClient
+import com.example.diagnostics.ZuneDiagnosticLog
 import com.example.domain.model.Track
 import com.example.playback.TrackMediaMapper.toMediaItem
 import com.example.playback.TrackMediaMapper.toTrack
@@ -82,6 +83,10 @@ class ZunePlayerController @Inject constructor(
     @Volatile
     private var progressiveItemsDispatched: Boolean = false
     private var lastFailedOrTimedOutTrackId: String? = null
+    @Volatile
+    private var hasCurrentTrackStartedPlayback: Boolean = false
+    @Volatile
+    private var lastObservedTrackId: String? = null
     private var transientNoticeJob: Job? = null
     @Volatile
     private var activeSkipNotice: String? = null
@@ -215,6 +220,8 @@ class ZunePlayerController @Inject constructor(
         transientNoticeJob?.cancel()
         activeSkipNotice = null
         lastFailedOrTimedOutTrackId = null
+        hasCurrentTrackStartedPlayback = false
+        lastObservedTrackId = track.id
         playbackCache.resetAutoSkipCounter()
         playbackCache.clearStreamDiagnostic(track.id, track.videoId)
         playbackCache.markPlayAttemptStart(track.id)
@@ -580,6 +587,56 @@ class ZunePlayerController @Inject constructor(
         }
     }
 
+    /**
+     * Actualiza al instante carátula, título, artista, álbum, duración y `videoId` de una pista
+     * enriquecida en `NowPlayingScreen`, el mini-reproductor y la sesión activa (Android Auto).
+     */
+    fun updateTrackMetadata(track: Track) {
+        val cleanArtwork = track.artworkUri?.takeIf { it.isNotBlank() }
+        val cleanVideoId = track.videoId?.takeIf { it.isNotBlank() }
+        _playbackState.update { state ->
+            fun merge(existing: Track): Track {
+                if (existing.id != track.id) return existing
+                return existing.copy(
+                    title = track.title.ifBlank { existing.title },
+                    artist = track.artist.ifBlank { existing.artist },
+                    album = track.album.ifBlank { existing.album },
+                    durationMs = if (track.durationMs > 0L) track.durationMs else existing.durationMs,
+                    artworkUri = cleanArtwork ?: existing.artworkUri,
+                    videoId = cleanVideoId ?: existing.videoId
+                )
+            }
+            val updatedCurrent = state.currentTrack?.let(::merge)
+            val updatedDuration = if (
+                updatedCurrent?.id == track.id && track.durationMs > 0L
+            ) {
+                track.durationMs
+            } else {
+                state.durationMs
+            }
+            state.copy(
+                currentTrack = updatedCurrent,
+                durationMs = updatedDuration,
+                queue = state.queue.map(::merge)
+            )
+        }
+        val args = Bundle().apply {
+            putString(ZunePlaybackService.EXTRA_META_TRACK_ID, track.id)
+            putString(ZunePlaybackService.EXTRA_META_TITLE, track.title)
+            putString(ZunePlaybackService.EXTRA_META_ARTIST, track.artist)
+            putString(ZunePlaybackService.EXTRA_META_ALBUM, track.album)
+            putString(ZunePlaybackService.EXTRA_META_ARTWORK_URI, cleanArtwork)
+            putString(ZunePlaybackService.EXTRA_META_VIDEO_ID, cleanVideoId)
+            putLong(ZunePlaybackService.EXTRA_META_DURATION_MS, track.durationMs)
+        }
+        runWhenConnected { controller ->
+            controller.sendCustomCommand(
+                SessionCommand(ZunePlaybackService.COMMAND_UPDATE_TRACK_METADATA, Bundle.EMPTY),
+                args
+            )
+        }
+    }
+
     fun setPreferredAudioOutputDevice(deviceId: Int?) {
         val args = Bundle().apply {
             if (deviceId == null) {
@@ -612,6 +669,8 @@ class ZunePlayerController @Inject constructor(
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogTrackId = null
         lastFailedOrTimedOutTrackId = null
+        hasCurrentTrackStartedPlayback = false
+        lastObservedTrackId = null
         mediaController?.let { controller ->
             controller.stop()
             controller.clearMediaItems()
@@ -655,6 +714,7 @@ class ZunePlayerController @Inject constructor(
     private val controllerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                hasCurrentTrackStartedPlayback = true
                 playbackCache.resetAutoSkipCounter()
                 transientNoticeJob?.cancel()
                 activeSkipNotice = null
@@ -682,6 +742,11 @@ class ZunePlayerController @Inject constructor(
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val nextId = mediaItem?.mediaId
+            if (nextId != lastObservedTrackId) {
+                hasCurrentTrackStartedPlayback = false
+                lastObservedTrackId = nextId
+            }
             mediaController?.let { syncFromController(it) }
         }
 
@@ -745,6 +810,7 @@ class ZunePlayerController @Inject constructor(
                     currentTrack.videoId
                 ) ?: "Timeout buffering (${BUFFERING_WATCHDOG_TIMEOUT_MS}ms)"
                 Log.e("ZuneStreamDiag", "Watchdog [${currentTrack.title}]: $diagnostic")
+                ZuneDiagnosticLog.recordPlaybackError(currentTrack.title, "Watchdog: $diagnostic")
 
                 val currentIndex = controller?.currentMediaItemIndex ?: C.INDEX_UNSET
                 val nextIndex = controller?.nextMediaItemIndex ?: C.INDEX_UNSET
@@ -755,8 +821,26 @@ class ZunePlayerController @Inject constructor(
                     nextIndex != currentIndex
                 val hasInternet = isNetworkCurrentlyOnline()
                 val notPaused = controller?.playWhenReady == true
+                val didNotStart = !hasCurrentTrackStartedPlayback &&
+                    (controller?.currentPosition ?: 0L) < TRACK_START_THRESHOLD_MS
 
-                if (hasNext && hasInternet && notPaused) {
+                if (!hasInternet) {
+                    Log.w(
+                        "ZuneStreamDiag",
+                        "Sin conexión en watchdog [${currentTrack.title}]: sin salto ni stop; el servicio conserva posición y pausa"
+                    )
+                    bufferingWatchdogTrackId = null
+                    _playbackState.update { current ->
+                        if (current.currentTrack?.id == trackId && current.isBuffering && !current.isPlaying) {
+                            current.copy(isBuffering = false)
+                        } else {
+                            current
+                        }
+                    }
+                    return@launch
+                }
+
+                if (hasNext && hasInternet && notPaused && didNotStart) {
                     when (val decision = playbackCache.claimAutoSkip(trackId, currentIndex)) {
                         is ZunePlaybackCache.AutoSkipDecision.Skip -> {
                             val nextTrack = runCatching {
@@ -769,6 +853,8 @@ class ZunePlayerController @Inject constructor(
                             transientNoticeJob?.cancel()
                             activeSkipNotice = null
                             lastFailedOrTimedOutTrackId = null
+                            hasCurrentTrackStartedPlayback = false
+                            lastObservedTrackId = nextTrack?.id
                             nextTrack?.id?.let { playbackCache.markPlayAttemptStart(it) }
                             _playbackState.update { current ->
                                 current.copy(playbackError = null, isBuffering = true)
@@ -815,12 +901,14 @@ class ZunePlayerController @Inject constructor(
 
                 Log.w(
                     "ZuneStreamDiag",
-                    "Sin auto-skip (watchdog) [${currentTrack.title}] (hasNext=$hasNext, online=$hasInternet, playWhenReady=$notPaused)"
+                    "Sin auto-skip (watchdog) [${currentTrack.title}] (hasNext=$hasNext, online=$hasInternet, playWhenReady=$notPaused, didNotStart=$didNotStart)"
                 )
                 lastFailedOrTimedOutTrackId = trackId
                 bufferingWatchdogTrackId = null
                 controller?.playWhenReady = false
-                controller?.stop()
+                if (didNotStart) {
+                    controller?.stop()
+                }
                 _playbackState.update { current ->
                     if (current.currentTrack?.id == trackId && current.isBuffering && !current.isPlaying) {
                         current.copy(
@@ -882,6 +970,12 @@ class ZunePlayerController @Inject constructor(
         val ctxTitle = sessionExtras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_TITLE)
             ?.takeIf { it.isNotBlank() }
 
+        if (activeTrack != null && activeTrack.id != lastObservedTrackId) {
+            hasCurrentTrackStartedPlayback = controller.isPlaying
+            lastObservedTrackId = activeTrack.id
+        } else if (controller.isPlaying) {
+            hasCurrentTrackStartedPlayback = true
+        }
         if (controller.isPlaying && activeTrack != null && lastFailedOrTimedOutTrackId == activeTrack.id) {
             lastFailedOrTimedOutTrackId = null
         }
@@ -981,6 +1075,7 @@ class ZunePlayerController @Inject constructor(
 
     companion object {
         private const val BUFFERING_WATCHDOG_TIMEOUT_MS = 20_000L
+        private const val TRACK_START_THRESHOLD_MS = 2_000L
         private const val ANCHOR_READY_TIMEOUT_MS = 10_000L
         private const val SKIP_NOTICE_DISPLAY_MS = 12_000L
         private const val DEFAULT_PLAYBACK_ERROR_MESSAGE = "No se pudo cargar esta pista"

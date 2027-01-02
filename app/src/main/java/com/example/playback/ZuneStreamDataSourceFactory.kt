@@ -10,8 +10,11 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import com.example.data.local.preferences.AudioQualityPreset
+import com.example.domain.model.AudioFormat
 import com.example.domain.model.ResolvedAudioStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.Locale
 
 /**
@@ -21,10 +24,10 @@ import java.util.Locale
 class StreamResolutionException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
- * Datos mínimos codificados en un URI virtual `zune-dz://` para resolver bajo demanda una pista
- * proveniente del catálogo de Deezer (primero en biblioteca local/offline y luego en YouTube Music).
+ * Datos mínimos codificados en un URI virtual legado (`zune-dz://` o `zune-sp://`) para resolver
+ * bajo demanda una pista de catálogo pendiente de migración (primero en local/offline y luego en YT Music).
  */
-data class DeezerVirtualLookup(
+data class CatalogVirtualLookup(
     val trackId: String,
     val title: String,
     val artist: String,
@@ -33,13 +36,13 @@ data class DeezerVirtualLookup(
 )
 
 /**
- * Esquema virtual interno para pistas online de YouTube Music (`zune-ytm://`) y pistas de catálogo
- * Deezer (`zune-dz://`) que delegan la extracción justa-a-tiempo de URL directa + cabeceras de
- * sesión a [ZuneDynamicAudioDataSource].
+ * Esquema virtual interno para pistas online de YouTube Music (`zune-ytm://`) y pistas legadas de
+ * catálogo (`zune-dz://`, `zune-sp://`) que delegan la extracción justa-a-tiempo de URL directa +
+ * cabeceras de sesión a [ZuneDynamicAudioDataSource].
  */
 object ZuneStreamUri {
     const val SCHEME = "zune-ytm"
-    const val SCHEME_DEEZER = "zune-dz"
+    const val SCHEME_LEGACY_CATALOG = "zune-dz"
     const val SCHEME_SPOTIFY = "zune-sp"
 
     fun buildVirtualUri(videoId: String): String = "$SCHEME://${videoId.trim()}"
@@ -53,7 +56,7 @@ object ZuneStreamUri {
             ?: uri?.path?.trim('/')?.takeIf { it.isNotBlank() }
     }
 
-    fun buildDeezerVirtualUri(
+    fun buildCatalogVirtualUri(
         trackId: String,
         title: String,
         artist: String,
@@ -62,7 +65,7 @@ object ZuneStreamUri {
     ): String {
         val rawId = trackId.removePrefix("dz:").trim().ifBlank { "track" }
         val builder = Uri.Builder()
-            .scheme(SCHEME_DEEZER)
+            .scheme(SCHEME_LEGACY_CATALOG)
             .authority(rawId)
             .appendQueryParameter("t", title.trim())
             .appendQueryParameter("a", artist.trim())
@@ -93,15 +96,15 @@ object ZuneStreamUri {
         return builder.build().toString()
     }
 
-    fun isDeezerVirtualUri(uri: Uri?): Boolean =
-        uri?.scheme.equals(SCHEME_DEEZER, ignoreCase = true)
+    fun isLegacyCatalogVirtualUri(uri: Uri?): Boolean =
+        uri?.scheme.equals(SCHEME_LEGACY_CATALOG, ignoreCase = true)
 
     fun isSpotifyVirtualUri(uri: Uri?): Boolean =
         uri?.scheme.equals(SCHEME_SPOTIFY, ignoreCase = true)
 
-    fun extractDeezerLookup(uri: Uri?): DeezerVirtualLookup? {
+    fun extractCatalogLookup(uri: Uri?): CatalogVirtualLookup? {
         val isSpotify = isSpotifyVirtualUri(uri)
-        if (!isDeezerVirtualUri(uri) && !isSpotify) return null
+        if (!isLegacyCatalogVirtualUri(uri) && !isSpotify) return null
         val rawId = uri?.host?.takeIf { it.isNotBlank() }
             ?: uri?.path?.trim('/')?.takeIf { it.isNotBlank() }
             ?: return null
@@ -110,7 +113,7 @@ object ZuneStreamUri {
             rawId.startsWith("dz:") -> rawId
             else -> "dz:$rawId"
         }
-        return DeezerVirtualLookup(
+        return CatalogVirtualLookup(
             trackId = trackId,
             title = uri?.getQueryParameter("t").orEmpty(),
             artist = uri?.getQueryParameter("a").orEmpty(),
@@ -138,9 +141,13 @@ class ZuneStreamDataSourceFactory(
         forceRefresh: Boolean,
         alternateFormat: Boolean
     ) -> ResolvedAudioStream?,
-    private val resolveDeezerStreamBlocking: (
-        lookup: DeezerVirtualLookup
-    ) -> ResolvedAudioStream? = { null }
+    private val resolveCatalogStreamBlocking: (
+        lookup: CatalogVirtualLookup
+    ) -> ResolvedAudioStream? = { null },
+    private val tempAudioCache: ZuneTempAudioCache? = null,
+    private val isNetworkOnline: () -> Boolean = { true },
+    private val currentQualityPreset: () -> AudioQualityPreset = { AudioQualityPreset.HIGH },
+    private val isCurrentTrackKey: (key: String) -> Boolean = { true }
 ) : DataSource.Factory {
 
     private val baseDataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
@@ -150,7 +157,11 @@ class ZuneStreamDataSourceFactory(
             localDelegate = baseDataSourceFactory.createDataSource(),
             httpDelegate = httpDataSourceFactory.createDataSource(),
             resolveStreamBlocking = resolveStreamBlocking,
-            resolveDeezerStreamBlocking = resolveDeezerStreamBlocking
+            resolveCatalogStreamBlocking = resolveCatalogStreamBlocking,
+            tempAudioCache = tempAudioCache,
+            isNetworkOnline = isNetworkOnline,
+            currentQualityPreset = currentQualityPreset,
+            isCurrentTrackKey = isCurrentTrackKey
         )
     }
 }
@@ -158,7 +169,7 @@ class ZuneStreamDataSourceFactory(
 /**
  * [DataSource] híbrido y resiliente para ExoPlayer:
  * - Para pistas locales (`content://`, `file://`), delega directamente en [DefaultDataSource].
- * - Para pistas online (`zune-ytm://<videoId>`, `zune-dz://<deezerId>` o URL `googlevideo.com`),
+ * - Para pistas online (`zune-ytm://<videoId>`, URIs legados de catálogo o URL `googlevideo.com`),
  *   resuelve dinámicamente la URL directa y sus encabezados de sesión/cliente, gestiona rangos HTTP
  *   acotados de forma continua y renueva automáticamente el enlace ante un HTTP 403/410 sin perder
  *   sonido ni posición.
@@ -172,14 +183,27 @@ private class ZuneDynamicAudioDataSource(
         forceRefresh: Boolean,
         alternateFormat: Boolean
     ) -> ResolvedAudioStream?,
-    private val resolveDeezerStreamBlocking: (
-        lookup: DeezerVirtualLookup
-    ) -> ResolvedAudioStream?
+    private val resolveCatalogStreamBlocking: (
+        lookup: CatalogVirtualLookup
+    ) -> ResolvedAudioStream?,
+    private val tempAudioCache: ZuneTempAudioCache?,
+    private val isNetworkOnline: () -> Boolean,
+    private val currentQualityPreset: () -> AudioQualityPreset,
+    private val isCurrentTrackKey: (key: String) -> Boolean
 ) : DataSource {
 
     private val transferListeners = mutableListOf<TransferListener>()
     private var activeDelegate: DataSource? = null
     private var currentUri: Uri? = null
+
+    // Estado de lectura desde archivo temporal compartido (cero doble descarga)
+    private var tempMode: Boolean = false
+    private var tempEntry: ZuneTempAudioCache.Entry? = null
+    private var tempRaf: RandomAccessFile? = null
+    private var tempReadPosition: Long = 0L
+    private var tempBytesRemaining: Long = C.LENGTH_UNSET.toLong()
+    private var tempOriginalSpec: DataSpec? = null
+    private var tempVideoId: String? = null
 
     // Estado de streaming remoto continuo con rangos acotados y autorrecuperación 403/410
     private var remoteMode: Boolean = false
@@ -212,11 +236,11 @@ private class ZuneDynamicAudioDataSource(
             return localDelegate.open(dataSpec)
         }
 
-        // 2. Pista del catálogo Deezer (`zune-dz://<deezerId>`): busca primero en Local/Offline y luego en YT Music
-        val deezerLookup = ZuneStreamUri.extractDeezerLookup(uri)
-        if (deezerLookup != null) {
-            val resolved = resolveDeezerStreamBlocking(deezerLookup)
-                ?: throw StreamResolutionException("No se pudo resolver el audio híbrido para ${deezerLookup.title}")
+        // 2. Pista legada de catálogo (`zune-dz://` / `zune-sp://`): busca en Local/Offline y luego en YT Music
+        val catalogLookup = ZuneStreamUri.extractCatalogLookup(uri)
+        if (catalogLookup != null) {
+            val resolved = resolveCatalogStreamBlocking(catalogLookup)
+                ?: throw StreamResolutionException("No se pudo resolver el audio híbrido para ${catalogLookup.title}")
             return openResolvedStream(
                 originalSpec = dataSpec,
                 videoId = resolved.videoId,
@@ -230,6 +254,36 @@ private class ZuneDynamicAudioDataSource(
         val videoId = virtualVideoId ?: fallbackKeyVideoId
 
         if (virtualVideoId != null) {
+            val cache = tempAudioCache
+            if (cache != null) {
+                val existingEntry = cache.getEntry(virtualVideoId)
+                // Fast-path: archivo temporal completo (0 llamadas de red — termina, adelanta y repite sin internet)
+                if (existingEntry != null && existingEntry.isComplete && existingEntry.file.exists()) {
+                    return openTempEntry(dataSpec, virtualVideoId, existingEntry)
+                }
+                // Fast-path: descarga en curso o bytes parciales disponibles offline (cero doble descarga)
+                if (existingEntry != null && existingEntry.file.exists() &&
+                    (existingEntry.isDownloading || existingEntry.downloadedBytes > 0L)
+                ) {
+                    if (isNetworkOnline() && !existingEntry.isDownloading && !existingEntry.isComplete && !existingEntry.isReachedCap) {
+                        cache.ensureDownloadStarted(
+                            key = virtualVideoId,
+                            qualityPreset = existingEntry.qualityPreset,
+                            forceFreshStream = true,
+                            isCurrentSlot = isCurrentTrackKey(virtualVideoId)
+                        )
+                    }
+                    return openTempEntry(dataSpec, virtualVideoId, existingEntry)
+                }
+                if (!isNetworkOnline()) {
+                    // Sin red y sin temporal: deja que el repositorio revise si existe descarga permanente en Room
+                    val offlineStream = resolveStreamBlocking(virtualVideoId, false, false)
+                    if (offlineStream != null && (offlineStream.streamUrl.startsWith("file://") || offlineStream.streamUrl.startsWith("content://"))) {
+                        return openResolvedStream(dataSpec, virtualVideoId, offlineStream)
+                    }
+                    throw OfflineIncompleteStreamException("Sin conexión a internet para $virtualVideoId")
+                }
+            }
             val resolved = resolveStreamBlocking(virtualVideoId, false, false)
                 ?: throw StreamResolutionException("No se pudo resolver el stream directo de YouTube Music para $virtualVideoId")
             return openResolvedStream(
@@ -251,9 +305,9 @@ private class ZuneDynamicAudioDataSource(
             }
         }
 
-        // 4. Bloquea cualquier URL de preview de 30s de Deezer para evitar bucles de carga
-        if (TrackMediaMapper.isBlockedDeezerPreviewUrl(uri.toString())) {
-            throw StreamResolutionException("URL de vista previa de Deezer bloqueada")
+        // 4. Bloquea cualquier URL de vista previa de 30s para evitar bucles de carga
+        if (TrackMediaMapper.isBlockedPreviewAudioUrl(uri.toString())) {
+            throw StreamResolutionException("URL de vista previa bloqueada")
         }
 
         // 5. Fallback HTTP estándar (p.ej. segmentos internos de un manifiesto HLS .m3u8)
@@ -267,7 +321,7 @@ private class ZuneDynamicAudioDataSource(
         videoId: String,
         stream: ResolvedAudioStream
     ): Long {
-        if (stream.streamUrl.isBlank() || TrackMediaMapper.isBlockedDeezerPreviewUrl(stream.streamUrl)) {
+        if (stream.streamUrl.isBlank() || TrackMediaMapper.isBlockedPreviewAudioUrl(stream.streamUrl)) {
             throw StreamResolutionException("Stream resuelto inválido o bloqueado para $videoId")
         }
         val targetUri = Uri.parse(stream.streamUrl)
@@ -283,6 +337,21 @@ private class ZuneDynamicAudioDataSource(
             return localDelegate.open(localSpec)
         }
 
+        val cache = tempAudioCache
+        val isHls = isHlsStream(stream)
+        if (cache != null && !isHls && videoId.isNotBlank()) {
+            val existing = cache.getEntry(videoId)
+            val frozenQuality = existing?.qualityPreset ?: currentQualityPreset()
+            val entry = cache.ensureDownloadStarted(
+                key = videoId,
+                qualityPreset = frozenQuality,
+                initialStream = stream,
+                forceFreshStream = false,
+                isCurrentSlot = isCurrentTrackKey(videoId)
+            )
+            return openTempEntry(originalSpec, videoId, entry)
+        }
+
         remoteMode = true
         activeVideoId = videoId
         activeStream = stream
@@ -290,7 +359,6 @@ private class ZuneDynamicAudioDataSource(
         currentStreamPosition = originalSpec.position.coerceAtLeast(0L)
         knownTotalLength = stream.contentLengthBytes?.takeIf { it > 0L } ?: C.LENGTH_UNSET.toLong()
 
-        val isHls = isHlsStream(stream)
         val isGoogleVideo = targetUri.host?.lowercase(Locale.ROOT)?.endsWith("googlevideo.com") == true
         useChunkedRanges = !isHls && (stream.useRangeChunks || stream.requireBoundedRange || isGoogleVideo)
         chunkSizeBytes = stream.rangeChunkSizeBytes
@@ -302,6 +370,98 @@ private class ZuneDynamicAudioDataSource(
             totalContentLength = knownTotalLength
         )
 
+        return openRemoteAtCurrentPosition(allowRefreshOnForbidden = true)
+    }
+
+    private fun openTempEntry(
+        originalSpec: DataSpec,
+        videoId: String,
+        entry: ZuneTempAudioCache.Entry
+    ): Long {
+        val pos = originalSpec.position.coerceAtLeast(0L)
+        if (pos >= ZuneTempAudioCache.MAX_TEMP_FILE_BYTES) {
+            // Solicitud más allá del límite temporal de 20 MB: continúa por HTTP sin ampliar el archivo
+            return openHttpFallbackStream(originalSpec, videoId, entry, pos)
+        }
+        val raf = try {
+            RandomAccessFile(entry.file, "r")
+        } catch (e: IOException) {
+            if (!isNetworkOnline()) {
+                throw OfflineIncompleteStreamException("No se pudo abrir archivo temporal para $videoId", e)
+            }
+            return openHttpFallbackStream(originalSpec, videoId, entry, pos)
+        }
+        tempMode = true
+        tempEntry = entry
+        tempRaf = raf
+        tempReadPosition = pos
+        tempOriginalSpec = originalSpec
+        tempVideoId = videoId
+        currentUri = originalSpec.uri
+        activeDelegate = null
+
+        val knownTotal = entry.totalBytes.takeIf { it > 0L } ?: C.LENGTH_UNSET.toLong()
+        tempBytesRemaining = computeRequestedRemainingBytes(originalSpec, knownTotal)
+        return when {
+            originalSpec.length != C.LENGTH_UNSET.toLong() -> originalSpec.length
+            knownTotal != C.LENGTH_UNSET.toLong() -> (knownTotal - pos).coerceAtLeast(0L)
+            else -> C.LENGTH_UNSET.toLong()
+        }
+    }
+
+    private fun openHttpFallbackStream(
+        originalSpec: DataSpec,
+        videoId: String,
+        entry: ZuneTempAudioCache.Entry?,
+        position: Long
+    ): Long {
+        if (!isNetworkOnline()) {
+            throw OfflineIncompleteStreamException("Sin conexión para leer tramo >20 MB de $videoId")
+        }
+        val stream = resolveStreamBlocking(videoId, false, false)
+            ?: entry?.streamUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                ResolvedAudioStream(
+                    videoId = videoId,
+                    streamUrl = url,
+                    mimeType = entry.mimeType ?: "audio/mp4",
+                    audioFormat = AudioFormat.fromMimeOrExtension(entry.mimeType, null),
+                    bitrateKbps = 0,
+                    codec = "",
+                    durationMs = 0L,
+                    requestHeaders = entry.requestHeaders,
+                    contentLengthBytes = entry.totalBytes.takeIf { it > 0L }
+                )
+            }
+            ?: throw StreamResolutionException("No se pudo continuar por HTTP para $videoId")
+
+        closeTempRafQuietly()
+        tempMode = false
+        tempEntry = null
+        tempOriginalSpec = null
+        tempVideoId = null
+        tempBytesRemaining = C.LENGTH_UNSET.toLong()
+
+        val targetUri = Uri.parse(stream.streamUrl)
+        val isHls = isHlsStream(stream)
+        val isGoogleVideo = targetUri.host?.lowercase(Locale.ROOT)?.endsWith("googlevideo.com") == true
+        remoteMode = true
+        activeVideoId = videoId
+        activeStream = stream
+        originalDataSpec = originalSpec
+        currentStreamPosition = position
+        knownTotalLength = stream.contentLengthBytes?.takeIf { it > 0L } ?: C.LENGTH_UNSET.toLong()
+        useChunkedRanges = !isHls && (stream.useRangeChunks || stream.requireBoundedRange || isGoogleVideo)
+        chunkSizeBytes = stream.rangeChunkSizeBytes
+            .takeIf { it in MIN_RANGE_CHUNK_BYTES..MAX_RANGE_CHUNK_BYTES }
+            ?: DEFAULT_RANGE_CHUNK_BYTES
+        totalBytesRemaining = if (originalSpec.length != C.LENGTH_UNSET.toLong()) {
+            val alreadyRead = (position - originalSpec.position).coerceAtLeast(0L)
+            (originalSpec.length - alreadyRead).coerceAtLeast(0L)
+        } else if (knownTotalLength != C.LENGTH_UNSET.toLong()) {
+            (knownTotalLength - position).coerceAtLeast(0L)
+        } else {
+            C.LENGTH_UNSET.toLong()
+        }
         return openRemoteAtCurrentPosition(allowRefreshOnForbidden = true)
     }
 
@@ -359,6 +519,40 @@ private class ZuneDynamicAudioDataSource(
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
+        if (tempMode) {
+            val cache = tempAudioCache ?: return C.RESULT_END_OF_INPUT
+            val entry = tempEntry ?: return C.RESULT_END_OF_INPUT
+            val raf = tempRaf ?: return C.RESULT_END_OF_INPUT
+            if (tempBytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+            val maxToRead = if (tempBytesRemaining != C.LENGTH_UNSET.toLong()) {
+                minOf(length.toLong(), tempBytesRemaining).toInt()
+            } else {
+                length
+            }
+            if (maxToRead <= 0) return C.RESULT_END_OF_INPUT
+            val readCount = cache.readAt(
+                entry = entry,
+                raf = raf,
+                position = tempReadPosition,
+                buffer = buffer,
+                offset = offset,
+                length = maxToRead
+            )
+            if (readCount == ZuneTempAudioCache.READ_EOF) {
+                return C.RESULT_END_OF_INPUT
+            }
+            if (readCount == ZuneTempAudioCache.READ_BEYOND_CAP) {
+                val origSpec = tempOriginalSpec ?: return C.RESULT_END_OF_INPUT
+                val vid = tempVideoId ?: return C.RESULT_END_OF_INPUT
+                openHttpFallbackStream(origSpec, vid, entry, tempReadPosition)
+                return read(buffer, offset, length)
+            }
+            tempReadPosition += readCount.toLong()
+            if (tempBytesRemaining != C.LENGTH_UNSET.toLong()) {
+                tempBytesRemaining = (tempBytesRemaining - readCount.toLong()).coerceAtLeast(0L)
+            }
+            return readCount
+        }
         val delegate = activeDelegate ?: return C.RESULT_END_OF_INPUT
         if (!remoteMode) {
             return delegate.read(buffer, offset, length)
@@ -545,7 +739,22 @@ private class ZuneDynamicAudioDataSource(
         runCatching { httpDelegate.close() }
     }
 
+    private fun closeTempRafQuietly() {
+        val raf = tempRaf
+        tempRaf = null
+        if (raf != null) {
+            runCatching { raf.close() }
+        }
+    }
+
     private fun resetRemoteState() {
+        closeTempRafQuietly()
+        tempMode = false
+        tempEntry = null
+        tempReadPosition = 0L
+        tempBytesRemaining = C.LENGTH_UNSET.toLong()
+        tempOriginalSpec = null
+        tempVideoId = null
         remoteMode = false
         activeVideoId = null
         activeStream = null
@@ -566,6 +775,7 @@ private class ZuneDynamicAudioDataSource(
 
     override fun close() {
         try {
+            closeTempRafQuietly()
             activeDelegate?.close()
         } finally {
             activeDelegate = null

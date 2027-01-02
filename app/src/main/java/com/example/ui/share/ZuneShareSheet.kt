@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,9 +65,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -102,10 +109,19 @@ fun ZuneShareSheet(
     val themeMode = zuneColors.themeMode
 
     var selectedTab by rememberSaveable(track.id) { mutableStateOf(ZuneShareTab.MUSIC_ONLY) }
-    var backdropStyle by rememberSaveable(track.id) {
-        mutableStateOf(ShareStaticBackdropStyle.EXTRACTED_ARTWORK)
+    val darkCardThemeMode = if (themeMode == ZuneThemeMode.AMOLED) {
+        ZuneThemeMode.AMOLED
+    } else {
+        ZuneThemeMode.SLATE
+    }
+    val cardThemePagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val selectedCardThemeMode = if (cardThemePagerState.currentPage == 1) {
+        ZuneThemeMode.LIGHT
+    } else {
+        darkCardThemeMode
     }
     var artworkBitmap by remember(track.id) { mutableStateOf<Bitmap?>(null) }
+    var collageBitmaps by remember(track.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var cardPalette by remember(track.id) { mutableStateOf(ShareCardPalette()) }
     var linkCopiedFeedback by remember(track.id) { mutableStateOf(false) }
 
@@ -117,6 +133,15 @@ fun ZuneShareSheet(
         )
         artworkBitmap = loadedBitmap
         cardPalette = extractedPalette
+    }
+
+    LaunchedEffect(track.id, state.collageArtworkUris, state.allowNetworkForAssets) {
+        collageBitmaps = ZuneShareCardRenderer.loadCollageArtworks(
+            context = context,
+            artworkUris = state.collageArtworkUris,
+            allowNetwork = state.allowNetworkForAssets,
+            maxCount = 9
+        )
     }
 
     LaunchedEffect(linkCopiedFeedback) {
@@ -165,8 +190,11 @@ fun ZuneShareSheet(
                 context = context,
                 track = track,
                 artworkBitmap = artworkBitmap,
+                collageBitmaps = collageBitmaps,
+                themeMode = selectedCardThemeMode,
+                positionMs = state.playbackPositionMs,
+                durationMs = state.durationMs,
                 palette = cardPalette,
-                backdropStyle = backdropStyle,
                 lyricLines = lyricTexts
             )
             result.fold(
@@ -314,12 +342,21 @@ fun ZuneShareSheet(
             ) {
                 when (selectedTab) {
                     ZuneShareTab.MUSIC_ONLY -> {
-                        ZuneSharePreviewCard(
+                        ShareThemeCardCarousel(
+                            pagerState = cardThemePagerState,
+                            enabled = !state.isExporting,
                             track = track,
-                            palette = cardPalette,
-                            backdropStyle = backdropStyle,
+                            collageArtworkUris = state.collageArtworkUris,
+                            positionMs = state.playbackPositionMs,
+                            durationMs = state.durationMs,
+                            darkThemeMode = darkCardThemeMode,
                             lyricLines = emptyList(),
-                            modifier = Modifier.width(228.dp)
+                            cardWidth = 236.dp,
+                            onSelectPage = { targetPage ->
+                                scope.launch {
+                                    cardThemePagerState.animateScrollToPage(targetPage)
+                                }
+                            }
                         )
                     }
 
@@ -330,12 +367,21 @@ fun ZuneShareSheet(
                             }
                         }
 
-                        ZuneSharePreviewCard(
+                        ShareThemeCardCarousel(
+                            pagerState = cardThemePagerState,
+                            enabled = !state.isExporting,
                             track = track,
-                            palette = cardPalette,
-                            backdropStyle = backdropStyle,
+                            collageArtworkUris = state.collageArtworkUris,
+                            positionMs = state.playbackPositionMs,
+                            durationMs = state.durationMs,
+                            darkThemeMode = darkCardThemeMode,
                             lyricLines = previewLyrics,
-                            modifier = Modifier.width(196.dp)
+                            cardWidth = 206.dp,
+                            onSelectPage = { targetPage ->
+                                scope.launch {
+                                    cardThemePagerState.animateScrollToPage(targetPage)
+                                }
+                            }
                         )
 
                         ShareLyricsPickerSection(
@@ -368,14 +414,7 @@ fun ZuneShareSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // 4. Fila de 4 chips de estilo de fondo: Carátula · Nocturno · Editorial · Zune
-            ShareBackdropStyleRow(
-                selected = backdropStyle,
-                palette = cardPalette,
-                onSelect = { backdropStyle = it }
-            )
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Aviso discreto cuando la pista es local/offline y no dispone de enlace público
             if (!canCopyLink) {
@@ -523,6 +562,87 @@ fun ZuneShareSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShareThemeCardCarousel(
+    pagerState: PagerState,
+    enabled: Boolean,
+    track: Track,
+    collageArtworkUris: List<String>,
+    positionMs: Long,
+    durationMs: Long,
+    darkThemeMode: ZuneThemeMode,
+    lyricLines: List<String>,
+    cardWidth: Dp,
+    onSelectPage: (Int) -> Unit
+) {
+    val activeDotColor = MaterialTheme.colorScheme.onSurface
+    val inactiveDotColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        // Carrusel horizontal aislado exclusivamente sobre el área de la tarjeta:
+        // no interfiere con el gesto vertical de cierre del ModalBottomSheet ni con las letras.
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = enabled,
+            pageSpacing = 14.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("share_card_theme_pager")
+        ) { page ->
+            val pageThemeMode = if (page == 1) ZuneThemeMode.LIGHT else darkThemeMode
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                ZuneSharePreviewCard(
+                    track = track,
+                    collageArtworkUris = collageArtworkUris,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    themeMode = pageThemeMode,
+                    lyricLines = lyricLines,
+                    modifier = Modifier.width(cardWidth)
+                )
+            }
+        }
+
+        // Indicador discreto de puntos (Negro / Blanco) debajo de la tarjeta
+        Row(
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.testTag("share_card_theme_dots")
+        ) {
+            listOf(0 to "Tema Negro", 1 to "Tema Blanco").forEach { (pageIndex, label) ->
+                val isSelected = pagerState.currentPage == pageIndex
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(
+                            enabled = enabled,
+                            role = Role.Tab,
+                            onClick = { onSelectPage(pageIndex) }
+                        )
+                        .semantics { contentDescription = label }
+                        .testTag(if (pageIndex == 0) "share_theme_dot_dark" else "share_theme_dot_light"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = if (isSelected) 16.dp else 6.dp, height = 6.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) activeDotColor else inactiveDotColor)
+                    )
                 }
             }
         }

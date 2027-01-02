@@ -5,6 +5,10 @@ import android.content.ComponentCallbacks2
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
@@ -63,9 +67,10 @@ import com.example.data.local.database.ZuneDatabase
 import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.ZunePreferencesDataStore
 import com.example.data.local.preferences.ZuneUserPreferences
-import com.example.data.remote.deezer.DeezerCatalogIds
+import com.example.data.remote.catalog.CatalogIds
 import com.example.data.remote.ytmusic.RemoteYouTubePlaylist
 import com.example.data.remote.ytmusic.YouTubeMusicClient
+import com.example.diagnostics.ZuneDiagnosticLog
 import com.example.data.repository.HybridMusicRepository
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
@@ -97,7 +102,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
 import javax.inject.Inject
 
@@ -153,6 +162,40 @@ class ZunePlaybackService : MediaLibraryService() {
     private var crossfadeWatcherJob: Job? = null
     private var fadeInJob: Job? = null
     private var castTransferJob: Job? = null
+    private var networkResumeJob: Job? = null
+    private var offlineBufferWatchJob: Job? = null
+    private var tempPreloadNextJob: Job? = null
+    private lateinit var tempAudioCache: ZuneTempAudioCache
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var isNetworkOnline: Boolean = true
+    @Volatile
+    private var pausedDueToNetwork: Boolean = false
+    @Volatile
+    private var pausedDueToNetworkMediaId: String? = null
+    @Volatile
+    private var pausedNetworkPositionMs: Long = 0L
+    @Volatile
+    private var waitingForNetworkNextTrack: Boolean = false
+    @Volatile
+    private var waitingForNetworkMediaId: String? = null
+    @Volatile
+    private var waitingForNetworkIndex: Int = C.INDEX_UNSET
+    @Volatile
+    private var userManuallyPaused: Boolean = false
+    @Volatile
+    private var isInternalNetworkPause: Boolean = false
+    @Volatile
+    private var currentTrackHasStartedPlayback: Boolean = false
+    @Volatile
+    private var pendingAudioQualityForNextTrack: AudioQualityPreset? = null
+    @Volatile
+    private var lastBufferedPositionMs: Long = 0L
+    @Volatile
+    private var lastPlaybackPositionMs: Long = 0L
+    @Volatile
+    private var lastBufferedMediaId: String? = null
 
     private val scheduledSponsorMessages = mutableListOf<PlayerMessage>()
     private val activeSponsorSegmentsByVideoId = BoundedLruCache<String, List<SponsorSegment>>(MAX_SPONSOR_SEGMENTS_CACHE)
@@ -206,21 +249,21 @@ class ZunePlaybackService : MediaLibraryService() {
     @Volatile
     private var cachedRecommendedTracks: List<Track> = emptyList()
     @Volatile
-    private var cachedDeezerChartTracks: List<Track> = emptyList()
+    private var cachedChartTracks: List<Track> = emptyList()
     @Volatile
-    private var cachedDeezerExploreTracks: List<Track> = emptyList()
-    private val cachedDeezerPlaylistTitles = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
-    private val cachedDeezerPlaylistCovers = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
-    private val cachedDeezerPlaylistBrowseIds = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
-    private val cachedDeezerPlaylistTracks = BoundedLruCache<Long, List<Track>>(MAX_DEEZER_TRACK_LIST_CACHE)
-    private val cachedDeezerAlbumTitles = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
-    private val cachedDeezerAlbumCovers = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
-    private val cachedDeezerAlbumBrowseIds = BoundedLruCache<Long, String>(MAX_DEEZER_META_CACHE)
-    private val cachedDeezerAlbumTracks = BoundedLruCache<Long, List<Track>>(MAX_DEEZER_TRACK_LIST_CACHE)
+    private var cachedExploreTracks: List<Track> = emptyList()
+    private val cachedCatalogPlaylistTitles = BoundedLruCache<Long, String>(MAX_CATALOG_META_CACHE)
+    private val cachedCatalogPlaylistCovers = BoundedLruCache<Long, String>(MAX_CATALOG_META_CACHE)
+    private val cachedCatalogPlaylistBrowseIds = BoundedLruCache<Long, String>(MAX_CATALOG_META_CACHE)
+    private val cachedCatalogPlaylistTracks = BoundedLruCache<Long, List<Track>>(MAX_CATALOG_TRACK_LIST_CACHE)
+    private val cachedCatalogAlbumTitles = BoundedLruCache<Long, String>(MAX_CATALOG_META_CACHE)
+    private val cachedCatalogAlbumCovers = BoundedLruCache<Long, String>(MAX_CATALOG_META_CACHE)
+    private val cachedCatalogAlbumBrowseIds = BoundedLruCache<Long, String>(MAX_CATALOG_META_CACHE)
+    private val cachedCatalogAlbumTracks = BoundedLruCache<Long, List<Track>>(MAX_CATALOG_TRACK_LIST_CACHE)
     private val cachedMoodGenreEntries = BoundedLruCache<String, MoodGenreAutoEntry>(MAX_GROUP_ENTRIES_CACHE)
     private val cachedRemoteUserPlaylists = BoundedLruCache<String, RemoteYouTubePlaylist>(MAX_GROUP_ENTRIES_CACHE)
-    private val cachedAlbumGroups = BoundedLruCache<String, AutoGroupEntry>(MAX_DEEZER_META_CACHE)
-    private val cachedArtistGroups = BoundedLruCache<String, AutoGroupEntry>(MAX_DEEZER_META_CACHE)
+    private val cachedAlbumGroups = BoundedLruCache<String, AutoGroupEntry>(MAX_CATALOG_META_CACHE)
+    private val cachedArtistGroups = BoundedLruCache<String, AutoGroupEntry>(MAX_CATALOG_META_CACHE)
     @Volatile
     private var activePlaybackContext: ActivePlaybackContext = ActivePlaybackContext()
     @Volatile
@@ -245,8 +288,7 @@ class ZunePlaybackService : MediaLibraryService() {
         val title: String,
         val subtitle: String,
         val artworkUri: String?,
-        val tracks: List<Track>,
-        val deezerArtistId: Long? = null
+        val tracks: List<Track>
     )
 
     private sealed interface AutoMediaId {
@@ -254,12 +296,12 @@ class ZunePlaybackService : MediaLibraryService() {
         data class PlaylistTrack(val playlistId: Long, val trackId: String) : AutoMediaId
         data class UserPlaylist(val key: String) : AutoMediaId
         data class UserPlaylistTrack(val key: String, val trackId: String) : AutoMediaId
-        data class DeezerPlaylist(val playlistId: Long) : AutoMediaId
-        data class DeezerPlaylistTrack(val playlistId: Long, val trackId: String) : AutoMediaId
-        data class DeezerAlbum(val albumId: Long) : AutoMediaId
-        data class DeezerAlbumTrack(val albumId: Long, val trackId: String) : AutoMediaId
-        data class DeezerChartTrack(val trackId: String) : AutoMediaId
-        data class DeezerExploreTrack(val trackId: String) : AutoMediaId
+        data class CatalogPlaylist(val playlistId: Long) : AutoMediaId
+        data class CatalogPlaylistTrack(val playlistId: Long, val trackId: String) : AutoMediaId
+        data class CatalogAlbum(val albumId: Long) : AutoMediaId
+        data class CatalogAlbumTrack(val albumId: Long, val trackId: String) : AutoMediaId
+        data class ChartTrack(val trackId: String) : AutoMediaId
+        data class ExploreTrack(val trackId: String) : AutoMediaId
         data class MoodGenre(val moodId: String) : AutoMediaId
         data object Favorites : AutoMediaId
         data class FavoritesTrack(val trackId: String) : AutoMediaId
@@ -286,6 +328,24 @@ class ZunePlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        isNetworkOnline = queryNetworkOnlineNow()
+        tempAudioCache = ZuneTempAudioCache(
+            context = this,
+            httpClient = youTubeMusicClient.createPlaybackOkHttpClient(),
+            resolveStreamBlocking = { key, forceFresh ->
+                resolveStreamBlockingForDataSource(
+                    videoId = key,
+                    forceRefresh = forceFresh,
+                    alternateFormat = false
+                )
+            },
+            isNetworkOnline = { isNetworkOnline },
+            shouldFailFastOnOffline = ::isPlaybackStarvedForTempKey,
+            onDownloadComplete = ::onTempDownloadCompleted,
+            onDownloadInterruptedByNetwork = ::onTempDownloadInterruptedByNetwork
+        )
+        registerNetworkCallback()
+
         val player = createExoPlayer()
         exoPlayer = player
         activePlayer = player
@@ -605,6 +665,7 @@ class ZunePlaybackService : MediaLibraryService() {
         activePlayer = local
         mediaLibrarySession?.player = local
         applyPreferredAudioDeviceToPlayer(local, audioOutputMonitor.preferredDeviceId.value)
+        syncTempCacheSlots(local)
         refreshSessionCustomLayout()
         notifyAndroidAutoQueueChanged()
     }
@@ -644,7 +705,7 @@ class ZunePlaybackService : MediaLibraryService() {
             track
         }
         val directHttps = item.localConfiguration?.uri?.toString()
-            ?.takeUnless { TrackMediaMapper.isBlockedDeezerPreviewUrl(it) }
+            ?.takeUnless { TrackMediaMapper.isBlockedPreviewAudioUrl(it) }
             ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
         val cached = effectiveTrack.videoId?.let { playbackCache.getValidStream(it) }
 
@@ -681,7 +742,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 }.getOrNull()
                 resolved?.let { (enriched, stream) ->
                     if (stream.streamUrl.startsWith("http")) {
-                        if (effectiveTrack.isDeezerCatalog || effectiveTrack.isSpotifyCatalog) {
+                        if (effectiveTrack.isLegacyCatalog || effectiveTrack.isSpotifyCatalog) {
                             playbackCache.putMappedYouTubeVideoId(
                                 catalogTrackId = effectiveTrack.id,
                                 videoId = stream.videoId,
@@ -983,34 +1044,32 @@ class ZunePlaybackService : MediaLibraryService() {
                 val nextQuality = prefs.audioQuality
                 val previousQuality = currentAudioQuality
                 currentAudioQuality = nextQuality
-                exoPlayer?.let { applyAudioQualityToExoPlayer(it, nextQuality) }
 
                 if (hasObservedAudioQuality && nextQuality != previousQuality) {
-                    // Purga la caché de streams del preset anterior y actualiza la pista remota activa
-                    playbackCache.clearAllStreams()
+                    // No cambia calidad a mitad de la canción activa: descarta solo la siguiente temporal
+                    // y difiere el cambio de parámetros al terminar la pista actual (o de inmediato si está detenida).
+                    tempAudioCache.invalidateNextIfQualityDiffers(nextQuality)
                     lastPrefetchedNextIndex = C.INDEX_UNSET
                     val localPlayer = exoPlayer
-                    if (localPlayer != null && activePlayer === localPlayer && !prefs.isOfflineMode) {
-                        val currentItem = localPlayer.currentMediaItem
-                        val currentTrack = currentItem?.toTrack()
-                        val videoId = currentTrack?.videoId
-                        val currentUri = currentItem?.localConfiguration?.uri?.toString().orEmpty()
-                        val isRemoteStream = currentTrack != null &&
-                            currentTrack.isRemote &&
-                            !videoId.isNullOrBlank() &&
-                            !currentUri.startsWith("file://") &&
-                            !currentUri.startsWith("content://")
-                        if (isRemoteStream && localPlayer.currentMediaItemIndex in 0 until localPlayer.mediaItemCount) {
-                            renewExpiredStreamAndResume(
-                                player = localPlayer,
-                                mediaItemIndex = localPlayer.currentMediaItemIndex,
-                                track = currentTrack,
-                                videoId = videoId,
-                                savedPositionMs = localPlayer.currentPosition.coerceAtLeast(0L),
-                                switchCodecPreference = false
-                            )
+                    val isIdleOrStopped = localPlayer == null ||
+                        localPlayer.mediaItemCount == 0 ||
+                        localPlayer.playbackState == Player.STATE_IDLE ||
+                        localPlayer.playbackState == Player.STATE_ENDED
+                    if (isIdleOrStopped) {
+                        pendingAudioQualityForNextTrack = null
+                        localPlayer?.let { applyAudioQualityToExoPlayer(it, nextQuality) }
+                    } else {
+                        pendingAudioQualityForNextTrack = nextQuality
+                        if (isNetworkOnline && !prefs.isOfflineMode) {
+                            val currentVid = localPlayer?.let { resolveTempCacheKey(it.currentMediaItem) }
+                            val currentIsOfflineReady = currentVid != null && tempAudioCache.isTrackComplete(currentVid)
+                            if (currentIsOfflineReady) {
+                                localPlayer?.let { preloadNextTrackTempIfNeeded(it) }
+                            }
                         }
                     }
+                } else {
+                    exoPlayer?.let { applyAudioQualityToExoPlayer(it, nextQuality) }
                 }
                 hasObservedAudioQuality = true
             }
@@ -1062,24 +1121,24 @@ class ZunePlaybackService : MediaLibraryService() {
             cachedSearchResults.clear()
             cachedSearchQueryLabels.clear()
             cachedContainersById.clear()
-            cachedDeezerPlaylistTracks.clear()
-            cachedDeezerAlbumTracks.clear()
+            cachedCatalogPlaylistTracks.clear()
+            cachedCatalogAlbumTracks.clear()
             cachedMoodGenreEntries.clear()
             cachedRemoteUserPlaylists.clear()
             cachedAlbumGroups.clear()
             cachedArtistGroups.clear()
             cachedRotationItems.clear()
             cachedRecommendedTracks = emptyList()
-            cachedDeezerChartTracks = emptyList()
-            cachedDeezerExploreTracks = emptyList()
+            cachedChartTracks = emptyList()
+            cachedExploreTracks = emptyList()
             cachedTracksByCleanId.trimToSize(40)
             activeSponsorSegmentsByVideoId.trimToSize(8)
         } else {
             cachedSearchResults.trimToSize(MAX_SEARCH_RESULTS_CACHE / 2)
             cachedSearchQueryLabels.trimToSize(MAX_SEARCH_RESULTS_CACHE / 2)
             cachedContainersById.trimToSize(MAX_CONTAINERS_CACHE / 2)
-            cachedDeezerPlaylistTracks.trimToSize(MAX_DEEZER_TRACK_LIST_CACHE / 2)
-            cachedDeezerAlbumTracks.trimToSize(MAX_DEEZER_TRACK_LIST_CACHE / 2)
+            cachedCatalogPlaylistTracks.trimToSize(MAX_CATALOG_TRACK_LIST_CACHE / 2)
+            cachedCatalogAlbumTracks.trimToSize(MAX_CATALOG_TRACK_LIST_CACHE / 2)
             cachedTracksByCleanId.trimToSize(MAX_TRACKS_BY_ID_CACHE / 2)
         }
         playbackCache.trimMemory(aggressive = aggressive)
@@ -1098,16 +1157,16 @@ class ZunePlaybackService : MediaLibraryService() {
         cachedContainersById.clear()
         cachedRotationItems.clear()
         cachedRecommendedTracks = emptyList()
-        cachedDeezerChartTracks = emptyList()
-        cachedDeezerExploreTracks = emptyList()
-        cachedDeezerPlaylistTitles.clear()
-        cachedDeezerPlaylistCovers.clear()
-        cachedDeezerPlaylistBrowseIds.clear()
-        cachedDeezerPlaylistTracks.clear()
-        cachedDeezerAlbumTitles.clear()
-        cachedDeezerAlbumCovers.clear()
-        cachedDeezerAlbumBrowseIds.clear()
-        cachedDeezerAlbumTracks.clear()
+        cachedChartTracks = emptyList()
+        cachedExploreTracks = emptyList()
+        cachedCatalogPlaylistTitles.clear()
+        cachedCatalogPlaylistCovers.clear()
+        cachedCatalogPlaylistBrowseIds.clear()
+        cachedCatalogPlaylistTracks.clear()
+        cachedCatalogAlbumTitles.clear()
+        cachedCatalogAlbumCovers.clear()
+        cachedCatalogAlbumBrowseIds.clear()
+        cachedCatalogAlbumTracks.clear()
         cachedMoodGenreEntries.clear()
         cachedRemoteUserPlaylists.clear()
         cachedAlbumGroups.clear()
@@ -1130,6 +1189,13 @@ class ZunePlaybackService : MediaLibraryService() {
         fadeInJob?.cancel()
         castTransferJob?.cancel()
         castWindowFillJob?.cancel()
+        networkResumeJob?.cancel()
+        offlineBufferWatchJob?.cancel()
+        tempPreloadNextJob?.cancel()
+        unregisterNetworkCallback()
+        if (::tempAudioCache.isInitialized) {
+            tempAudioCache.release()
+        }
         clearCastMasterQueueState()
         cancelScheduledSponsorMessages()
         activeSponsorMediaId = null
@@ -1173,7 +1239,14 @@ class ZunePlaybackService : MediaLibraryService() {
             context = this,
             httpDataSourceFactory = okHttpDataSourceFactory,
             resolveStreamBlocking = ::resolveStreamBlockingForDataSource,
-            resolveDeezerStreamBlocking = ::resolveDeezerStreamBlockingForDataSource
+            resolveCatalogStreamBlocking = ::resolveCatalogStreamBlockingForDataSource,
+            tempAudioCache = tempAudioCache,
+            isNetworkOnline = { isNetworkOnline },
+            currentQualityPreset = { currentAudioQuality },
+            isCurrentTrackKey = { key ->
+                matchesActiveCurrentItem(trackId = null, videoId = key) ||
+                    tempAudioCache.getCurrentKey() == key
+            }
         )
         // Extractores estrictamente de audio para evitar probar formatos de video/subtítulos al abrir
         val extractorsFactory = ExtractorsFactory {
@@ -1192,11 +1265,17 @@ class ZunePlaybackService : MediaLibraryService() {
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 val exception = loadErrorInfo.exception
                 if (exception is StreamResolutionException ||
+                    exception is OfflineIncompleteStreamException ||
                     exception is SocketTimeoutException ||
+                    exception is UnknownHostException ||
+                    exception is ConnectException ||
+                    exception is NoRouteToHostException ||
+                    exception is SocketException ||
+                    !isNetworkOnline ||
                     (exception is HttpDataSource.InvalidResponseCodeException &&
                         (exception.responseCode == HTTP_FORBIDDEN || exception.responseCode == HTTP_GONE))
                 ) {
-                    // Falla rápido en errores de resolución, timeout o 403/410 sin repetir en bucle
+                    // Falla rápido en errores de resolución, corte de red, timeout o 403/410 sin repetir en bucle
                     return C.TIME_UNSET
                 }
                 return minOf(loadErrorInfo.errorCount * 400L, 1_200L)
@@ -1380,14 +1459,14 @@ class ZunePlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Resuelve de forma síncrona (hilo de carga de ExoPlayer) una pista de catálogo Deezer
-     * (`zune-dz://`):
+     * Resuelve de forma síncrona (hilo de carga de ExoPlayer) una pista legada de catálogo
+     * (`zune-dz://` o `zune-sp://`):
      * 1. Prioriza coincidencia en la biblioteca Local/Offline (cero consumo de datos).
      * 2. Si no está en Local y el Modo sin conexión está desactivado, resuelve el audio mediante
      *    el motor de YouTube Music usando `"{título} {artista}"`.
      */
-    private fun resolveDeezerStreamBlockingForDataSource(
-        lookup: DeezerVirtualLookup
+    private fun resolveCatalogStreamBlockingForDataSource(
+        lookup: CatalogVirtualLookup
     ): ResolvedAudioStream? {
         if (isServiceDestroyed) return null
         val failedAt = recentFailedResolutionAtMs[lookup.trackId]
@@ -1410,11 +1489,12 @@ class ZunePlaybackService : MediaLibraryService() {
                 } else {
                     "zune-dz://${lookup.trackId.removePrefix("dz:")}"
                 }
+                val isSpotifyTrack = lookup.trackId.startsWith("sp_")
                 val lookupTrack = Track(
                     id = lookup.trackId,
                     title = lookup.title,
                     artist = lookup.artist,
-                    album = lookup.album,
+                    album = if (isSpotifyTrack) "" else lookup.album,
                     durationMs = lookup.durationMs,
                     source = TrackSource.YOUTUBE_MUSIC,
                     mediaUri = mediaUri,
@@ -1430,13 +1510,16 @@ class ZunePlaybackService : MediaLibraryService() {
                         preferOpus = prefs.preferOpusAudio,
                         qualityPreset = prefs.audioQuality,
                         allowOnlineResolution = !prefs.isOfflineMode,
-                        isPrioritySelection = false
+                        isPrioritySelection = matchesActiveCurrentItem(
+                            trackId = lookup.trackId,
+                            videoId = cachedVideoId
+                        )
                     ).onFailure { err ->
                         if (err is CancellationException) throw err
                         failureReason = YouTubeMusicClient.summarizeStreamError(err)
                     }.getOrNull()?.second
                 }?.takeIf {
-                    it.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedDeezerPreviewUrl(it.streamUrl)
+                    it.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedPreviewAudioUrl(it.streamUrl)
                 }
 
                 if (validStream != null) {
@@ -1492,9 +1575,48 @@ class ZunePlaybackService : MediaLibraryService() {
 
     private val servicePlayerListener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            val player = exoPlayer
             if (!playWhenReady) {
                 // El usuario pausó la reproducción: restablece el volumen a 1.0f de inmediato
                 resetCrossfadeAndRestoreVolume()
+                if (isInternalNetworkPause) {
+                    isInternalNetworkPause = false
+                } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    userManuallyPaused = true
+                    waitingForNetworkNextTrack = false
+                    waitingForNetworkMediaId = null
+                    waitingForNetworkIndex = C.INDEX_UNSET
+                }
+            } else {
+                userManuallyPaused = false
+                waitingForNetworkNextTrack = false
+                waitingForNetworkMediaId = null
+                waitingForNetworkIndex = C.INDEX_UNSET
+                // Si el usuario pulsa play tras una pausa por corte de red, restaura posición y reanuda
+                if (pausedDueToNetwork && player != null) {
+                    val resumePosMs = pausedNetworkPositionMs.coerceAtLeast(0L)
+                    val targetIdx = player.currentMediaItemIndex
+                    pausedDueToNetwork = false
+                    pausedDueToNetworkMediaId = null
+                    if (targetIdx != C.INDEX_UNSET) {
+                        if (player.playbackState == Player.STATE_IDLE) {
+                            player.seekTo(targetIdx, resumePosMs)
+                            player.prepare()
+                        } else if (resumePosMs > 0L && kotlin.math.abs(player.currentPosition - resumePosMs) > 1_000L) {
+                            player.seekTo(targetIdx, resumePosMs)
+                        }
+                    }
+                    if (isNetworkOnline) {
+                        val currentVid = resolveTempCacheKey(player.currentMediaItem)
+                        if (!currentVid.isNullOrBlank() && tempAudioCache.hasIncompleteEntry(currentVid)) {
+                            resumeIncompleteTempDownloadIfNeeded(player, currentVid)
+                        }
+                    } else {
+                        startOfflineBufferWatcher()
+                    }
+                } else if (!isNetworkOnline) {
+                    startOfflineBufferWatcher()
+                }
             }
         }
 
@@ -1503,7 +1625,12 @@ class ZunePlaybackService : MediaLibraryService() {
             repository.setPlaybackActiveForBackgroundMatching(
                 isPlaying || player?.playbackState == Player.STATE_BUFFERING
             )
+            updatePlayerBufferSnapshot(player)
             if (isPlaying) {
+                currentTrackHasStartedPlayback = true
+                pausedDueToNetwork = false
+                pausedDueToNetworkMediaId = null
+                userManuallyPaused = false
                 playbackCache.resetAutoSkipCounter()
                 player?.let { active ->
                     val currentItem = active.currentMediaItem
@@ -1534,8 +1661,18 @@ class ZunePlaybackService : MediaLibraryService() {
                 } else if (player != null && player.volume != 1.0f) {
                     player.volume = 1.0f
                 }
-                if (player != null && player.playbackState == Player.STATE_READY) {
-                    prefetchNextTrackForCrossfade(player, deferUntilStable = true)
+                if (!isNetworkOnline) {
+                    startOfflineBufferWatcher()
+                } else if (player != null && player.playbackState == Player.STATE_READY) {
+                    val currentItem = player.currentMediaItem
+                    val currentVid = resolveTempCacheKey(currentItem)
+                    if (isMediaItemPlayableOffline(currentItem) ||
+                        (!currentVid.isNullOrBlank() && tempAudioCache.isTrackComplete(currentVid))
+                    ) {
+                        preloadNextTrackTempIfNeeded(player)
+                    } else {
+                        prefetchNextTrackForCrossfade(player, deferUntilStable = true)
+                    }
                 }
             } else {
                 sponsorWatcherJob?.cancel()
@@ -1551,6 +1688,7 @@ class ZunePlaybackService : MediaLibraryService() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val player = exoPlayer ?: return
+            updatePlayerBufferSnapshot(player)
             repository.setPlaybackActiveForBackgroundMatching(
                 player.isPlaying || playbackState == Player.STATE_BUFFERING
             )
@@ -1567,7 +1705,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 val videoId = currentItem?.toTrack()?.videoId
                 val currentIndex = player.currentMediaItemIndex
                 if (!videoId.isNullOrBlank()) {
-                    // Stream reproduciendo correctamente: reinicia los contadores de reintentos y saltos
+                    // Stream reproduciendo correctamente: reinicia los contadores de reintentos
                     expiredStreamRetryCounts.remove("$videoId:$currentIndex")
                     if (activeSponsorMediaId != currentMediaId || activeSponsorVideoId != videoId) {
                         prepareSponsorBlockForCurrentItem(player)
@@ -1575,12 +1713,40 @@ class ZunePlaybackService : MediaLibraryService() {
                         checkAndSkipActiveSegment(player)
                     }
                 }
-                // Pre-resuelve la siguiente pista solo cuando la reproducción ya está estable
-                if (player.isPlaying) {
-                    prefetchNextTrackForCrossfade(player, deferUntilStable = true)
+                // Si la canción actual está completa y hay red, precarga completamente la siguiente
+                if (player.isPlaying && isNetworkOnline) {
+                    val tempKey = resolveTempCacheKey(currentItem)
+                    if (isMediaItemPlayableOffline(currentItem) ||
+                        (!tempKey.isNullOrBlank() && tempAudioCache.isTrackComplete(tempKey))
+                    ) {
+                        preloadNextTrackTempIfNeeded(player)
+                    } else {
+                        prefetchNextTrackForCrossfade(player, deferUntilStable = true)
+                    }
+                }
+            } else if (playbackState == Player.STATE_BUFFERING) {
+                if (!isNetworkOnline) {
+                    startOfflineBufferWatcher()
                 }
             } else if (playbackState == Player.STATE_ENDED) {
                 resetCrossfadeAndRestoreVolume()
+                if (!isNetworkOnline && !userManuallyPaused && player.hasNextMediaItem()) {
+                    val nextIdx = player.nextMediaItemIndex
+                    if (nextIdx in 0 until player.mediaItemCount) {
+                        val nextItem = player.getMediaItemAt(nextIdx)
+                        if (isMediaItemPlayableOffline(nextItem)) {
+                            player.seekTo(nextIdx, 0L)
+                            player.prepare()
+                            player.play()
+                        } else {
+                            waitingForNetworkNextTrack = true
+                            waitingForNetworkIndex = nextIdx
+                            waitingForNetworkMediaId = nextItem.mediaId
+                            isInternalNetworkPause = true
+                            player.playWhenReady = false
+                        }
+                    }
+                }
             }
         }
 
@@ -1592,14 +1758,38 @@ class ZunePlaybackService : MediaLibraryService() {
             val track = currentItem.toTrack()
             val videoId = track.videoId
 
+            val onlineNow = queryNetworkOnlineNow()
+            isNetworkOnline = onlineNow
+            val isNetworkFailure = !onlineNow ||
+                ZuneTempAudioCache.isNetworkError(error) ||
+                ZuneTempAudioCache.isNetworkError(error.cause)
+
+            // Requisito 6: Nunca saltes por un fallo de red; guarda posición y queda en pausa.
+            if (isNetworkFailure && track.isRemote) {
+                val savedPosMs = player.currentPosition.coerceAtLeast(0L)
+                val diag = YouTubeMusicClient.summarizeStreamError(error)
+                Log.w(SERVICE_LOG_TAG, "Pausa por corte de red [${track.title}] pos=${savedPosMs}ms: $diag")
+                ZuneDiagnosticLog.recordPlaybackError(track.title, "Corte de red: $diag")
+                if (!currentTrackHasStartedPlayback && savedPosMs < TRACK_START_THRESHOLD_MS && waitingForNetworkNextTrack) {
+                    // Ya estamos esperando la siguiente canción al volver la red (requisito 8)
+                } else {
+                    pausedDueToNetwork = true
+                    pausedDueToNetworkMediaId = currentItem.mediaId
+                    pausedNetworkPositionMs = savedPosMs
+                }
+                isInternalNetworkPause = true
+                player.playWhenReady = false
+                return
+            }
+
             if (!track.isRemote || currentIndex == C.INDEX_UNSET) {
                 handleUnavailableTrackNoSkip(player, track)
                 return
             }
 
             if (videoId.isNullOrBlank()) {
-                // Pista Deezer/Spotify sin videoId resuelto tras agotar búsqueda principal + alternativa
-                if (track.isDeezerCatalog || track.isSpotifyCatalog) {
+                // Pista de catálogo/Spotify sin videoId resuelto tras agotar búsqueda principal + alternativa
+                if (track.isLegacyCatalog || track.isSpotifyCatalog) {
                     playbackCache.invalidateMappedYouTubeVideoId(track.id, track.title, track.artist)
                     repository.invalidateMappedYouTubeVideoId(track.id, track.title, track.artist)
                 }
@@ -1625,8 +1815,8 @@ class ZunePlaybackService : MediaLibraryService() {
             val retryKey = "$videoId:$currentIndex"
             val attempts = expiredStreamRetryCounts[retryKey] ?: 0
             if (alreadyRefreshedInStream || attempts >= MAX_EXPIRED_STREAM_RETRIES) {
-                // El respaldo ya se intentó una vez: limpia mapeo fallido y salta a la siguiente pista
-                if (track.isDeezerCatalog || track.isSpotifyCatalog) {
+                // El respaldo ya se intentó una vez: limpia mapeo fallido y maneja fallo según regla de salto
+                if (track.isLegacyCatalog || track.isSpotifyCatalog) {
                     playbackCache.invalidateMappedYouTubeVideoId(track.id, track.title, track.artist)
                     repository.invalidateMappedYouTubeVideoId(track.id, track.title, track.artist)
                 }
@@ -1655,6 +1845,7 @@ class ZunePlaybackService : MediaLibraryService() {
         ) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 val player = exoPlayer ?: return
+                updatePlayerBufferSnapshot(player)
                 if (!isCrossfadeTransitionInProgress) {
                     fadeInJob?.cancel()
                     if (player.volume != 1.0f) {
@@ -1669,7 +1860,18 @@ class ZunePlaybackService : MediaLibraryService() {
             val player = exoPlayer ?: return
             streamRenewalJob?.cancel()
             activePrefetchJob?.cancel()
+            tempPreloadNextJob?.cancel()
+            offlineBufferWatchJob?.cancel()
             lastPrefetchedNextIndex = C.INDEX_UNSET
+            currentTrackHasStartedPlayback = false
+            pausedDueToNetwork = false
+            pausedDueToNetworkMediaId = null
+            pausedNetworkPositionMs = 0L
+
+            pendingAudioQualityForNextTrack?.let { deferredQuality ->
+                pendingAudioQualityForNextTrack = null
+                applyAudioQualityToExoPlayer(player, deferredQuality)
+            }
 
             val fromCrossfade = isCrossfadeTransitionInProgress
             isCrossfadeTransitionInProgress = false
@@ -1695,12 +1897,37 @@ class ZunePlaybackService : MediaLibraryService() {
                 sponsorFetchJob?.cancel()
                 activeSponsorMediaId = null
                 activeSponsorVideoId = null
+                tempAudioCache.retainOnly(null, null)
                 return
             }
             val track = item.toTrack()
             val videoId = track.videoId
             activeCurrentMediaId = item.mediaId
             activeCurrentVideoId = videoId
+
+            // Requisito 3: conserva únicamente los archivos temporales de actual y siguiente
+            syncTempCacheSlots(player)
+
+            // Requisito 8: al pasar automáticamente sin internet, solo reproduce si está completa
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                !isNetworkOnline &&
+                !isMediaItemPlayableOffline(item) &&
+                !userManuallyPaused
+            ) {
+                waitingForNetworkNextTrack = true
+                waitingForNetworkIndex = player.currentMediaItemIndex
+                waitingForNetworkMediaId = item.mediaId
+                isInternalNetworkPause = true
+                player.playWhenReady = false
+            } else {
+                waitingForNetworkNextTrack = false
+                waitingForNetworkMediaId = null
+                waitingForNetworkIndex = C.INDEX_UNSET
+                if (isNetworkOnline && isMediaItemPlayableOffline(item)) {
+                    preloadNextTrackTempIfNeeded(player)
+                }
+            }
+
             secondaryPostStartJob?.cancel()
             if (activeSponsorMediaId != item.mediaId || !track.isRemote || videoId.isNullOrBlank()) {
                 cancelScheduledSponsorMessages()
@@ -1732,14 +1959,32 @@ class ZunePlaybackService : MediaLibraryService() {
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            exoPlayer?.let { player ->
+                syncTempCacheSlots(player)
+                if (isNetworkOnline && isMediaItemPlayableOffline(player.currentMediaItem)) {
+                    preloadNextTrackTempIfNeeded(player)
+                }
+            }
             notifyAndroidAutoQueueChanged()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            exoPlayer?.let { player ->
+                syncTempCacheSlots(player)
+                if (isNetworkOnline && isMediaItemPlayableOffline(player.currentMediaItem)) {
+                    preloadNextTrackTempIfNeeded(player)
+                }
+            }
             refreshSessionCustomLayout()
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
+            exoPlayer?.let { player ->
+                syncTempCacheSlots(player)
+                if (isNetworkOnline && isMediaItemPlayableOffline(player.currentMediaItem)) {
+                    preloadNextTrackTempIfNeeded(player)
+                }
+            }
             refreshSessionCustomLayout()
         }
     }
@@ -1955,10 +2200,10 @@ class ZunePlaybackService : MediaLibraryService() {
                         .getOrNull()
                         ?.let { (_, stream) ->
                             if (stream.streamUrl.isNotBlank() &&
-                                !TrackMediaMapper.isBlockedDeezerPreviewUrl(stream.streamUrl)
+                                !TrackMediaMapper.isBlockedPreviewAudioUrl(stream.streamUrl)
                             ) {
                                 resolvedSuccessfully = true
-                                if ((lookupNextTrack.isDeezerCatalog || lookupNextTrack.isSpotifyCatalog) &&
+                                if ((lookupNextTrack.isLegacyCatalog || lookupNextTrack.isSpotifyCatalog) &&
                                     !stream.streamUrl.startsWith("file://") &&
                                     !stream.streamUrl.startsWith("content://")
                                 ) {
@@ -2012,6 +2257,7 @@ class ZunePlaybackService : MediaLibraryService() {
             "FAILED [${failedTrack.title}] id=${failedTrack.id} vid=${failedTrack.videoId ?: "-"} total=${elapsedMs ?: -1}ms reason=$diagnostic"
         )
         Log.e(SERVICE_LOG_TAG, "No se pudo cargar (${failedTrack.title}): $diagnostic")
+        ZuneDiagnosticLog.recordPlaybackError(failedTrack.title, diagnostic)
         if (isServiceDestroyed) {
             player.playWhenReady = false
             player.stop()
@@ -2024,10 +2270,22 @@ class ZunePlaybackService : MediaLibraryService() {
             player.hasNextMediaItem() &&
             nextIndex != C.INDEX_UNSET &&
             nextIndex != currentIndex
-        val hasInternet = repository.isNetworkCurrentlyOnline()
+        val hasInternet = queryNetworkOnlineNow()
+        isNetworkOnline = hasInternet
         val notPaused = player.playWhenReady
+        val didNotStart = !currentTrackHasStartedPlayback && player.currentPosition < TRACK_START_THRESHOLD_MS
 
-        if (hasNext && hasInternet && notPaused) {
+        if (!hasInternet && failedTrack.isRemote) {
+            val savedPosMs = player.currentPosition.coerceAtLeast(0L)
+            pausedDueToNetwork = true
+            pausedDueToNetworkMediaId = player.currentMediaItem?.mediaId
+            pausedNetworkPositionMs = savedPosMs
+            isInternalNetworkPause = true
+            player.playWhenReady = false
+            return
+        }
+
+        if (hasNext && hasInternet && notPaused && didNotStart) {
             when (val decision = playbackCache.claimAutoSkip(failedTrack.id, currentIndex)) {
                 is ZunePlaybackCache.AutoSkipDecision.Skip -> {
                     val nextTrack = runCatching { player.getMediaItemAt(nextIndex).toTrack() }.getOrNull()
@@ -2062,10 +2320,339 @@ class ZunePlaybackService : MediaLibraryService() {
 
         Log.w(
             "ZuneStreamDiag",
-            "Sin auto-skip [${failedTrack.title}] (hasNext=$hasNext, online=$hasInternet, playWhenReady=$notPaused)"
+            "Sin auto-skip [${failedTrack.title}] (hasNext=$hasNext, online=$hasInternet, playWhenReady=$notPaused, didNotStart=$didNotStart)"
         )
         player.playWhenReady = false
-        player.stop()
+        if (didNotStart) {
+            player.stop()
+        }
+    }
+
+    private fun queryNetworkOnlineNow(): Boolean {
+        return runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching false
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(false)
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        connectivityManager = cm
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                onConnectivityChanged(queryNetworkOnlineNow())
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val online = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                onConnectivityChanged(online)
+            }
+
+            override fun onLost(network: Network) {
+                onConnectivityChanged(queryNetworkOnlineNow())
+            }
+        }
+        networkCallback = callback
+        runCatching {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, callback)
+        }.onFailure { err ->
+            Log.w(SERVICE_LOG_TAG, "No se pudo registrar NetworkCallback: ${err.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+    }
+
+    private fun onConnectivityChanged(online: Boolean) {
+        val wasOnline = isNetworkOnline
+        isNetworkOnline = online
+        if (!online) {
+            serviceScope.launch {
+                val player = exoPlayer ?: return@launch
+                if (player.isPlaying) {
+                    startOfflineBufferWatcher()
+                }
+            }
+        } else if (!wasOnline) {
+            serviceScope.launch {
+                handleNetworkRestored()
+            }
+        }
+    }
+
+    /**
+     * Requisito 7 y 8: al recuperar la red descarta enlaces, cabeceras y `visitorData` antiguos.
+     * - Si la canción anterior terminó offline esperando la siguiente (y no hubo pausa manual),
+     *   inicia la siguiente.
+     * - Si la canción actual quedó pausada por corte de red, reanuda su descarga desde el byte
+     *   donde quedó **sin** reanudar reproducción hasta que el usuario pulse play.
+     */
+    private fun handleNetworkRestored() {
+        if (isServiceDestroyed) return
+        networkResumeJob?.cancel()
+        networkResumeJob = serviceScope.launch {
+            playbackCache.clearAllStreams()
+            youTubeMusicClient.invalidateVisitorDataAndAllHeaders()
+            recentFailedResolutionAtMs.clear()
+            recentForceRefreshAtMs.clear()
+            expiredStreamRetryCounts.clear()
+            lastPrefetchedNextIndex = C.INDEX_UNSET
+
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            if (prefs.isOfflineMode) return@launch
+            val player = exoPlayer ?: return@launch
+
+            if (waitingForNetworkNextTrack && !userManuallyPaused) {
+                val targetIdx = waitingForNetworkIndex
+                val targetMediaId = waitingForNetworkMediaId
+                waitingForNetworkNextTrack = false
+                waitingForNetworkMediaId = null
+                waitingForNetworkIndex = C.INDEX_UNSET
+                if (targetIdx in 0 until player.mediaItemCount &&
+                    (targetMediaId == null || player.getMediaItemAt(targetIdx).mediaId == targetMediaId)
+                ) {
+                    player.seekTo(targetIdx, 0L)
+                    player.prepare()
+                    player.play()
+                    return@launch
+                }
+            }
+
+            val currentItem = player.currentMediaItem
+            val currentVid = resolveTempCacheKey(currentItem)
+            if (!currentVid.isNullOrBlank()) {
+                when {
+                    tempAudioCache.hasIncompleteEntry(currentVid) -> {
+                        // Continúa descargando desde donde quedó con enlace fresco (NO auto-reanuda reproducción)
+                        resumeIncompleteTempDownloadIfNeeded(player, currentVid)
+                    }
+                    tempAudioCache.isTrackComplete(currentVid) || isMediaItemPlayableOffline(currentItem) -> {
+                        preloadNextTrackTempIfNeeded(player)
+                    }
+                }
+            } else if (isMediaItemPlayableOffline(currentItem)) {
+                preloadNextTrackTempIfNeeded(player)
+            }
+        }
+    }
+
+    private fun resumeIncompleteTempDownloadIfNeeded(player: ExoPlayer, videoId: String) {
+        if (!isNetworkOnline || isServiceDestroyed) return
+        val existing = tempAudioCache.getEntry(videoId) ?: return
+        tempAudioCache.ensureDownloadStarted(
+            key = videoId,
+            qualityPreset = existing.qualityPreset,
+            forceFreshStream = true,
+            isCurrentSlot = (resolveTempCacheKey(player.currentMediaItem) == videoId)
+        )
+    }
+
+    private fun onTempDownloadCompleted(key: String) {
+        if (isServiceDestroyed) return
+        serviceScope.launch {
+            val player = exoPlayer ?: return@launch
+            if (!isNetworkOnline) return@launch
+            val currentKey = resolveTempCacheKey(player.currentMediaItem)
+            if (currentKey == key) {
+                preloadNextTrackTempIfNeeded(player)
+            }
+        }
+    }
+
+    private fun onTempDownloadInterruptedByNetwork(key: String, error: Throwable?) {
+        if (isServiceDestroyed) return
+        val onlineNow = queryNetworkOnlineNow()
+        isNetworkOnline = onlineNow
+        serviceScope.launch {
+            val player = exoPlayer ?: return@launch
+            val currentKey = resolveTempCacheKey(player.currentMediaItem)
+            if (currentKey == key) {
+                if (player.isPlaying) {
+                    startOfflineBufferWatcher()
+                } else if (player.playWhenReady) {
+                    val savedPosMs = player.currentPosition.coerceAtLeast(0L)
+                    pausedDueToNetwork = true
+                    pausedDueToNetworkMediaId = player.currentMediaItem?.mediaId
+                    pausedNetworkPositionMs = savedPosMs
+                    isInternalNetworkPause = true
+                    player.playWhenReady = false
+                    Log.w(
+                        SERVICE_LOG_TAG,
+                        "Pausa por corte en descarga temporal [$key] pos=${savedPosMs}ms: ${error?.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updatePlayerBufferSnapshot(player: ExoPlayer?) {
+        if (player == null) {
+            lastBufferedPositionMs = 0L
+            lastPlaybackPositionMs = 0L
+            lastBufferedMediaId = null
+            return
+        }
+        lastBufferedMediaId = player.currentMediaItem?.mediaId
+        lastPlaybackPositionMs = player.currentPosition.coerceAtLeast(0L)
+        lastBufferedPositionMs = player.bufferedPosition.coerceAtLeast(lastPlaybackPositionMs)
+    }
+
+    private fun isPlaybackStarvedForTempKey(key: String): Boolean {
+        val currentVid = activeCurrentVideoId
+        if (currentVid != null && currentVid != key) return true
+        val aheadMs = (lastBufferedPositionMs - lastPlaybackPositionMs).coerceAtLeast(0L)
+        return aheadMs <= OFFLINE_STARVED_MARGIN_MS
+    }
+
+    private fun startOfflineBufferWatcher() {
+        offlineBufferWatchJob?.cancel()
+        offlineBufferWatchJob = serviceScope.launch {
+            while (isActive && !isNetworkOnline && !isServiceDestroyed) {
+                val player = exoPlayer ?: break
+                updatePlayerBufferSnapshot(player)
+                val currentItem = player.currentMediaItem
+                val track = currentItem?.toTrack()
+                val currentKey = resolveTempCacheKey(currentItem)
+                val isCompleteOffline = isMediaItemPlayableOffline(currentItem) ||
+                    (!currentKey.isNullOrBlank() && tempAudioCache.isTrackComplete(currentKey))
+                if (track == null || !track.isRemote || isCompleteOffline) {
+                    break
+                }
+                if (!player.playWhenReady) {
+                    break
+                }
+                val aheadMs = (lastBufferedPositionMs - lastPlaybackPositionMs).coerceAtLeast(0L)
+                if (aheadMs <= OFFLINE_STARVED_MARGIN_MS &&
+                    (!player.isPlaying || player.playbackState == Player.STATE_BUFFERING)
+                ) {
+                    val savedPosMs = player.currentPosition.coerceAtLeast(0L)
+                    pausedDueToNetwork = true
+                    pausedDueToNetworkMediaId = currentItem.mediaId
+                    pausedNetworkPositionMs = savedPosMs
+                    isInternalNetworkPause = true
+                    player.playWhenReady = false
+                    Log.w(
+                        SERVICE_LOG_TAG,
+                        "Reproducción pausada al agotar bytes temporales offline [${track.title}] pos=${savedPosMs}ms"
+                    )
+                    break
+                }
+                delay(OFFLINE_BUFFER_WATCH_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun resolveTempCacheKey(item: MediaItem?): String? {
+        if (item == null) return null
+        val track = item.toTrack()
+        if (!track.isRemote) return null
+        return track.videoId?.takeIf { it.isNotBlank() }
+            ?: ZuneStreamUri.extractVideoId(item.localConfiguration?.uri)
+            ?: playbackCache.getMappedYouTubeVideoId(track.id)
+            ?: playbackCache.getMappedYouTubeVideoIdBySignature(track.title, track.artist)
+    }
+
+    private fun isMediaItemPlayableOffline(item: MediaItem?): Boolean {
+        if (item == null) return false
+        val uri = item.localConfiguration?.uri
+        val scheme = uri?.scheme?.lowercase(Locale.ROOT).orEmpty()
+        if (scheme == "file" || scheme == "content" || scheme == "android.resource") {
+            return true
+        }
+        val track = item.toTrack()
+        if (!track.isRemote) return true
+        val key = resolveTempCacheKey(item) ?: return false
+        return tempAudioCache.isTrackComplete(key)
+    }
+
+    private fun syncTempCacheSlots(player: ExoPlayer) {
+        val currentKey = resolveTempCacheKey(player.currentMediaItem)
+        val nextIndex = player.nextMediaItemIndex
+        val nextKey = if (nextIndex in 0 until player.mediaItemCount && nextIndex != player.currentMediaItemIndex) {
+            resolveTempCacheKey(player.getMediaItemAt(nextIndex))
+        } else {
+            null
+        }
+        tempAudioCache.retainOnly(currentKey, nextKey)
+    }
+
+    /**
+     * Requisito 2: cuando la canción actual está completa, descarga completa la siguiente de la
+     * cola en la calidad configurada (igual en Wi-Fi o datos móviles).
+     */
+    private fun preloadNextTrackTempIfNeeded(player: ExoPlayer) {
+        if (isServiceDestroyed || !isNetworkOnline) return
+        val nextIndex = player.nextMediaItemIndex
+        if (nextIndex == C.INDEX_UNSET || nextIndex !in 0 until player.mediaItemCount) return
+        if (nextIndex == player.currentMediaItemIndex) return
+
+        val nextItem = player.getMediaItemAt(nextIndex)
+        val nextTrack = nextItem.toTrack()
+        if (!nextTrack.isRemote) return
+
+        val existingNextKey = resolveTempCacheKey(nextItem)
+        if (!existingNextKey.isNullOrBlank() && tempAudioCache.isTrackComplete(existingNextKey)) {
+            return
+        }
+        val existingEntry = existingNextKey?.let { tempAudioCache.getEntry(it) }
+        if (existingEntry != null && existingEntry.isDownloading) {
+            return
+        }
+
+        tempPreloadNextJob?.cancel()
+        tempPreloadNextJob = serviceScope.launch {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            if (prefs.isOfflineMode || !isNetworkOnline || isServiceDestroyed) return@launch
+            if (exoPlayer !== player || player.nextMediaItemIndex != nextIndex) return@launch
+
+            val currentKey = resolveTempCacheKey(player.currentMediaItem)
+            val resolvedNextKey = existingNextKey ?: withContext(Dispatchers.IO) {
+                repository.resolveStreamForPlayback(
+                    track = nextTrack,
+                    preferOpus = prefs.preferOpusAudio,
+                    qualityPreset = prefs.audioQuality,
+                    allowOnlineResolution = true,
+                    isPrioritySelection = false
+                ).getOrNull()?.let { (_, stream) ->
+                    if (stream.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedPreviewAudioUrl(stream.streamUrl)) {
+                        if (nextTrack.isLegacyCatalog || nextTrack.isSpotifyCatalog) {
+                            playbackCache.putMappedYouTubeVideoId(
+                                catalogTrackId = nextTrack.id,
+                                videoId = stream.videoId,
+                                title = nextTrack.title,
+                                artist = nextTrack.artist
+                            )
+                        }
+                        playbackCache.putStream(stream)
+                        stream.videoId
+                    } else {
+                        null
+                    }
+                }
+            } ?: return@launch
+
+            if (!isActive || isServiceDestroyed || !isNetworkOnline) return@launch
+            if (exoPlayer !== player || player.nextMediaItemIndex != nextIndex) return@launch
+            if (tempAudioCache.isTrackComplete(resolvedNextKey)) return@launch
+
+            tempAudioCache.retainOnly(currentKey, resolvedNextKey)
+            tempAudioCache.ensureDownloadStarted(
+                key = resolvedNextKey,
+                qualityPreset = prefs.audioQuality,
+                isCurrentSlot = false
+            )
+        }
     }
 
     /**
@@ -2442,16 +3029,16 @@ class ZunePlaybackService : MediaLibraryService() {
                 track
             }
             val existingUri = item.localConfiguration?.uri?.toString().orEmpty()
-                .takeUnless { TrackMediaMapper.isBlockedDeezerPreviewUrl(it) }
+                .takeUnless { TrackMediaMapper.isBlockedPreviewAudioUrl(it) }
                 .orEmpty()
             val isAlreadyLocalFile = effectiveTrack.isLocal && existingUri.isNotBlank()
-            val isDeezerOrUnresolvedRemote = effectiveTrack.isRemote && effectiveTrack.videoId.isNullOrBlank()
+            val isUnresolvedRemote = effectiveTrack.isRemote && effectiveTrack.videoId.isNullOrBlank()
 
             if (isAlreadyLocalFile) {
                 item
             } else if (effectiveTrack.isLocal && effectiveTrack.mediaUri.isNotBlank()) {
                 effectiveTrack.toMediaItem(resolvedUri = effectiveTrack.mediaUri)
-            } else if (!effectiveTrack.videoId.isNullOrBlank() || isDeezerOrUnresolvedRemote) {
+            } else if (!effectiveTrack.videoId.isNullOrBlank() || isUnresolvedRemote) {
                 val cached = effectiveTrack.videoId?.let { playbackCache.getValidStream(it) }
                 if (cached != null) {
                     effectiveTrack.copy(
@@ -2481,7 +3068,7 @@ class ZunePlaybackService : MediaLibraryService() {
                         }
                         ?.getOrNull()
                         ?.takeIf { (_, stream) ->
-                            stream.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedDeezerPreviewUrl(stream.streamUrl)
+                            stream.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedPreviewAudioUrl(stream.streamUrl)
                         }
                     if (finalPair == null) {
                         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
@@ -2504,7 +3091,7 @@ class ZunePlaybackService : MediaLibraryService() {
                         recentFailedResolutionAtMs.remove(effectiveTrack.id)
                         recentFailedResolutionAtMs.remove(stream.videoId)
                         playbackCache.clearStreamDiagnostic(effectiveTrack.id, stream.videoId)
-                        if ((effectiveTrack.isDeezerCatalog || effectiveTrack.isSpotifyCatalog) &&
+                        if ((effectiveTrack.isLegacyCatalog || effectiveTrack.isSpotifyCatalog) &&
                             !stream.streamUrl.startsWith("file://") &&
                             !stream.streamUrl.startsWith("content://")
                         ) {
@@ -2548,6 +3135,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 .add(SessionCommand(COMMAND_TOGGLE_FAVORITE, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_CYCLE_REPEAT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SET_AUDIO_OUTPUT_DEVICE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_UPDATE_TRACK_METADATA, Bundle.EMPTY))
                 .build()
 
             val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
@@ -2632,6 +3220,59 @@ class ZunePlaybackService : MediaLibraryService() {
                     }
                     exoPlayer?.let { local ->
                         applyPreferredAudioDeviceToPlayer(local, requestedId)
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                COMMAND_UPDATE_TRACK_METADATA -> {
+                    val trackId = args.getString(EXTRA_META_TRACK_ID)?.trim().orEmpty()
+                    if (trackId.isNotEmpty()) {
+                        val newTitle = args.getString(EXTRA_META_TITLE)?.trim().orEmpty()
+                        val newArtist = args.getString(EXTRA_META_ARTIST)?.trim().orEmpty()
+                        val newAlbum = args.getString(EXTRA_META_ALBUM)?.trim().orEmpty()
+                        val newArtworkUri = args.getString(EXTRA_META_ARTWORK_URI)?.trim()?.takeIf { it.isNotBlank() }
+                        val newVideoId = args.getString(EXTRA_META_VIDEO_ID)?.trim()?.takeIf { it.isNotBlank() }
+                        val newDurationMs = args.getLong(EXTRA_META_DURATION_MS, 0L)
+                        for (index in 0 until player.mediaItemCount) {
+                            val existing = player.getMediaItemAt(index)
+                            val existingTrackId = existing.mediaMetadata.extras
+                                ?.getString(TrackMediaMapper.EXTRA_TRACK_ID)
+                                ?: existing.mediaId
+                            if (existingTrackId != trackId) continue
+                            val currentMeta = existing.mediaMetadata
+                            val resolvedTitle = newTitle.ifBlank { currentMeta.title?.toString().orEmpty() }
+                            val resolvedArtist = newArtist.ifBlank { currentMeta.artist?.toString().orEmpty() }
+                            val resolvedAlbum = newAlbum.ifBlank { currentMeta.albumTitle?.toString().orEmpty() }
+                            val resolvedArtwork = newArtworkUri?.let { Uri.parse(it) } ?: currentMeta.artworkUri
+                            val updatedExtras = Bundle(currentMeta.extras ?: Bundle.EMPTY).apply {
+                                if (!newArtworkUri.isNullOrBlank()) {
+                                    putString(TrackMediaMapper.EXTRA_ARTWORK_URI, newArtworkUri)
+                                }
+                                if (!newVideoId.isNullOrBlank()) {
+                                    putString(TrackMediaMapper.EXTRA_VIDEO_ID, newVideoId)
+                                }
+                                if (newDurationMs > 0L) {
+                                    putLong(TrackMediaMapper.EXTRA_DURATION_MS, newDurationMs)
+                                }
+                            }
+                            val changed = resolvedTitle != currentMeta.title?.toString().orEmpty() ||
+                                resolvedArtist != currentMeta.artist?.toString().orEmpty() ||
+                                resolvedAlbum != currentMeta.albumTitle?.toString().orEmpty() ||
+                                resolvedArtwork?.toString() != currentMeta.artworkUri?.toString() ||
+                                (newVideoId != null && newVideoId != currentMeta.extras?.getString(TrackMediaMapper.EXTRA_VIDEO_ID))
+                            if (!changed) continue
+                            val updatedMeta = currentMeta.buildUpon()
+                                .setTitle(resolvedTitle)
+                                .setArtist(resolvedArtist)
+                                .setAlbumTitle(resolvedAlbum)
+                                .setArtworkUri(resolvedArtwork)
+                                .setExtras(updatedExtras)
+                                .build()
+                            val updatedItem = existing.buildUpon()
+                                .setMediaMetadata(updatedMeta)
+                                .build()
+                            player.replaceMediaItem(index, updatedItem)
+                        }
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -2728,11 +3369,11 @@ class ZunePlaybackService : MediaLibraryService() {
                         }
                         parentId.startsWith(PREFIX_DZ_PLAYLIST_SLASH) && !parentId.contains(SEGMENT_TRACK) -> {
                             val playlistId = parentId.removePrefix(PREFIX_DZ_PLAYLIST_SLASH).toLongOrNull()
-                            buildDeezerPlaylistTrackItems(playlistId, targetPackage)
+                            buildCatalogPlaylistTrackItems(playlistId, targetPackage)
                         }
                         parentId.startsWith(PREFIX_DZ_ALBUM_SLASH) && !parentId.contains(SEGMENT_TRACK) -> {
                             val albumId = parentId.removePrefix(PREFIX_DZ_ALBUM_SLASH).toLongOrNull()
-                            buildDeezerAlbumTrackItems(albumId, targetPackage)
+                            buildCatalogAlbumTrackItems(albumId, targetPackage)
                         }
                         parentId.startsWith(PREFIX_USER_PLAYLIST_SLASH) && !parentId.contains(SEGMENT_TRACK) -> {
                             val key = decodeMediaSegment(parentId.removePrefix(PREFIX_USER_PLAYLIST_SLASH))
@@ -3098,7 +3739,7 @@ class ZunePlaybackService : MediaLibraryService() {
 
         /**
          * Búsqueda por voz híbrida para Android Auto: combina resultados Locales (prioritarios)
-         * con metadatos y carátulas en alta resolución (`cover_xl`) de Deezer + respaldo YT Music.
+         * con resultados y carátulas en alta resolución de YouTube Music.
          */
         override fun onSearch(
             session: MediaLibrarySession,
@@ -3159,7 +3800,7 @@ class ZunePlaybackService : MediaLibraryService() {
 
     private fun normalizeCleanTrackId(raw: String): String {
         return raw.trim()
-            .removePrefix(DeezerCatalogIds.TRACK_PREFIX)
+            .removePrefix(CatalogIds.LEGACY_TRACK_PREFIX)
             .removePrefix(PREFIX_YTM_TRACK)
             .trim()
     }
@@ -3276,10 +3917,10 @@ class ZunePlaybackService : MediaLibraryService() {
                 if (rest.contains(SEGMENT_TRACK)) {
                     val playlistId = rest.substringBefore(SEGMENT_TRACK).toLongOrNull() ?: return null
                     val trackId = decodeMediaSegment(rest.substringAfter(SEGMENT_TRACK))
-                    AutoMediaId.DeezerPlaylistTrack(playlistId, trackId)
+                    AutoMediaId.CatalogPlaylistTrack(playlistId, trackId)
                 } else {
                     val playlistId = rest.toLongOrNull() ?: return null
-                    AutoMediaId.DeezerPlaylist(playlistId)
+                    AutoMediaId.CatalogPlaylist(playlistId)
                 }
             }
             mediaId.startsWith(PREFIX_DZ_ALBUM_SLASH) -> {
@@ -3287,19 +3928,19 @@ class ZunePlaybackService : MediaLibraryService() {
                 if (rest.contains(SEGMENT_TRACK)) {
                     val albumId = rest.substringBefore(SEGMENT_TRACK).toLongOrNull() ?: return null
                     val trackId = decodeMediaSegment(rest.substringAfter(SEGMENT_TRACK))
-                    AutoMediaId.DeezerAlbumTrack(albumId, trackId)
+                    AutoMediaId.CatalogAlbumTrack(albumId, trackId)
                 } else {
                     val albumId = rest.toLongOrNull() ?: return null
-                    AutoMediaId.DeezerAlbum(albumId)
+                    AutoMediaId.CatalogAlbum(albumId)
                 }
             }
             mediaId.startsWith(PREFIX_DZ_CHART_TRACK) -> {
                 val trackId = decodeMediaSegment(mediaId.removePrefix(PREFIX_DZ_CHART_TRACK))
-                AutoMediaId.DeezerChartTrack(trackId)
+                AutoMediaId.ChartTrack(trackId)
             }
             mediaId.startsWith(PREFIX_DZ_EXPLORE_TRACK) -> {
                 val trackId = decodeMediaSegment(mediaId.removePrefix(PREFIX_DZ_EXPLORE_TRACK))
-                AutoMediaId.DeezerExploreTrack(trackId)
+                AutoMediaId.ExploreTrack(trackId)
             }
             mediaId.startsWith(PREFIX_MOOD_GENRE_SLASH) -> {
                 val moodId = decodeMediaSegment(mediaId.removePrefix(PREFIX_MOOD_GENRE_SLASH))
@@ -3400,8 +4041,8 @@ class ZunePlaybackService : MediaLibraryService() {
     private suspend fun loadOrFetchContainerTracks(containerKey: String): List<Track> {
         cachedContainersById[containerKey]?.takeIf { it.isNotEmpty() }?.let { return it }
         val reloaded: List<Track> = when {
-            containerKey == CONTAINER_INICIO_CHARTS -> loadDeezerChartTracksForInicio()
-            containerKey == CONTAINER_EXPLORAR_TRENDS -> loadDeezerExploreTrendingTracks()
+            containerKey == CONTAINER_INICIO_CHARTS -> loadChartTracksForInicio()
+            containerKey == CONTAINER_EXPLORAR_TRENDS -> loadExploreTrendingTracks()
             containerKey == CONTAINER_BIBLIOTECA_FAVORITES -> loadFavoriteTracks()
             containerKey == CONTAINER_BIBLIOTECA_SONGS -> loadSongsPool()
             containerKey == CONTAINER_SEARCH_RESULTS -> {
@@ -3410,11 +4051,11 @@ class ZunePlaybackService : MediaLibraryService() {
             }
             containerKey.startsWith(PREFIX_DZ_PLAYLIST_SLASH) -> {
                 val id = containerKey.removePrefix(PREFIX_DZ_PLAYLIST_SLASH).toLongOrNull() ?: return emptyList()
-                loadDeezerPlaylistTracks(id)
+                loadCatalogPlaylistTracks(id)
             }
             containerKey.startsWith(PREFIX_DZ_ALBUM_SLASH) -> {
                 val id = containerKey.removePrefix(PREFIX_DZ_ALBUM_SLASH).toLongOrNull() ?: return emptyList()
-                loadDeezerAlbumTracks(id)
+                loadCatalogAlbumTracks(id)
             }
             containerKey.startsWith(PREFIX_USER_PLAYLIST_SLASH) -> {
                 val key = containerKey.removePrefix(PREFIX_USER_PLAYLIST_SLASH)
@@ -3453,7 +4094,7 @@ class ZunePlaybackService : MediaLibraryService() {
             }
         }
         // Si la pista no apareció en la caché del contenedor, nunca reproducimos el índice 0 por error:
-        // resolvemos la pista individual exacta desde caché global / repositorio / Deezer /track/{id}.
+        // resolvemos la pista individual exacta desde caché global / repositorio.
         val individual = resolveIndividualTrackEverywhere(requestedTrackId) ?: return null
         return ResolvedContextualQueue(
             tracks = enrichFavorites(listOf(individual)),
@@ -3469,7 +4110,7 @@ class ZunePlaybackService : MediaLibraryService() {
     ): ResolvedContextualQueue? {
         val parsed = parseAutoMediaId(mediaId) ?: return null
         return when (parsed) {
-            is AutoMediaId.DeezerPlaylistTrack -> {
+            is AutoMediaId.CatalogPlaylistTrack -> {
                 val containerKey = "${PREFIX_DZ_PLAYLIST_SLASH}${parsed.playlistId}"
                 val tracks = loadOrFetchContainerTracks(containerKey)
                 buildContextualOrSingleFallback(
@@ -3478,11 +4119,11 @@ class ZunePlaybackService : MediaLibraryService() {
                     context = ActivePlaybackContext(
                         type = CONTEXT_PLAYLIST,
                         id = containerKey,
-                        title = cachedDeezerPlaylistTitles[parsed.playlistId] ?: "Playlist Deezer"
+                        title = cachedCatalogPlaylistTitles[parsed.playlistId] ?: "Playlist"
                     )
                 )
             }
-            is AutoMediaId.DeezerPlaylist -> {
+            is AutoMediaId.CatalogPlaylist -> {
                 val containerKey = "${PREFIX_DZ_PLAYLIST_SLASH}${parsed.playlistId}"
                 val tracks = enrichFavorites(loadOrFetchContainerTracks(containerKey))
                 if (tracks.isEmpty()) return null
@@ -3492,11 +4133,11 @@ class ZunePlaybackService : MediaLibraryService() {
                     context = ActivePlaybackContext(
                         type = CONTEXT_PLAYLIST,
                         id = containerKey,
-                        title = cachedDeezerPlaylistTitles[parsed.playlistId] ?: "Playlist Deezer"
+                        title = cachedCatalogPlaylistTitles[parsed.playlistId] ?: "Playlist"
                     )
                 )
             }
-            is AutoMediaId.DeezerAlbumTrack -> {
+            is AutoMediaId.CatalogAlbumTrack -> {
                 val containerKey = "${PREFIX_DZ_ALBUM_SLASH}${parsed.albumId}"
                 val tracks = loadOrFetchContainerTracks(containerKey)
                 buildContextualOrSingleFallback(
@@ -3505,11 +4146,11 @@ class ZunePlaybackService : MediaLibraryService() {
                     context = ActivePlaybackContext(
                         type = CONTEXT_ALBUM,
                         id = containerKey,
-                        title = cachedDeezerAlbumTitles[parsed.albumId] ?: "Álbum Deezer"
+                        title = cachedCatalogAlbumTitles[parsed.albumId] ?: "Álbum"
                     )
                 )
             }
-            is AutoMediaId.DeezerAlbum -> {
+            is AutoMediaId.CatalogAlbum -> {
                 val containerKey = "${PREFIX_DZ_ALBUM_SLASH}${parsed.albumId}"
                 val tracks = enrichFavorites(loadOrFetchContainerTracks(containerKey))
                 if (tracks.isEmpty()) return null
@@ -3519,11 +4160,11 @@ class ZunePlaybackService : MediaLibraryService() {
                     context = ActivePlaybackContext(
                         type = CONTEXT_ALBUM,
                         id = containerKey,
-                        title = cachedDeezerAlbumTitles[parsed.albumId] ?: "Álbum Deezer"
+                        title = cachedCatalogAlbumTitles[parsed.albumId] ?: "Álbum"
                     )
                 )
             }
-            is AutoMediaId.DeezerChartTrack -> {
+            is AutoMediaId.ChartTrack -> {
                 val tracks = loadOrFetchContainerTracks(CONTAINER_INICIO_CHARTS)
                 buildContextualOrSingleFallback(
                     containerTracks = tracks,
@@ -3535,7 +4176,7 @@ class ZunePlaybackService : MediaLibraryService() {
                     )
                 )
             }
-            is AutoMediaId.DeezerExploreTrack -> {
+            is AutoMediaId.ExploreTrack -> {
                 val tracks = loadOrFetchContainerTracks(CONTAINER_EXPLORAR_TRENDS)
                 buildContextualOrSingleFallback(
                     containerTracks = tracks,
@@ -3804,13 +4445,13 @@ class ZunePlaybackService : MediaLibraryService() {
         targetPackage: String?
     ): MediaItem? {
         return when (val parsed = parseAutoMediaId(mediaId)) {
-            is AutoMediaId.DeezerPlaylist -> {
-                val title = cachedDeezerPlaylistTitles[parsed.playlistId] ?: "Playlist Deezer"
-                val cover = cachedDeezerPlaylistCovers[parsed.playlistId]
+            is AutoMediaId.CatalogPlaylist -> {
+                val title = cachedCatalogPlaylistTitles[parsed.playlistId] ?: "Playlist"
+                val cover = cachedCatalogPlaylistCovers[parsed.playlistId]
                 TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_PLAYLIST_SLASH${parsed.playlistId}",
                     title = title,
-                    subtitle = "Deezer",
+                    subtitle = "YouTube Music",
                     mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
                     artworkUri = resolveAccessibleArtworkUri(cover, targetPackage, R.drawable.ic_auto_tab_collection),
                     browsableContentStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM,
@@ -3818,19 +4459,19 @@ class ZunePlaybackService : MediaLibraryService() {
                     singleItemContentStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
                 )
             }
-            is AutoMediaId.DeezerPlaylistTrack -> {
-                val track = loadDeezerPlaylistTracks(parsed.playlistId).firstOrNull { it.id == parsed.trackId } ?: return null
+            is AutoMediaId.CatalogPlaylistTrack -> {
+                val track = loadCatalogPlaylistTracks(parsed.playlistId).firstOrNull { it.id == parsed.trackId } ?: return null
                 track.toMediaItem(
                     mediaIdOverride = mediaId,
                     artworkUriOverride = resolveAccessibleArtworkUri(track.artworkUri, targetPackage, R.drawable.ic_auto_tab_music),
                     playbackContextType = CONTEXT_PLAYLIST,
                     playbackContextId = "$PREFIX_DZ_PLAYLIST_SLASH${parsed.playlistId}",
-                    playbackContextTitle = cachedDeezerPlaylistTitles[parsed.playlistId] ?: "Playlist Deezer"
+                    playbackContextTitle = cachedCatalogPlaylistTitles[parsed.playlistId] ?: "Playlist"
                 )
             }
-            is AutoMediaId.DeezerAlbum -> {
-                val title = cachedDeezerAlbumTitles[parsed.albumId] ?: "Álbum Deezer"
-                val cover = cachedDeezerAlbumCovers[parsed.albumId]
+            is AutoMediaId.CatalogAlbum -> {
+                val title = cachedCatalogAlbumTitles[parsed.albumId] ?: "Álbum"
+                val cover = cachedCatalogAlbumCovers[parsed.albumId]
                 TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_ALBUM_SLASH${parsed.albumId}",
                     title = title,
@@ -3842,18 +4483,18 @@ class ZunePlaybackService : MediaLibraryService() {
                     singleItemContentStyle = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
                 )
             }
-            is AutoMediaId.DeezerAlbumTrack -> {
-                val track = loadDeezerAlbumTracks(parsed.albumId).firstOrNull { it.id == parsed.trackId } ?: return null
+            is AutoMediaId.CatalogAlbumTrack -> {
+                val track = loadCatalogAlbumTracks(parsed.albumId).firstOrNull { it.id == parsed.trackId } ?: return null
                 track.toMediaItem(
                     mediaIdOverride = mediaId,
                     artworkUriOverride = resolveAccessibleArtworkUri(track.artworkUri, targetPackage, R.drawable.ic_auto_tab_music),
                     playbackContextType = CONTEXT_ALBUM,
                     playbackContextId = "$PREFIX_DZ_ALBUM_SLASH${parsed.albumId}",
-                    playbackContextTitle = cachedDeezerAlbumTitles[parsed.albumId] ?: "Álbum Deezer"
+                    playbackContextTitle = cachedCatalogAlbumTitles[parsed.albumId] ?: "Álbum"
                 )
             }
-            is AutoMediaId.DeezerChartTrack -> {
-                val track = loadDeezerChartTracksForInicio().firstOrNull { it.id == parsed.trackId } ?: return null
+            is AutoMediaId.ChartTrack -> {
+                val track = loadChartTracksForInicio().firstOrNull { it.id == parsed.trackId } ?: return null
                 track.toMediaItem(
                     mediaIdOverride = mediaId,
                     artworkUriOverride = resolveAccessibleArtworkUri(track.artworkUri, targetPackage, R.drawable.ic_auto_tab_music),
@@ -3863,8 +4504,8 @@ class ZunePlaybackService : MediaLibraryService() {
                     playbackContextTitle = GROUP_TRENDING_HITS
                 )
             }
-            is AutoMediaId.DeezerExploreTrack -> {
-                val track = loadDeezerExploreTrendingTracks().firstOrNull { it.id == parsed.trackId } ?: return null
+            is AutoMediaId.ExploreTrack -> {
+                val track = loadExploreTrendingTracks().firstOrNull { it.id == parsed.trackId } ?: return null
                 track.toMediaItem(
                     mediaIdOverride = mediaId,
                     artworkUriOverride = resolveAccessibleArtworkUri(track.artworkUri, targetPackage, R.drawable.ic_auto_tab_music),
@@ -4064,19 +4705,19 @@ class ZunePlaybackService : MediaLibraryService() {
         val rawId = incoming.mediaId
         val parsed = parseAutoMediaId(rawId)
         val matchedTrack: Track? = when (parsed) {
-            is AutoMediaId.DeezerPlaylistTrack ->
+            is AutoMediaId.CatalogPlaylistTrack ->
                 loadOrFetchContainerTracks("${PREFIX_DZ_PLAYLIST_SLASH}${parsed.playlistId}")
                     .firstOrNull { tracksMatchByCleanId(it, parsed.trackId) }
                     ?: resolveIndividualTrackEverywhere(parsed.trackId)
-            is AutoMediaId.DeezerAlbumTrack ->
+            is AutoMediaId.CatalogAlbumTrack ->
                 loadOrFetchContainerTracks("${PREFIX_DZ_ALBUM_SLASH}${parsed.albumId}")
                     .firstOrNull { tracksMatchByCleanId(it, parsed.trackId) }
                     ?: resolveIndividualTrackEverywhere(parsed.trackId)
-            is AutoMediaId.DeezerChartTrack ->
+            is AutoMediaId.ChartTrack ->
                 loadOrFetchContainerTracks(CONTAINER_INICIO_CHARTS)
                     .firstOrNull { tracksMatchByCleanId(it, parsed.trackId) }
                     ?: resolveIndividualTrackEverywhere(parsed.trackId)
-            is AutoMediaId.DeezerExploreTrack ->
+            is AutoMediaId.ExploreTrack ->
                 loadOrFetchContainerTracks(CONTAINER_EXPLORAR_TRENDS)
                     .firstOrNull { tracksMatchByCleanId(it, parsed.trackId) }
                     ?: resolveIndividualTrackEverywhere(parsed.trackId)
@@ -4186,9 +4827,9 @@ class ZunePlaybackService : MediaLibraryService() {
             return found
         }
 
-        // 3. Respaldo en caché local/memoria para pistas legadas (sin llamadas a api.deezer.com)
+        // 3. Respaldo en caché local/memoria para pistas legadas pendientes de migración
         if (cleanId.all(Char::isDigit)) {
-            val cachedTrack = runCatching { repository.fetchDeezerTrackById(cleanId).getOrNull() }.getOrNull()
+            val cachedTrack = runCatching { repository.getCachedCatalogTrackById(cleanId).getOrNull() }.getOrNull()
             if (cachedTrack != null && isValidTrackMetadata(cachedTrack, rawTrackId)) {
                 indexTrackInGlobalCache(cachedTrack)
                 return cachedTrack
@@ -4207,8 +4848,8 @@ class ZunePlaybackService : MediaLibraryService() {
         val directMatch = (
             activeQueueTracks +
                 playbackCache.recentTracks.value +
-                cachedDeezerChartTracks +
-                cachedDeezerExploreTracks +
+                cachedChartTracks +
+                cachedExploreTracks +
                 cachedRecommendedTracks +
                 cachedRotationItems
             ).firstOrNull { tracksMatchByCleanId(it, trackId) }
@@ -4217,10 +4858,10 @@ class ZunePlaybackService : MediaLibraryService() {
         cachedContainersById.valuesSnapshot().forEach { tracks ->
             tracks.firstOrNull { tracksMatchByCleanId(it, trackId) }?.let { return it }
         }
-        cachedDeezerPlaylistTracks.valuesSnapshot().forEach { tracks ->
+        cachedCatalogPlaylistTracks.valuesSnapshot().forEach { tracks ->
             tracks.firstOrNull { tracksMatchByCleanId(it, trackId) }?.let { return it }
         }
-        cachedDeezerAlbumTracks.valuesSnapshot().forEach { tracks ->
+        cachedCatalogAlbumTracks.valuesSnapshot().forEach { tracks ->
             tracks.firstOrNull { tracksMatchByCleanId(it, trackId) }?.let { return it }
         }
         cachedRemoteUserPlaylists.valuesSnapshot().forEach { playlist ->
@@ -4413,9 +5054,9 @@ class ZunePlaybackService : MediaLibraryService() {
                 val title = pl.title.trim().ifBlank { "Playlist" }
                 val subtitle = pl.subtitle.ifBlank { "YouTube Music" }
                 val cover = pl.artworkUri
-                cachedDeezerPlaylistTitles[plId] = title
-                cachedDeezerPlaylistBrowseIds[plId] = browseId
-                if (!cover.isNullOrBlank()) cachedDeezerPlaylistCovers[plId] = cover
+                cachedCatalogPlaylistTitles[plId] = title
+                cachedCatalogPlaylistBrowseIds[plId] = browseId
+                if (!cover.isNullOrBlank()) cachedCatalogPlaylistCovers[plId] = cover
                 items += TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_PLAYLIST_SLASH$plId",
                     title = title,
@@ -4452,8 +5093,8 @@ class ZunePlaybackService : MediaLibraryService() {
             }
         }
 
-        // Grupo 2 — "Éxitos del momento" (GET /chart/0/tracks?limit=15)
-        val chartTracks = enrichFavorites(loadDeezerChartTracksForInicio())
+        // Grupo 2 — "Éxitos del momento" (YouTube Music vía MetadataProvider)
+        val chartTracks = enrichFavorites(loadChartTracksForInicio())
         chartTracks.forEach { track ->
             items += track.toMediaItem(
                 mediaIdOverride = "$PREFIX_DZ_CHART_TRACK${encodeMediaSegment(track.id)}",
@@ -4484,9 +5125,9 @@ class ZunePlaybackService : MediaLibraryService() {
                 val title = album.title.trim().ifBlank { "Álbum" }
                 val artistName = album.subtitle.ifBlank { "Álbum" }
                 val cover = album.artworkUri
-                cachedDeezerAlbumTitles[albumId] = title
-                cachedDeezerAlbumBrowseIds[albumId] = browseId
-                if (!cover.isNullOrBlank()) cachedDeezerAlbumCovers[albumId] = cover
+                cachedCatalogAlbumTitles[albumId] = title
+                cachedCatalogAlbumBrowseIds[albumId] = browseId
+                if (!cover.isNullOrBlank()) cachedCatalogAlbumCovers[albumId] = cover
                 items += TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_ALBUM_SLASH$albumId",
                     title = title,
@@ -4549,7 +5190,7 @@ class ZunePlaybackService : MediaLibraryService() {
                     title = mood.title,
                     query = mood.title.ifBlank { mood.ytMusicQuery },
                     artworkUri = cover,
-                    isGlobalCharts = mood.browseId == DeezerCatalogIds.MOOD_CHARTS_BROWSE_ID
+                    isGlobalCharts = CatalogIds.isChartsMoodId(mood.browseId)
                 )
             }
         }
@@ -4594,9 +5235,9 @@ class ZunePlaybackService : MediaLibraryService() {
                 val title = pl.title.trim().ifBlank { "Playlist" }
                 val subtitle = pl.subtitle.ifBlank { "YouTube Music" }
                 val cover = pl.artworkUri
-                cachedDeezerPlaylistTitles[plId] = title
-                cachedDeezerPlaylistBrowseIds[plId] = browseId
-                if (!cover.isNullOrBlank()) cachedDeezerPlaylistCovers[plId] = cover
+                cachedCatalogPlaylistTitles[plId] = title
+                cachedCatalogPlaylistBrowseIds[plId] = browseId
+                if (!cover.isNullOrBlank()) cachedCatalogPlaylistCovers[plId] = cover
                 items += TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_PLAYLIST_SLASH$plId",
                     title = title,
@@ -4618,9 +5259,9 @@ class ZunePlaybackService : MediaLibraryService() {
         playlists.forEach { item ->
             val browseId = item.browseId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
             val plId = browseId.hashCode().toLong() and 0x7FFFFFFFL
-            cachedDeezerPlaylistTitles[plId] = item.title
-            cachedDeezerPlaylistBrowseIds[plId] = browseId
-            if (!item.artworkUri.isNullOrBlank()) cachedDeezerPlaylistCovers[plId] = item.artworkUri
+            cachedCatalogPlaylistTitles[plId] = item.title
+            cachedCatalogPlaylistBrowseIds[plId] = browseId
+            if (!item.artworkUri.isNullOrBlank()) cachedCatalogPlaylistCovers[plId] = item.artworkUri
             items += TrackMediaMapper.buildBrowsableFolder(
                 mediaId = "$PREFIX_DZ_PLAYLIST_SLASH$plId",
                 title = item.title,
@@ -4659,13 +5300,13 @@ class ZunePlaybackService : MediaLibraryService() {
         return items
     }
 
-    private suspend fun buildDeezerPlaylistTrackItems(
+    private suspend fun buildCatalogPlaylistTrackItems(
         playlistId: Long?,
         targetPackage: String?
     ): List<MediaItem> {
         if (playlistId == null || playlistId <= 0L) return emptyList()
-        val tracks = enrichFavorites(loadDeezerPlaylistTracks(playlistId))
-        val playlistTitle = cachedDeezerPlaylistTitles[playlistId] ?: "Playlist Deezer"
+        val tracks = enrichFavorites(loadCatalogPlaylistTracks(playlistId))
+        val playlistTitle = cachedCatalogPlaylistTitles[playlistId] ?: "Playlist"
         return tracks.map { track ->
             track.toMediaItem(
                 mediaIdOverride = "$PREFIX_DZ_PLAYLIST_SLASH$playlistId$SEGMENT_TRACK${encodeMediaSegment(track.id)}",
@@ -4682,13 +5323,13 @@ class ZunePlaybackService : MediaLibraryService() {
         }
     }
 
-    private suspend fun buildDeezerAlbumTrackItems(
+    private suspend fun buildCatalogAlbumTrackItems(
         albumId: Long?,
         targetPackage: String?
     ): List<MediaItem> {
         if (albumId == null || albumId <= 0L) return emptyList()
-        val tracks = enrichFavorites(loadDeezerAlbumTracks(albumId))
-        val albumTitle = cachedDeezerAlbumTitles[albumId] ?: "Álbum Deezer"
+        val tracks = enrichFavorites(loadCatalogAlbumTracks(albumId))
+        val albumTitle = cachedCatalogAlbumTitles[albumId] ?: "Álbum"
         return tracks.map { track ->
             track.toMediaItem(
                 mediaIdOverride = "$PREFIX_DZ_ALBUM_SLASH$albumId$SEGMENT_TRACK${encodeMediaSegment(track.id)}",
@@ -4705,7 +5346,7 @@ class ZunePlaybackService : MediaLibraryService() {
         }
     }
 
-    private suspend fun loadDeezerChartTracksForInicio(): List<Track> {
+    private suspend fun loadChartTracksForInicio(): List<Track> {
         val prefs = preferencesDataStore.preferencesFlow.first()
         val tracks = if (!prefs.isOfflineMode) {
             runCatching { repository.fetchGlobalHitsTracks(limit = 15).getOrDefault(emptyList()) }
@@ -4714,16 +5355,16 @@ class ZunePlaybackService : MediaLibraryService() {
             runCatching { repository.getCachedGlobalHitsTracks() }.getOrDefault(emptyList())
         }
         val resolved = tracks.ifEmpty {
-            cachedDeezerChartTracks.ifEmpty { loadRecommendedTracks() }
+            cachedChartTracks.ifEmpty { loadRecommendedTracks() }
         }.take(15)
-        cachedDeezerChartTracks = resolved
+        cachedChartTracks = resolved
         indexContainerInGlobalCache(CONTAINER_INICIO_CHARTS, resolved)
         return resolved
     }
 
-    private suspend fun loadDeezerExploreTrendingTracks(): List<Track> {
+    private suspend fun loadExploreTrendingTracks(): List<Track> {
         val prefs = preferencesDataStore.preferencesFlow.first()
-        val inicioIds = cachedDeezerChartTracks.ifEmpty {
+        val inicioIds = cachedChartTracks.ifEmpty {
             runCatching { repository.getCachedGlobalHitsTracks() }.getOrDefault(emptyList()).take(15)
         }.map { it.id }.toSet()
 
@@ -4736,62 +5377,62 @@ class ZunePlaybackService : MediaLibraryService() {
         val distinctTrending = remotePool.filterNot { it.id in inicioIds }.take(15)
         val resolved = when {
             distinctTrending.isNotEmpty() -> distinctTrending
-            cachedDeezerExploreTracks.isNotEmpty() -> cachedDeezerExploreTracks
+            cachedExploreTracks.isNotEmpty() -> cachedExploreTracks
             else -> loadRotationTracks().filterNot { it.id in inicioIds }.ifEmpty { loadRecentTracks() }.take(15)
         }
-        cachedDeezerExploreTracks = resolved
+        cachedExploreTracks = resolved
         indexContainerInGlobalCache(CONTAINER_EXPLORAR_TRENDS, resolved)
         return resolved
     }
 
-    private suspend fun loadDeezerPlaylistTracks(playlistId: Long): List<Track> {
-        cachedDeezerPlaylistTracks[playlistId]?.takeIf { it.isNotEmpty() }?.let { cached ->
+    private suspend fun loadCatalogPlaylistTracks(playlistId: Long): List<Track> {
+        cachedCatalogPlaylistTracks[playlistId]?.takeIf { it.isNotEmpty() }?.let { cached ->
             indexContainerInGlobalCache("$PREFIX_DZ_PLAYLIST_SLASH$playlistId", cached)
             return cached
         }
-        val browseId = cachedDeezerPlaylistBrowseIds[playlistId]
-            ?: DeezerCatalogIds.playlistBrowseId(playlistId)
+        val browseId = cachedCatalogPlaylistBrowseIds[playlistId]
+            ?: "${CatalogIds.LEGACY_PLAYLIST_PREFIX}$playlistId"
         val loaded = runCatching {
             repository.fetchCuratedPlaylistDetail(
                 playlist = com.example.data.repository.MoodPlaylistItem(
                     browseId = browseId,
-                    title = cachedDeezerPlaylistTitles[playlistId].orEmpty(),
+                    title = cachedCatalogPlaylistTitles[playlistId].orEmpty(),
                     subtitle = "",
-                    artworkUri = cachedDeezerPlaylistCovers[playlistId]
+                    artworkUri = cachedCatalogPlaylistCovers[playlistId]
                 ),
                 maxTracks = 50
             ).getOrNull()?.tracks.orEmpty()
         }.getOrDefault(emptyList())
         if (loaded.isNotEmpty()) {
-            cachedDeezerPlaylistTracks[playlistId] = loaded
+            cachedCatalogPlaylistTracks[playlistId] = loaded
             indexContainerInGlobalCache("$PREFIX_DZ_PLAYLIST_SLASH$playlistId", loaded)
         }
         return loaded
     }
 
-    private suspend fun loadDeezerAlbumTracks(albumId: Long): List<Track> {
-        cachedDeezerAlbumTracks[albumId]?.takeIf { it.isNotEmpty() }?.let { cached ->
+    private suspend fun loadCatalogAlbumTracks(albumId: Long): List<Track> {
+        cachedCatalogAlbumTracks[albumId]?.takeIf { it.isNotEmpty() }?.let { cached ->
             indexContainerInGlobalCache("$PREFIX_DZ_ALBUM_SLASH$albumId", cached)
             return cached
         }
-        val browseId = cachedDeezerAlbumBrowseIds[albumId]
-            ?: DeezerCatalogIds.albumBrowseId(albumId)
+        val browseId = cachedCatalogAlbumBrowseIds[albumId]
+            ?: "${CatalogIds.LEGACY_ALBUM_PREFIX}$albumId"
         val detail = runCatching {
             repository.fetchCuratedPlaylistDetail(
                 playlist = com.example.data.repository.MoodPlaylistItem(
                     browseId = browseId,
-                    title = cachedDeezerAlbumTitles[albumId].orEmpty(),
+                    title = cachedCatalogAlbumTitles[albumId].orEmpty(),
                     subtitle = "",
-                    artworkUri = cachedDeezerAlbumCovers[albumId]
+                    artworkUri = cachedCatalogAlbumCovers[albumId]
                 ),
                 maxTracks = 50
             ).getOrNull()
         }.getOrNull()
         if (detail != null) {
-            if (detail.title.isNotBlank()) cachedDeezerAlbumTitles[albumId] = detail.title
-            if (!detail.artworkUri.isNullOrBlank()) cachedDeezerAlbumCovers[albumId] = detail.artworkUri
+            if (detail.title.isNotBlank()) cachedCatalogAlbumTitles[albumId] = detail.title
+            if (!detail.artworkUri.isNullOrBlank()) cachedCatalogAlbumCovers[albumId] = detail.artworkUri
             if (detail.tracks.isNotEmpty()) {
-                cachedDeezerAlbumTracks[albumId] = detail.tracks
+                cachedCatalogAlbumTracks[albumId] = detail.tracks
                 indexContainerInGlobalCache("$PREFIX_DZ_ALBUM_SLASH$albumId", detail.tracks)
                 return detail.tracks
             }
@@ -4835,9 +5476,9 @@ class ZunePlaybackService : MediaLibraryService() {
                 val title = album.title.trim().ifBlank { "Álbum" }
                 val artistName = album.subtitle.ifBlank { "Lanzamiento" }
                 val cover = album.artworkUri
-                cachedDeezerAlbumTitles[albumId] = title
-                cachedDeezerAlbumBrowseIds[albumId] = browseId
-                if (!cover.isNullOrBlank()) cachedDeezerAlbumCovers[albumId] = cover
+                cachedCatalogAlbumTitles[albumId] = title
+                cachedCatalogAlbumBrowseIds[albumId] = browseId
+                if (!cover.isNullOrBlank()) cachedCatalogAlbumCovers[albumId] = cover
                 items += TrackMediaMapper.buildBrowsableFolder(
                     mediaId = "$PREFIX_DZ_ALBUM_SLASH$albumId",
                     title = title,
@@ -4873,7 +5514,7 @@ class ZunePlaybackService : MediaLibraryService() {
         }
 
         // Grupo 2 — "Tendencias" (distintas a las primeras de Inicio)
-        val trendingTracks = enrichFavorites(loadDeezerExploreTrendingTracks())
+        val trendingTracks = enrichFavorites(loadExploreTrendingTracks())
         trendingTracks.forEach { track ->
             items += track.toMediaItem(
                 mediaIdOverride = "$PREFIX_DZ_EXPLORE_TRACK${encodeMediaSegment(track.id)}",
@@ -5285,8 +5926,6 @@ class ZunePlaybackService : MediaLibraryService() {
                 ?.value
                 ?.distinctBy { it.id }
                 .orEmpty()
-            val dzArtistId = DeezerCatalogIds.extractArtistId(followed.browseId)
-                ?: DeezerCatalogIds.extractArtistId(followed.artistId)
             val subtitle = when {
                 matchedTracks.size == 1 -> "Seguido · 1 pista"
                 matchedTracks.size > 1 -> "Seguido · ${matchedTracks.size} pistas"
@@ -5298,8 +5937,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 subtitle = subtitle,
                 artworkUri = followed.thumbnailUrl?.takeIf { it.isNotBlank() }
                     ?: matchedTracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
-                tracks = matchedTracks,
-                deezerArtistId = dzArtistId
+                tracks = matchedTracks
             )
         }
 
@@ -5343,7 +5981,6 @@ class ZunePlaybackService : MediaLibraryService() {
         val fetchedTracks = runCatching {
             repository.fetchArtistTopTracksForAuto(
                 artistName = existing.title,
-                preferredDeezerArtistId = existing.deezerArtistId,
                 limit = 20
             )
         }.getOrDefault(emptyList())
@@ -5784,6 +6421,14 @@ class ZunePlaybackService : MediaLibraryService() {
         const val COMMAND_TOGGLE_SHUFFLE = "com.example.zune.COMMAND_TOGGLE_SHUFFLE"
         const val COMMAND_CYCLE_REPEAT = "com.example.zune.COMMAND_CYCLE_REPEAT"
         const val COMMAND_SET_AUDIO_OUTPUT_DEVICE = "com.example.zune.COMMAND_SET_AUDIO_OUTPUT_DEVICE"
+        const val COMMAND_UPDATE_TRACK_METADATA = "com.example.zune.COMMAND_UPDATE_TRACK_METADATA"
+        const val EXTRA_META_TRACK_ID = "zune_meta_track_id"
+        const val EXTRA_META_TITLE = "zune_meta_title"
+        const val EXTRA_META_ARTIST = "zune_meta_artist"
+        const val EXTRA_META_ALBUM = "zune_meta_album"
+        const val EXTRA_META_ARTWORK_URI = "zune_meta_artwork_uri"
+        const val EXTRA_META_VIDEO_ID = "zune_meta_video_id"
+        const val EXTRA_META_DURATION_MS = "zune_meta_duration_ms"
         const val EXTRA_AUDIO_DEVICE_ID = "zune_audio_device_id"
         const val EXTRA_RESET_TO_DEFAULT = "zune_reset_audio_device"
 
@@ -5805,8 +6450,8 @@ class ZunePlaybackService : MediaLibraryService() {
         private const val MAX_SEARCH_RESULTS_CACHE = 16
         private const val MAX_TRACKS_BY_ID_CACHE = 400
         private const val MAX_CONTAINERS_CACHE = 48
-        private const val MAX_DEEZER_META_CACHE = 64
-        private const val MAX_DEEZER_TRACK_LIST_CACHE = 24
+        private const val MAX_CATALOG_META_CACHE = 64
+        private const val MAX_CATALOG_TRACK_LIST_CACHE = 24
         private const val MAX_GROUP_ENTRIES_CACHE = 48
         private const val ANDROID_AUTO_PACKAGE = "com.google.android.projection.gearhead"
 
@@ -5826,10 +6471,13 @@ class ZunePlaybackService : MediaLibraryService() {
 
         private const val MIN_AUDIO_BUFFER_MS = 30_000
         private const val MAX_AUDIO_BUFFER_MS = 90_000
-        private const val BUFFER_FOR_PLAYBACK_MS = 1_500
-        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_500
+        private const val BUFFER_FOR_PLAYBACK_MS = 1_000
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_500
         private const val BACK_BUFFER_MS = 15_000
         private const val SECONDARY_POST_START_DELAY_MS = 250L
+        private const val TRACK_START_THRESHOLD_MS = 2_000L
+        private const val OFFLINE_BUFFER_WATCH_INTERVAL_MS = 150L
+        private const val OFFLINE_STARVED_MARGIN_MS = 400L
 
         private const val MAX_CROSSFADE_SECONDS = 12
         private const val CROSSFADE_TICK_MS = 50L

@@ -40,12 +40,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -109,7 +112,14 @@ fun SearchScreen(
     query: String,
     selectedFilter: SearchSourceFilter,
     isSearching: Boolean,
+    isLoadingSecondary: Boolean = false,
     hasSearchError: Boolean = false,
+    isShowingSuggestions: Boolean = false,
+    isLoadingSuggestions: Boolean = false,
+    hasSuggestionsError: Boolean = false,
+    textSuggestions: List<String> = emptyList(),
+    suggestedSong: Track? = null,
+    suggestedArtists: List<SearchArtistResult> = emptyList(),
     songResults: List<Track>,
     remotePlaylistResults: List<MoodPlaylistItem>,
     localPlaylistResults: List<HybridPlaylist>,
@@ -122,6 +132,8 @@ fun SearchScreen(
     playlists: List<HybridPlaylist> = emptyList(),
     statusMessage: String? = null,
     onQueryChange: (String) -> Unit,
+    onSubmitSearch: (String) -> Unit = { onQueryChange(it) },
+    onRetrySuggestions: () -> Unit = {},
     onRetrySearch: () -> Unit = {},
     onSelectFilter: (SearchSourceFilter) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
@@ -166,7 +178,7 @@ fun SearchScreen(
                 ?.trim()
             if (!spokenText.isNullOrEmpty()) {
                 keyboardController?.hide()
-                onQueryChange(spokenText)
+                onSubmitSearch(spokenText)
             } else {
                 coroutineScope.launch {
                     snackbarHostState.showSnackbar(voiceNoMatchMessage)
@@ -302,25 +314,30 @@ fun SearchScreen(
                         ZuneGradientSearchBar(
                             query = query,
                             onQueryChange = onQueryChange,
-                            onSearchSubmit = { keyboardController?.hide() },
+                            onSearchSubmit = {
+                                keyboardController?.hide()
+                                onSubmitSearch(query)
+                            },
                             onVoiceSearchClick = launchVoiceSearch,
                             focusRequester = focusRequester
                         )
                     }
 
                     // 4 Categorías funcionales: Canciones | Playlists | Artistas | Local
-                    SearchCategoryChipBar(
-                        selectedFilter = selectedFilter,
-                        hasActiveQuery = query.isNotBlank(),
-                        songsCount = songResults.size,
-                        playlistsCount = totalPlaylistMatches,
-                        artistsCount = artistResults.size,
-                        localCount = localTrackResults.size,
-                        onSelectFilter = { nextFilter ->
-                            keyboardController?.hide()
-                            onSelectFilter(nextFilter)
-                        }
-                    )
+                    if (!(query.isNotBlank() && isShowingSuggestions && !isOfflineMode)) {
+                        SearchCategoryChipBar(
+                            selectedFilter = selectedFilter,
+                            hasActiveQuery = query.isNotBlank(),
+                            songsCount = songResults.size,
+                            playlistsCount = totalPlaylistMatches,
+                            artistsCount = artistResults.size,
+                            localCount = localTrackResults.size,
+                            onSelectFilter = { nextFilter ->
+                                keyboardController?.hide()
+                                onSelectFilter(nextFilter)
+                            }
+                        )
+                    }
                 }
 
                 HorizontalDivider(
@@ -334,7 +351,43 @@ fun SearchScreen(
                         quickSuggestions = quickSuggestions,
                         isOfflineMode = isOfflineMode,
                         selectedFilter = selectedFilter,
-                        onSelectSuggestion = { term -> onQueryChange(term) },
+                        onSelectSuggestion = { term ->
+                            keyboardController?.hide()
+                            onSubmitSearch(term)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                } else if (isShowingSuggestions && !isOfflineMode) {
+                    SearchLiveSuggestionsPanel(
+                        isLoading = isLoadingSuggestions,
+                        hasError = hasSuggestionsError,
+                        textSuggestions = textSuggestions,
+                        suggestedSong = suggestedSong,
+                        suggestedArtists = suggestedArtists,
+                        activeTrackId = activeTrackId,
+                        isPlaying = isPlaying,
+                        onSelectSuggestion = { suggestion ->
+                            keyboardController?.hide()
+                            onSubmitSearch(suggestion)
+                        },
+                        onCompleteSuggestion = { suggestion ->
+                            onQueryChange(suggestion)
+                        },
+                        onPlaySuggestedSong = { song ->
+                            keyboardController?.hide()
+                            onPlayTrack(song, listOf(song))
+                        },
+                        onOpenArtist = { artist ->
+                            keyboardController?.hide()
+                            onOpenArtist(artist)
+                        },
+                        onEnqueueTrack = onEnqueueTrack,
+                        onAddToPlaylist = { pendingTrackForPlaylist = it },
+                        onDownloadOffline = onDownloadOffline,
+                        onToggleFavorite = onToggleFavorite,
+                        onRetry = onRetrySuggestions,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -348,6 +401,7 @@ fun SearchScreen(
                                 hasSearchError = hasSearchError,
                                 isOfflineMode = isOfflineMode,
                                 songResults = songResults,
+                                localTrackResults = localTrackResults,
                                 activeTrackId = activeTrackId,
                                 isPlaying = isPlaying,
                                 playWhenReady = playWhenReady,
@@ -370,7 +424,7 @@ fun SearchScreen(
                         SearchSourceFilter.PLAYLISTS -> {
                             SearchPlaylistsTabContent(
                                 query = query,
-                                isSearching = isSearching,
+                                isSearching = isSearching || isLoadingSecondary,
                                 hasSearchError = hasSearchError,
                                 localPlaylists = localPlaylistResults,
                                 remotePlaylists = remotePlaylistResults,
@@ -398,7 +452,7 @@ fun SearchScreen(
                         SearchSourceFilter.ARTISTS -> {
                             SearchArtistsTabContent(
                                 query = query,
-                                isSearching = isSearching,
+                                isSearching = isSearching || isLoadingSecondary,
                                 hasSearchError = hasSearchError,
                                 artists = artistResults,
                                 onOpenArtist = { artist ->
@@ -537,6 +591,7 @@ private fun ZuneGradientSearchBar(
         if (query.isNotEmpty()) {
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(36.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = { onQueryChange("") })
@@ -739,12 +794,165 @@ private fun SearchEmptySuggestionsPane(
 }
 
 @Composable
+private fun SearchLiveSuggestionsPanel(
+    isLoading: Boolean,
+    hasError: Boolean,
+    textSuggestions: List<String>,
+    suggestedSong: Track?,
+    suggestedArtists: List<SearchArtistResult>,
+    activeTrackId: String?,
+    isPlaying: Boolean,
+    onSelectSuggestion: (String) -> Unit,
+    onCompleteSuggestion: (String) -> Unit,
+    onPlaySuggestedSong: (Track) -> Unit,
+    onOpenArtist: (SearchArtistResult) -> Unit,
+    onEnqueueTrack: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onDownloadOffline: (Track) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val zuneColors = ZuneTheme.colors
+    val hasAnyContent = textSuggestions.isNotEmpty() || suggestedSong != null || suggestedArtists.isNotEmpty()
+
+    when {
+        isLoading && !hasAnyContent -> {
+            SearchCategoryLoadingIndicator(modifier)
+        }
+
+        hasError && !hasAnyContent -> {
+            SearchCategoryEmptyMessage(
+                message = stringResource(R.string.search_suggestions_error),
+                onRetry = onRetry,
+                modifier = modifier
+            )
+        }
+
+        else -> {
+            LazyColumn(
+                modifier = modifier.testTag("search_live_suggestions_list"),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                itemsIndexed(
+                    items = textSuggestions.take(4),
+                    key = { index, term -> "suggest_text_${index}_${term.lowercase(Locale.ROOT)}" },
+                    contentType = { _, _ -> "search_suggestion_text" }
+                ) { index, suggestion ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(role = Role.Button, onClick = { onSelectSuggestion(suggestion) })
+                            .padding(start = 12.dp, end = 2.dp)
+                            .testTag("search_suggestion_item_$index"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = zuneColors.mutedMeta,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = suggestion,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { onCompleteSuggestion(suggestion) },
+                            modifier = Modifier.testTag("search_suggestion_complete_$index")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NorthWest,
+                                contentDescription = stringResource(R.string.content_desc_autocomplete_suggestion),
+                                tint = zuneColors.mutedMeta,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (textSuggestions.isNotEmpty() && (suggestedSong != null || suggestedArtists.isNotEmpty())) {
+                    item(key = "suggestions_divider", contentType = "divider") {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            thickness = 0.75.dp,
+                            color = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.7f else 0.6f)
+                        )
+                    }
+                }
+
+                suggestedSong?.let { song ->
+                    item(key = "suggest_song_header", contentType = "section_header") {
+                        SearchSectionLabel(
+                            text = stringResource(R.string.search_suggestions_top_song),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    item(key = "suggest_top_song_${song.id}", contentType = "search_song_row") {
+                        val isCurrent = song.id == activeTrackId
+                        SearchResultRow(
+                            track = song,
+                            index = 0,
+                            isActive = isCurrent,
+                            isPlaying = isCurrent && isPlaying,
+                            onPlay = { onPlaySuggestedSong(song) },
+                            onEnqueue = { onEnqueueTrack(song) },
+                            onAddToPlaylist = { onAddToPlaylist(song) },
+                            onDownloadOffline = if (song.isRemote) {
+                                { onDownloadOffline(song) }
+                            } else null,
+                            onToggleFavorite = { onToggleFavorite(song.id) }
+                        )
+                    }
+                }
+
+                if (suggestedArtists.isNotEmpty()) {
+                    item(key = "suggest_artists_header", contentType = "section_header") {
+                        SearchSectionLabel(
+                            text = stringResource(R.string.search_suggestions_artists),
+                            modifier = Modifier.padding(
+                                start = 10.dp,
+                                end = 10.dp,
+                                top = if (suggestedSong != null) 12.dp else 4.dp,
+                                bottom = 4.dp
+                            )
+                        )
+                    }
+                    itemsIndexed(
+                        items = suggestedArtists.take(2),
+                        key = { index, artist -> "suggest_artist_${index}_${artist.browseId}" },
+                        contentType = { _, _ -> "search_artist_row" }
+                    ) { index, artist ->
+                        SearchArtistRow(
+                            artist = artist,
+                            index = index,
+                            onClick = { onOpenArtist(artist) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SearchSongsTabContent(
     query: String,
     isSearching: Boolean,
     hasSearchError: Boolean = false,
     isOfflineMode: Boolean,
     songResults: List<Track>,
+    localTrackResults: List<Track> = emptyList(),
     activeTrackId: String?,
     isPlaying: Boolean,
     playWhenReady: Boolean = isPlaying,
@@ -794,11 +1002,11 @@ private fun SearchSongsTabContent(
             }
         }
 
-        isSearching && songResults.isEmpty() -> {
+        isSearching && songResults.isEmpty() && localTrackResults.isEmpty() -> {
             SearchCategoryLoadingIndicator(modifier)
         }
 
-        songResults.isEmpty() -> {
+        songResults.isEmpty() && localTrackResults.isEmpty() -> {
             SearchCategoryEmptyMessage(
                 message = if (hasSearchError) {
                     stringResource(R.string.search_empty_failed)
@@ -811,57 +1019,122 @@ private fun SearchSongsTabContent(
         }
 
         else -> {
-            val topResult = songResults.first()
-            val secondaryResults = remember(songResults) { songResults.drop(1) }
+            val topResult = songResults.firstOrNull()
+            val secondaryResults = remember(songResults) {
+                if (songResults.size > 1) songResults.drop(1) else emptyList()
+            }
             val keyedSecondaryResults = remember(secondaryResults) {
                 secondaryResults.withOccurrenceKeys("song") { it.id }
             }
+            val keyedLocalResults = remember(localTrackResults) {
+                localTrackResults.withOccurrenceKeys("song_local_sec") { it.id }
+            }
 
             Column(modifier = modifier) {
-                Text(
-                    text = stringResource(R.string.search_results_count, songResults.size),
-                    fontFamily = ZuneMonoFontFamily,
-                    fontSize = 12.sp,
-                    color = zuneColors.mutedMeta,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                )
+                if (songResults.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.search_results_count, songResults.size),
+                        fontFamily = ZuneMonoFontFamily,
+                        fontSize = 12.sp,
+                        color = zuneColors.mutedMeta,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                    )
+                }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    item(key = "top_result_${topResult.id}", contentType = "search_top_result") {
-                        val isTopCurrent = topResult.id == activeTrackId
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.search_top_result).uppercase(),
-                                fontFamily = ZuneBodyFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp,
-                                letterSpacing = 0.9.sp,
-                                color = zuneColors.mutedMeta,
-                                modifier = Modifier.padding(horizontal = 2.dp)
-                            )
+                    if (songResults.isEmpty() && isSearching) {
+                        item(key = "ytm_songs_loading", contentType = "loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 20.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    strokeWidth = 2.4.dp,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    } else if (songResults.isEmpty() && hasSearchError) {
+                        item(key = "ytm_songs_retry", contentType = "retry_banner") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.search_empty_failed),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontSize = 14.sp,
+                                    color = zuneColors.mutedMeta
+                                )
+                                Surface(
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onRetrySearch)
+                                        .testTag("search_retry_button"),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 22.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.search_retry),
+                                            fontFamily = ZuneBodyFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
-                            TopSearchResultCard(
-                                track = topResult,
-                                isActive = isTopCurrent,
-                                isPlaying = isTopCurrent && isPlaying,
-                                playWhenReady = isTopCurrent && playWhenReady,
-                                onPlay = { onPlayTrack(topResult, songResults) },
-                                onEnqueue = { onEnqueueTrack(topResult) },
-                                onAddToPlaylist = { onAddToPlaylist(topResult) },
-                                onDownloadOffline = if (topResult.isRemote) {
-                                    { onDownloadOffline(topResult) }
-                                } else null,
-                                onToggleFavorite = { onToggleFavorite(topResult.id) }
-                            )
+                    if (topResult != null) {
+                        item(key = "top_result_${topResult.id}", contentType = "search_top_result") {
+                            val isTopCurrent = topResult.id == activeTrackId
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.search_top_result).uppercase(),
+                                    fontFamily = ZuneBodyFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    letterSpacing = 0.9.sp,
+                                    color = zuneColors.mutedMeta,
+                                    modifier = Modifier.padding(horizontal = 2.dp)
+                                )
+
+                                TopSearchResultCard(
+                                    track = topResult,
+                                    isActive = isTopCurrent,
+                                    isPlaying = isTopCurrent && isPlaying,
+                                    playWhenReady = isTopCurrent && playWhenReady,
+                                    onPlay = { onPlayTrack(topResult, songResults) },
+                                    onEnqueue = { onEnqueueTrack(topResult) },
+                                    onAddToPlaylist = { onAddToPlaylist(topResult) },
+                                    onDownloadOffline = if (topResult.isRemote) {
+                                        { onDownloadOffline(topResult) }
+                                    } else null,
+                                    onToggleFavorite = { onToggleFavorite(topResult.id) }
+                                )
+                            }
                         }
                     }
 
@@ -894,6 +1167,40 @@ private fun SearchSongsTabContent(
                             } else null,
                             onToggleFavorite = { onToggleFavorite(track.id) }
                         )
+                    }
+
+                    // Resultados locales en sección aparte, nunca como Resultado principal.
+                    if (localTrackResults.isNotEmpty()) {
+                        item(key = "section_local_matches", contentType = "section_header") {
+                            SearchSectionLabel(
+                                text = stringResource(R.string.search_section_local_results),
+                                modifier = Modifier.padding(
+                                    start = 6.dp,
+                                    end = 6.dp,
+                                    top = if (songResults.isNotEmpty()) 14.dp else 4.dp,
+                                    bottom = 2.dp
+                                )
+                            )
+                        }
+                        itemsIndexed(
+                            items = keyedLocalResults,
+                            key = { _, entry -> entry.key },
+                            contentType = { _, _ -> "search_local_track_row" }
+                        ) { index, entry ->
+                            val track = entry.item
+                            val isCurrent = track.id == activeTrackId
+                            SearchResultRow(
+                                track = track,
+                                index = index,
+                                isActive = isCurrent,
+                                isPlaying = isCurrent && isPlaying,
+                                onPlay = { onPlayTrack(track, localTrackResults) },
+                                onEnqueue = { onEnqueueTrack(track) },
+                                onAddToPlaylist = { onAddToPlaylist(track) },
+                                onDownloadOffline = null,
+                                onToggleFavorite = { onToggleFavorite(track.id) }
+                            )
+                        }
                     }
                 }
             }

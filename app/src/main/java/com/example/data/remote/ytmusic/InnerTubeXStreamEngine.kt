@@ -112,15 +112,15 @@ class InnerTubeXStreamEngine @Inject constructor(
     }
 
     /**
-     * Cliente OkHttp dedicado a búsquedas interactivas: comparte pool de conexiones y limita
-     * cada petición HTTP a 8 s con cancelación real al cambiar de consulta o agotar el tiempo.
+     * Cliente OkHttp dedicado a búsquedas interactivas y sugerencias: comparte pool de conexiones
+     * y limita cada petición HTTP a 4 s con cancelación real al cambiar de consulta.
      */
     private val searchOkHttpClient: OkHttpClient by lazy {
         sharedOkHttpClient.newBuilder()
-            .connectTimeout(6_000L, TimeUnit.MILLISECONDS)
-            .readTimeout(7_500L, TimeUnit.MILLISECONDS)
-            .writeTimeout(6_000L, TimeUnit.MILLISECONDS)
-            .callTimeout(8_000L, TimeUnit.MILLISECONDS)
+            .connectTimeout(3_500L, TimeUnit.MILLISECONDS)
+            .readTimeout(4_000L, TimeUnit.MILLISECONDS)
+            .writeTimeout(3_500L, TimeUnit.MILLISECONDS)
+            .callTimeout(4_000L, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -894,7 +894,8 @@ class InnerTubeXStreamEngine @Inject constructor(
      */
     suspend fun searchOfficialSongs(
         query: String,
-        limit: Int = 20
+        limit: Int = 20,
+        preserveOriginalOrderOnLyricsMatch: Boolean = false
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
         val cleanedQuery = query.trim()
         if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
@@ -938,13 +939,210 @@ class InnerTubeXStreamEngine @Inject constructor(
                 query = cleanedQuery,
                 strictSongsCandidates = strictSongs,
                 topResultCandidates = topResults,
-                limit = limit
+                limit = limit,
+                preserveOriginalOrderOnLyricsMatch = preserveOriginalOrderOnLyricsMatch
             )
             if (merged.isEmpty() && lastError != null) {
                 Result.failure(lastError!!)
             } else {
                 Result.success(merged)
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
+    }
+
+    /**
+     * Búsqueda progresiva de canciones oficiales: emite resultados vía [onPartialResult] en cuanto
+     * llega la primera respuesta (general con "Resultado principal" o filtro de canciones), y al
+     * llegar la segunda agrega las nuevas sin reordenar lo que ya se muestra.
+     */
+    suspend fun searchOfficialSongsProgressive(
+        query: String,
+        limit: Int = 24,
+        onPartialResult: (List<Track>) -> Unit
+    ): Result<List<Track>> = withContext(Dispatchers.IO) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
+
+        try {
+            val emitLock = Any()
+            var emittedTracks: List<Track> = emptyList()
+            val emittedIds = HashSet<String>(limit)
+            var lastError: Throwable? = null
+
+            fun publishIncremental(candidates: List<Track>) {
+                if (candidates.isEmpty()) return
+                val updated = synchronized(emitLock) {
+                    var changed = false
+                    val nextList = ArrayList<Track>(emittedTracks.size + candidates.size)
+                    nextList.addAll(emittedTracks)
+                    for (track in candidates) {
+                        if (nextList.size >= limit) break
+                        if (emittedIds.add(track.id)) {
+                            nextList.add(track)
+                            changed = true
+                        }
+                    }
+                    if (!changed) null else nextList.also { emittedTracks = it }
+                }
+                if (updated != null) {
+                    onPartialResult(updated)
+                }
+            }
+
+            val (strictSongs, topResults) = coroutineScope {
+                val strictDeferred = async {
+                    val primary = executeSearchWithFallbackCancellable(
+                        query = cleanedQuery,
+                        params = SEARCH_PARAMS_SONGS,
+                        isStrictSongsFilter = true
+                    )
+                    val resolved = if (primary.isNotEmpty()) {
+                        primary
+                    } else {
+                        executeSearchWithFallbackCancellable(
+                            query = cleanedQuery,
+                            params = SEARCH_PARAMS_SONGS_ALT,
+                            isStrictSongsFilter = true
+                        )
+                    }
+                    if (resolved.isNotEmpty()) {
+                        val merged = InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
+                            query = cleanedQuery,
+                            strictSongsCandidates = resolved,
+                            topResultCandidates = emptyList(),
+                            limit = limit,
+                            preserveOriginalOrderOnLyricsMatch = true
+                        )
+                        publishIncremental(merged)
+                    }
+                    resolved
+                }
+                val topResultDeferred = async {
+                    val resolved = executeSearchWithFallbackCancellable(
+                        query = cleanedQuery,
+                        params = null,
+                        isStrictSongsFilter = false
+                    )
+                    if (resolved.isNotEmpty()) {
+                        val merged = InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
+                            query = cleanedQuery,
+                            strictSongsCandidates = emptyList(),
+                            topResultCandidates = resolved,
+                            limit = limit,
+                            preserveOriginalOrderOnLyricsMatch = true
+                        )
+                        publishIncremental(merged)
+                    }
+                    resolved
+                }
+                val strictRes = runCatching { strictDeferred.await() }
+                    .onFailure { if (it is CancellationException) throw it; lastError = it }
+                    .getOrDefault(emptyList())
+                val topRes = runCatching { topResultDeferred.await() }
+                    .onFailure { if (it is CancellationException) throw it; lastError = lastError ?: it }
+                    .getOrDefault(emptyList())
+                strictRes to topRes
+            }
+
+            val finalMerged = synchronized(emitLock) { emittedTracks }.ifEmpty {
+                InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
+                    query = cleanedQuery,
+                    strictSongsCandidates = strictSongs,
+                    topResultCandidates = topResults,
+                    limit = limit,
+                    preserveOriginalOrderOnLyricsMatch = true
+                )
+            }
+            if (finalMerged.isEmpty() && lastError != null) {
+                Result.failure(lastError!!)
+            } else {
+                Result.success(finalMerged)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
+    }
+
+    /**
+     * Consulta sugerencias en vivo en YouTube Music (`music/get_search_suggestions`) de forma
+     * anónima y cancelable: hasta 4 textos, la mejor canción y hasta 2 artistas.
+     */
+    suspend fun fetchSearchSuggestions(
+        input: String
+    ): Result<SearchSuggestionsResult> = withContext(Dispatchers.IO) {
+        val cleanedInput = input.trim()
+        if (cleanedInput.isEmpty()) return@withContext Result.success(SearchSuggestionsResult())
+
+        try {
+            val (hl, gl) = resolveWebRemixLocale()
+            val payloadJson = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", WEB_REMIX_CLIENT_NAME)
+                        put("clientVersion", WEB_REMIX_CLIENT_VERSION)
+                        put("hl", hl)
+                        put("gl", gl)
+                    }
+                }
+                put("input", cleanedInput)
+            }.toString()
+
+            val request = buildWebRemixPostRequest(
+                url = YT_MUSIC_SEARCH_SUGGESTIONS_URL,
+                payloadJson = payloadJson,
+                hl = hl,
+                gl = gl,
+                authenticated = false
+            )
+
+            val bodyText = suspendCancellableCoroutine<String> { continuation ->
+                val call = searchOkHttpClient.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(e)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { res ->
+                            val text = try {
+                                res.body.string()
+                            } catch (e: Throwable) {
+                                if (continuation.isActive) continuation.resumeWithException(e)
+                                return
+                            }
+                            if (!continuation.isActive) return
+                            if (!res.isSuccessful) {
+                                continuation.resumeWithException(
+                                    InnerTubeBrowseHttpException(
+                                        statusCode = res.code,
+                                        operation = "get_search_suggestions($cleanedInput)",
+                                        authenticated = false
+                                    )
+                                )
+                                return
+                            }
+                            continuation.resume(text)
+                        }
+                    }
+                })
+            }
+
+            Result.success(
+                InnerTubeOfficialSearchParser.parseSearchSuggestionsResponse(
+                    rawJson = bodyText,
+                    maxTexts = 4,
+                    maxArtists = 2
+                )
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
@@ -1006,6 +1204,49 @@ class InnerTubeXStreamEngine @Inject constructor(
                 "ZuneStreamDiag",
                 "searchTracksSinglePass(strict=$strictSongsOnly) falló (${elapsedMs}ms): ${YouTubeMusicClient.summarizeStreamError(err)}"
             )
+        }
+    }
+
+    /**
+     * Consulta anónima (sin cuenta) a `youtubei/v1/search` con el filtro oficial de canciones
+     * `EgWKAQIIAWoKEAMQBBAJEAoQBQ==` (respaldo a `SEARCH_PARAMS_SONGS` si vuelve vacío) para
+     * enriquecer carátula cuadrada en alta resolución (`=w544-h544-l90-rj`) y metadatos oficiales.
+     */
+    suspend fun searchOfficialSongForEnrichment(
+        query: String,
+        limit: Int = 6
+    ): Result<List<Track>> = withContext(Dispatchers.IO) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
+        runCatching {
+            val primaryJson = executeWebRemixSearch(
+                query = cleanedQuery,
+                params = SEARCH_PARAMS_SONGS_ENRICH,
+                authenticated = false
+            )
+            var parsed = InnerTubeOfficialSearchParser.parseSearchResponse(
+                rawJson = primaryJson,
+                isStrictSongsFilter = true
+            )
+            if (parsed.isEmpty()) {
+                val fallbackJson = executeWebRemixSearch(
+                    query = cleanedQuery,
+                    params = SEARCH_PARAMS_SONGS,
+                    authenticated = false
+                )
+                parsed = InnerTubeOfficialSearchParser.parseSearchResponse(
+                    rawJson = fallbackJson,
+                    isStrictSongsFilter = true
+                )
+            }
+            InnerTubeOfficialSearchParser.mergeAndRankOfficialTracks(
+                query = cleanedQuery,
+                strictSongsCandidates = parsed,
+                topResultCandidates = emptyList(),
+                limit = limit
+            )
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
         }
     }
 
@@ -2111,6 +2352,20 @@ class InnerTubeXStreamEngine @Inject constructor(
         }
     }
 
+    /**
+     * Descarta todo `visitorData` y las cabeceras de streams cacheadas (conservando cookies de
+     * sesión autenticadas) para forzar enlaces completamente nuevos al recuperar la conexión.
+     */
+    fun invalidateVisitorDataAndAllHeaders() {
+        anonymousVisitorData = ""
+        syncedVisitorData = ""
+        runCatching { anonymousInnerTube.visitorData = null }
+        runCatching { innerTube.visitorData = null }
+        headersByUrlKey.clear()
+        headersByVideoId.clear()
+        urlKeysByVideoId.clear()
+    }
+
     private fun stripSessionAuthHeaders(headers: MutableMap<String, String>) {
         headers.keys.removeAll { key ->
             key.equals("Cookie", ignoreCase = true) ||
@@ -2495,6 +2750,7 @@ class InnerTubeXStreamEngine @Inject constructor(
         private const val YT_MUSIC_ORIGIN = "https://music.youtube.com"
         private const val YT_MUSIC_BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
         private const val YT_MUSIC_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+        private const val YT_MUSIC_SEARCH_SUGGESTIONS_URL = "https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false"
         private const val YT_MUSIC_NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
         private const val YT_MUSIC_SUBSCRIBE_URL = "https://music.youtube.com/youtubei/v1/subscription/subscribe?prettyPrint=false"
         private const val YT_MUSIC_UNSUBSCRIBE_URL = "https://music.youtube.com/youtubei/v1/subscription/unsubscribe?prettyPrint=false"
@@ -2502,6 +2758,7 @@ class InnerTubeXStreamEngine @Inject constructor(
         private const val YT_MUSIC_REMOVE_LIKE_URL = "https://music.youtube.com/youtubei/v1/like/removelike?prettyPrint=false"
         private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
         private const val SEARCH_PARAMS_SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
+        private const val SEARCH_PARAMS_SONGS_ENRICH = "EgWKAQIIAWoKEAMQBBAJEAoQBQ=="
         private const val SEARCH_PARAMS_SONGS_ALT = "EgWKAQIIAQ=="
         private const val SEARCH_PARAMS_PLAYLISTS = "EgWKAQIoAWoKEAkQBRAKEAMQBA=="
         private const val SEARCH_PARAMS_FEATURED_PLAYLISTS = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ="

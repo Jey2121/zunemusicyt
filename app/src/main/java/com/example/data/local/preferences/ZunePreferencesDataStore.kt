@@ -128,12 +128,6 @@ data class ZuneUserPreferences(
     val removedCollectionRemotePlaylistKeys: Set<String> = emptySet(),
     val removedCollectionSongIds: Set<String> = emptySet(),
     val downloadedPlaylistGroups: List<DownloadedPlaylistGroupPreference> = emptyList(),
-    // Estado legado de Deezer (desactivado por defecto; la fuente principal es YouTube Music)
-    val isDeezerConnected: Boolean = false,
-    val deezerUserId: String = "",
-    val deezerDisplayName: String = "",
-    val deezerAvatarUrl: String = "",
-    val deezerImportedPlaylistCount: Int = 0,
     // Personalización y apariencia
     val themeMode: ZuneThemeMode = ZuneThemeMode.AMOLED,
     val accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
@@ -366,11 +360,6 @@ class ZunePreferencesDataStore @Inject constructor(
                 removedCollectionRemotePlaylistKeys = prefs[Keys.REMOVED_COLLECTION_REMOTE_PLAYLIST_KEYS] ?: emptySet(),
                 removedCollectionSongIds = prefs[Keys.REMOVED_COLLECTION_SONG_IDS] ?: emptySet(),
                 downloadedPlaylistGroups = parsedDownloadedGroups,
-                isDeezerConnected = prefs[Keys.IS_DEEZER_CONNECTED] ?: false,
-                deezerUserId = prefs[Keys.DEEZER_USER_ID].orEmpty(),
-                deezerDisplayName = prefs[Keys.DEEZER_DISPLAY_NAME].orEmpty(),
-                deezerAvatarUrl = prefs[Keys.DEEZER_AVATAR_URL].orEmpty(),
-                deezerImportedPlaylistCount = (prefs[Keys.DEEZER_IMPORTED_PLAYLIST_COUNT] ?: 0).coerceAtLeast(0),
                 themeMode = themeMode,
                 accentColor = accentColor,
                 initialHomeTab = prefs[Keys.INITIAL_HOME_TAB].orEmpty().ifBlank { "MUSIC" },
@@ -512,43 +501,6 @@ class ZunePreferencesDataStore @Inject constructor(
     suspend fun setOfflineMode(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.IS_OFFLINE_MODE] = enabled
-        }
-    }
-
-    suspend fun connectDeezer(
-        userId: String = "",
-        displayName: String = "",
-        avatarUrl: String = "",
-        importedPlaylistCount: Int = 0
-    ) {
-        val cleanUserId = userId.trim().take(24)
-        val cleanName = displayName.trim().take(80)
-        val safeAvatar = avatarUrl.trim().takeIf { it.startsWith("https://") }.orEmpty()
-        dataStore.edit { prefs ->
-            prefs[Keys.IS_DEEZER_CONNECTED] = true
-            if (cleanUserId.isNotEmpty()) {
-                prefs[Keys.DEEZER_USER_ID] = cleanUserId
-            }
-            if (cleanName.isNotEmpty()) {
-                prefs[Keys.DEEZER_DISPLAY_NAME] = cleanName
-            }
-            if (safeAvatar.isNotEmpty()) {
-                prefs[Keys.DEEZER_AVATAR_URL] = safeAvatar
-            }
-            if (importedPlaylistCount > 0) {
-                val previous = (prefs[Keys.DEEZER_IMPORTED_PLAYLIST_COUNT] ?: 0).coerceAtLeast(0)
-                prefs[Keys.DEEZER_IMPORTED_PLAYLIST_COUNT] = previous + importedPlaylistCount
-            }
-        }
-    }
-
-    suspend fun disconnectDeezer() {
-        dataStore.edit { prefs ->
-            prefs[Keys.IS_DEEZER_CONNECTED] = false
-            prefs.remove(Keys.DEEZER_USER_ID)
-            prefs.remove(Keys.DEEZER_DISPLAY_NAME)
-            prefs.remove(Keys.DEEZER_AVATAR_URL)
-            prefs.remove(Keys.DEEZER_IMPORTED_PLAYLIST_COUNT)
         }
     }
 
@@ -939,11 +891,6 @@ class ZunePreferencesDataStore @Inject constructor(
         val REMOVED_COLLECTION_REMOTE_PLAYLIST_KEYS = stringSetPreferencesKey("removed_collection_remote_playlist_keys")
         val REMOVED_COLLECTION_SONG_IDS = stringSetPreferencesKey("removed_collection_song_ids")
         val DOWNLOADED_PLAYLIST_GROUPS_JSON = stringPreferencesKey("downloaded_playlist_groups_json")
-        val IS_DEEZER_CONNECTED = booleanPreferencesKey("is_deezer_connected")
-        val DEEZER_USER_ID = stringPreferencesKey("deezer_user_id")
-        val DEEZER_DISPLAY_NAME = stringPreferencesKey("deezer_display_name")
-        val DEEZER_AVATAR_URL = stringPreferencesKey("deezer_avatar_url")
-        val DEEZER_IMPORTED_PLAYLIST_COUNT = intPreferencesKey("deezer_imported_playlist_count")
         val CACHED_GLOBAL_HITS_JSON = stringPreferencesKey("cached_global_hits_json")
         val CACHED_GLOBAL_HITS_UPDATED_AT_MS = longPreferencesKey("cached_global_hits_updated_at_ms")
         val THEME_MODE = stringPreferencesKey("theme_mode")

@@ -41,11 +41,16 @@ class YouTubeMusicMetadataProvider @Inject constructor(
 
     override suspend fun searchTracks(
         query: String,
-        limit: Int
+        limit: Int,
+        preserveOriginalOrderOnLyricsMatch: Boolean
     ): Result<List<Track>> {
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) return Result.success(emptyList())
-        return youTubeMusicClient.searchTracks(query = cleanQuery, limit = limit)
+        return youTubeMusicClient.searchTracks(
+            query = cleanQuery,
+            limit = limit,
+            preserveOriginalOrderOnLyricsMatch = preserveOriginalOrderOnLyricsMatch
+        )
     }
 
     override suspend fun searchAlbums(
@@ -309,10 +314,8 @@ class YouTubeMusicMetadataProvider @Inject constructor(
     ): Track {
         if (!allowFallback) return track
         val missingArtwork = track.artworkUri.isNullOrBlank()
-        val missingAlbum = track.album.isBlank() ||
-            track.album.equals("Deezer", ignoreCase = true) ||
-            track.album.equals("YouTube Music", ignoreCase = true) ||
-            track.album.equals("Desconocido", ignoreCase = true)
+        val missingAlbum = com.example.domain.model.ArtistNameNormalizer
+            .cleanAlbumForSearch(track.album) == null
         val missingDuration = track.durationMs <= 0L
 
         if (!missingArtwork && !missingAlbum && !missingDuration) {

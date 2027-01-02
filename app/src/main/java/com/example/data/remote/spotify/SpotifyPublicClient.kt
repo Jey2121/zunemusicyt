@@ -295,8 +295,6 @@ class SpotifyPublicClient @Inject constructor(
                 ?: obj.stringField("albumName")
                 ?: ""
             val cleanAlbum = cleanMetadataText(rawAlbum)
-                .ifBlank { cleanMetadataText(playlistTitle) }
-                .ifBlank { "Spotify" }
 
             val durationMs = obj["duration"]?.asLongOrNull()?.coerceAtLeast(0L) ?: 0L
             val rawTrackUriId = obj.stringField("uri")
@@ -307,8 +305,9 @@ class SpotifyPublicClient @Inject constructor(
                 ?: "${playlistId}_$index"
             val prefixedTrackId = SpotifyCatalogIds.trackId(rawTrackUriId ?: fallbackId)
 
-            val trackArtwork = extractBestCoverArtUrl(obj)
-                ?: playlistCoverUrl
+            // La portada de Spotify pertenece únicamente a la playlist; cada canción inicia sin
+            // carátula para que YouTube Music la complete con su arte individual oficial.
+            val trackArtwork: String? = null
 
             result.add(
                 Track(

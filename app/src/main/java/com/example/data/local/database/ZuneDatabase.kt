@@ -179,7 +179,79 @@ interface PlaylistDao {
         "SELECT * FROM playlists WHERE sourceBrowseId LIKE 'dz\\_%' ESCAPE '\\' " +
             "OR id IN (SELECT DISTINCT playlistId FROM playlist_tracks WHERE trackId LIKE 'dz:%')"
     )
-    suspend fun getLegacyDeezerPlaylistsOnce(): List<PlaylistWithTracks>
+    suspend fun getLegacyCatalogPlaylistsOnce(): List<PlaylistWithTracks>
+
+    @Transaction
+    @Query(
+        "SELECT * FROM playlists WHERE sourceBrowseId LIKE 'sp\\_playlist:%' ESCAPE '\\' " +
+            "AND id IN (" +
+            "SELECT DISTINCT playlistId FROM playlist_tracks " +
+            "WHERE trackId LIKE 'sp\\_%' ESCAPE '\\' AND (videoId IS NULL OR videoId = '')" +
+            ") ORDER BY updatedAtEpochMs DESC LIMIT 5"
+    )
+    suspend fun getSpotifyPlaylistsWithMissingVideoIdOnce(): List<PlaylistWithTracks>
+
+    @Transaction
+    @Query(
+        "SELECT * FROM playlists WHERE sourceBrowseId LIKE 'sp\\_playlist:%' ESCAPE '\\' " +
+            "AND id IN (" +
+            "SELECT DISTINCT playlistId FROM playlist_tracks " +
+            "WHERE trackId LIKE 'sp\\_%' ESCAPE '\\' " +
+            "AND (videoId IS NULL OR videoId = '' OR artworkUri IS NULL OR artworkUri = '')" +
+            ") ORDER BY updatedAtEpochMs DESC LIMIT 5"
+    )
+    suspend fun getSpotifyPlaylistsNeedingEnrichmentOnce(): List<PlaylistWithTracks>
+
+    @Query("SELECT * FROM playlist_tracks WHERE trackId = :trackId")
+    suspend fun getEntriesByTrackId(trackId: String): List<PlaylistTrackEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId)")
+    suspend fun hasTrackInPlaylist(playlistId: Long, trackId: String): Boolean
+
+    @Query("DELETE FROM playlist_tracks WHERE entryId = :entryId")
+    suspend fun deleteEntryById(entryId: Long)
+
+    @Transaction
+    suspend fun migrateTrackIdToYouTube(
+        oldTrackId: String,
+        newTrackId: String,
+        videoId: String,
+        album: String,
+        durationMs: Long,
+        artworkUri: String?
+    ): Int {
+        if (oldTrackId == newTrackId || videoId.isBlank()) return 0
+        val entries = getEntriesByTrackId(oldTrackId)
+        var migratedCount = 0
+        for (entry in entries) {
+            val alreadyPresent = hasTrackInPlaylist(entry.playlistId, newTrackId)
+            if (!alreadyPresent) {
+                val safeAlbum = album.takeIf { it.isNotBlank() } ?: entry.album
+                val safeDuration = if (durationMs > 0L) durationMs else entry.durationMs
+                val safeArtwork = artworkUri?.takeIf { it.isNotBlank() } ?: entry.artworkUri
+                val insertedId = insertPlaylistTrack(
+                    entry.copy(
+                        entryId = 0L,
+                        trackId = newTrackId,
+                        title = entry.title,
+                        artist = entry.artist,
+                        album = safeAlbum,
+                        durationMs = safeDuration,
+                        source = "YOUTUBE_MUSIC",
+                        mediaUri = "zune-ytm://$videoId",
+                        artworkUri = safeArtwork,
+                        videoId = videoId
+                    )
+                )
+                if (insertedId <= 0L && !hasTrackInPlaylist(entry.playlistId, newTrackId)) {
+                    continue
+                }
+            }
+            deleteEntryById(entry.entryId)
+            migratedCount++
+        }
+        return migratedCount
+    }
 
     @Query(
         "UPDATE playlist_tracks SET " +
@@ -191,6 +263,26 @@ interface PlaylistDao {
     )
     suspend fun updateTrackMetadataInPlace(
         trackId: String,
+        album: String,
+        durationMs: Long,
+        artworkUri: String?,
+        videoId: String?
+    )
+
+    @Query(
+        "UPDATE playlist_tracks SET " +
+            "title = CASE WHEN :title != '' THEN :title ELSE title END, " +
+            "artist = CASE WHEN :artist != '' THEN :artist ELSE artist END, " +
+            "album = CASE WHEN :album != '' THEN :album ELSE album END, " +
+            "durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END, " +
+            "artworkUri = CASE WHEN (:artworkUri IS NOT NULL AND :artworkUri != '') THEN :artworkUri ELSE artworkUri END, " +
+            "videoId = CASE WHEN (:videoId IS NOT NULL AND :videoId != '') THEN :videoId ELSE videoId END " +
+            "WHERE trackId = :trackId"
+    )
+    suspend fun updateEnrichedSpotifyTrackMetadata(
+        trackId: String,
+        title: String,
+        artist: String,
         album: String,
         durationMs: Long,
         artworkUri: String?,
@@ -256,7 +348,60 @@ interface HistoryDao {
     suspend fun trimHistory(keepCount: Int = 60)
 
     @Query("SELECT * FROM recently_played_history WHERE trackId LIKE 'dz:%' ORDER BY isFavorite DESC, playedAtEpochMs DESC")
-    suspend fun getLegacyDeezerTracksOnce(): List<RecentlyPlayedEntity>
+    suspend fun getLegacyCatalogTracksOnce(): List<RecentlyPlayedEntity>
+
+    @Query("DELETE FROM recently_played_history WHERE trackId = :trackId")
+    suspend fun deleteById(trackId: String)
+
+    @Transaction
+    suspend fun migrateTrackIdToYouTube(
+        oldTrackId: String,
+        newTrackId: String,
+        videoId: String,
+        album: String,
+        durationMs: Long,
+        artworkUri: String?
+    ): Boolean {
+        if (oldTrackId == newTrackId || videoId.isBlank()) return false
+        val legacy = getById(oldTrackId) ?: return false
+        val existingTarget = getById(newTrackId)
+        val mergedFavorite = legacy.isFavorite || (existingTarget?.isFavorite == true)
+        val mergedLikedAt = maxOf(legacy.likedAtEpochMs, existingTarget?.likedAtEpochMs ?: 0L)
+        val mergedPlayedAt = maxOf(legacy.playedAtEpochMs, existingTarget?.playedAtEpochMs ?: 0L)
+        val safeAlbum = album.takeIf { it.isNotBlank() }
+            ?: existingTarget?.album?.takeIf { it.isNotBlank() }
+            ?: legacy.album
+        val safeDuration = when {
+            durationMs > 0L -> durationMs
+            (existingTarget?.durationMs ?: 0L) > 0L -> existingTarget!!.durationMs
+            else -> legacy.durationMs
+        }
+        val safeArtwork = artworkUri?.takeIf { it.isNotBlank() }
+            ?: existingTarget?.artworkUri?.takeIf { it.isNotBlank() }
+            ?: legacy.artworkUri
+
+        upsertRecentlyPlayed(
+            legacy.copy(
+                trackId = newTrackId,
+                title = legacy.title.ifBlank { existingTarget?.title.orEmpty() },
+                artist = legacy.artist.ifBlank { existingTarget?.artist.orEmpty() },
+                album = safeAlbum,
+                durationMs = safeDuration,
+                source = "YOUTUBE_MUSIC",
+                mediaUri = "zune-ytm://$videoId",
+                artworkUri = safeArtwork,
+                videoId = videoId,
+                isFavorite = mergedFavorite,
+                playedAtEpochMs = mergedPlayedAt,
+                likedAtEpochMs = if (mergedFavorite) mergedLikedAt.takeIf { it > 0L } ?: mergedPlayedAt else 0L
+            )
+        )
+        if (getById(newTrackId) != null) {
+            deleteById(oldTrackId)
+            return true
+        }
+        return false
+    }
 
     @Query(
         "UPDATE recently_played_history SET " +
@@ -268,6 +413,26 @@ interface HistoryDao {
     )
     suspend fun updateTrackMetadataInPlace(
         trackId: String,
+        album: String,
+        durationMs: Long,
+        artworkUri: String?,
+        videoId: String?
+    )
+
+    @Query(
+        "UPDATE recently_played_history SET " +
+            "title = CASE WHEN :title != '' THEN :title ELSE title END, " +
+            "artist = CASE WHEN :artist != '' THEN :artist ELSE artist END, " +
+            "album = CASE WHEN :album != '' THEN :album ELSE album END, " +
+            "durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END, " +
+            "artworkUri = CASE WHEN (:artworkUri IS NOT NULL AND :artworkUri != '') THEN :artworkUri ELSE artworkUri END, " +
+            "videoId = CASE WHEN (:videoId IS NOT NULL AND :videoId != '') THEN :videoId ELSE videoId END " +
+            "WHERE trackId = :trackId"
+    )
+    suspend fun updateEnrichedSpotifyTrackMetadata(
+        trackId: String,
+        title: String,
+        artist: String,
         album: String,
         durationMs: Long,
         artworkUri: String?,
@@ -373,7 +538,10 @@ interface FollowedArtistDao {
         "SELECT * FROM followed_artists WHERE " +
             "artistId LIKE 'dz\\_artist:%' ESCAPE '\\' OR browseId LIKE 'dz\\_artist:%' ESCAPE '\\'"
     )
-    suspend fun getLegacyDeezerArtistsOnce(): List<FollowedArtistEntity>
+    suspend fun getLegacyCatalogArtistsOnce(): List<FollowedArtistEntity>
+
+    @Query("SELECT * FROM followed_artists WHERE accountKey = :accountKey AND artistId = :artistId LIMIT 1")
+    suspend fun getArtistOnce(accountKey: String, artistId: String): FollowedArtistEntity?
 
     @Query(
         "UPDATE followed_artists SET " +
@@ -387,6 +555,34 @@ interface FollowedArtistDao {
         browseId: String?,
         thumbnailUrl: String?
     )
+
+    @Transaction
+    suspend fun migrateLegacyArtistToYouTube(
+        accountKey: String,
+        oldArtistId: String,
+        newBrowseId: String,
+        thumbnailUrl: String?
+    ) {
+        if (newBrowseId.isBlank()) return
+        val existing = getArtistOnce(accountKey, oldArtistId) ?: return
+        val targetAlreadyExists = oldArtistId != newBrowseId && getArtistOnce(accountKey, newBrowseId) != null
+        val safeThumb = thumbnailUrl?.takeIf { it.isNotBlank() } ?: existing.thumbnailUrl
+        if (targetAlreadyExists) {
+            updateArtistMetadataInPlace(accountKey, newBrowseId, newBrowseId, safeThumb)
+            delete(oldArtistId, accountKey)
+        } else {
+            insert(
+                existing.copy(
+                    artistId = newBrowseId,
+                    browseId = newBrowseId,
+                    thumbnailUrl = safeThumb
+                )
+            )
+            if (oldArtistId != newBrowseId) {
+                delete(oldArtistId, accountKey)
+            }
+        }
+    }
 }
 
 /**

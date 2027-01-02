@@ -117,7 +117,7 @@ object ArtistNameNormalizer {
 
     /**
      * Calcula una clave normalizada `artista::título` estable para indexar en memoria streams ya
-     * resueltos entre Deezer, Spotify, búsquedas y playlists sin duplicar peticiones de red.
+     * resueltos entre catálogos externos, búsquedas y playlists sin duplicar peticiones de red.
      */
     fun buildStreamMatchSignature(artist: String?, title: String?): String {
         val normTitle = normalizeTrackToken(title.orEmpty())
@@ -131,7 +131,7 @@ object ArtistNameNormalizer {
 
     /**
      * Devuelve el nombre limpio del álbum cuando es real y útil para refinar la búsqueda oficial;
-     * descarta etiquetas genéricas de origen como `"Spotify"`, `"Deezer"` o `"Desconocido"`.
+     * descarta etiquetas genéricas de origen como `"Spotify"`, `"YouTube Music"` o `"Desconocido"`.
      */
     fun cleanAlbumForSearch(rawAlbum: String?): String? {
         val cleaned = rawAlbum

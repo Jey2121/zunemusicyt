@@ -276,7 +276,7 @@ private fun ZuneAppRoot(
                                 }
                             },
                             onOpenGlobalChartPlaylist = { playlist ->
-                                if (zuneViewModel.isDeezerTrackItem(playlist.browseId)) {
+                                if (zuneViewModel.isCatalogTrackItem(playlist.browseId)) {
                                     zuneViewModel.playGlobalHitTrack(playlist)
                                 } else {
                                     zuneViewModel.openMoodPlaylist(playlist)
@@ -329,7 +329,14 @@ private fun ZuneAppRoot(
                             query = uiState.searchQuery,
                             selectedFilter = uiState.searchFilter,
                             isSearching = uiState.isSearching,
+                            isLoadingSecondary = uiState.isLoadingSecondarySearch,
                             hasSearchError = uiState.searchFailed,
+                            isShowingSuggestions = uiState.isShowingSearchSuggestions,
+                            isLoadingSuggestions = uiState.isLoadingSuggestions,
+                            hasSuggestionsError = uiState.searchSuggestionsFailed,
+                            textSuggestions = uiState.searchTextSuggestions,
+                            suggestedSong = uiState.searchSuggestedSong,
+                            suggestedArtists = uiState.searchSuggestedArtists,
                             songResults = uiState.searchResults,
                             remotePlaylistResults = uiState.searchRemotePlaylists,
                             localPlaylistResults = uiState.searchLocalPlaylists,
@@ -342,6 +349,8 @@ private fun ZuneAppRoot(
                             playlists = uiState.activeModeEditablePlaylists,
                             statusMessage = uiState.statusMessage,
                             onQueryChange = zuneViewModel::onSearchQueryChanged,
+                            onSubmitSearch = zuneViewModel::submitSearch,
+                            onRetrySuggestions = zuneViewModel::retrySuggestions,
                             onRetrySearch = zuneViewModel::retrySearch,
                             onSelectFilter = zuneViewModel::onSearchFilterChanged,
                             onPlayTrack = zuneViewModel::playTrack,
@@ -567,7 +576,7 @@ private fun ZuneAppRoot(
                             onNavigateBack = { navController.popBackStack() },
                             onRetry = zuneViewModel::retryMoodCategory,
                             onPlaylistClick = { playlist ->
-                                if (zuneViewModel.isDeezerTrackItem(playlist.browseId)) {
+                                if (zuneViewModel.isCatalogTrackItem(playlist.browseId)) {
                                     zuneViewModel.playGlobalHitTrack(playlist)
                                 } else {
                                     zuneViewModel.openMoodPlaylist(playlist)

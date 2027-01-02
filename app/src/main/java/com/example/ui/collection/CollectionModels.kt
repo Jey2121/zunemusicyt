@@ -252,7 +252,6 @@ private fun hasLegacyOnlinePlaylistIndicators(playlist: HybridPlaylist): Boolean
 
     if (
         playlist.description.contains("YouTube Music", ignoreCase = true) ||
-        playlist.description.contains("Deezer", ignoreCase = true) ||
         playlist.description.contains("Spotify", ignoreCase = true)
     ) {
         return true

@@ -48,6 +48,17 @@ import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZuneTheme
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.example.diagnostics.ZuneDiagnosticLog
 import com.example.ui.theme.ZuneThemeMode
 import kotlinx.coroutines.delay
 
@@ -488,6 +499,17 @@ fun SettingsScreen(
                             testTag = "settings_swipe_open_switch"
                         )
                     }
+                    SettingsSectionDivider()
+                }
+
+                // 06 · DIAGNÓSTICO
+                item(key = "section_diagnostics", contentType = "settings_diagnostics_section") {
+                    SettingsSectionGroup(
+                        number = "06",
+                        title = stringResource(R.string.settings_section_diagnostics)
+                    ) {
+                        SettingsDiagnosticsSection()
+                    }
                 }
 
                 item(key = "bottom_nav_spacer", contentType = "settings_spacer") {
@@ -525,13 +547,143 @@ fun SettingsScreen(
     }
 }
 
+@Composable
+private fun SettingsDiagnosticsSection() {
+    val context = LocalContext.current
+    val zuneColors = ZuneTheme.colors
+    var logText by remember { mutableStateOf(ZuneDiagnosticLog.readAllFormatted()) }
+    var copiedFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            delay(1_800L)
+            copiedFeedback = false
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = stringResource(R.string.settings_diagnostics_title),
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = stringResource(R.string.settings_diagnostics_subtitle),
+                fontFamily = ZuneBodyFontFamily,
+                fontWeight = FontWeight.Normal,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = zuneColors.mutedMeta
+            )
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp, max = 180.dp)
+                .testTag("settings_diagnostics_log_container"),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp)
+            ) {
+                Text(
+                    text = logText.ifBlank { stringResource(R.string.settings_diagnostics_empty) },
+                    fontFamily = ZuneMonoFontFamily,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = if (logText.isBlank()) {
+                        zuneColors.mutedMeta
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable {
+                        val content = ZuneDiagnosticLog.readAllFormatted()
+                        logText = content
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText("Zune diagnóstico", content)
+                        )
+                        copiedFeedback = true
+                    }
+                    .testTag("settings_diagnostics_copy_button"),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (copiedFeedback) R.string.settings_diagnostics_copied else R.string.settings_diagnostics_copy
+                        ),
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        color = androidx.compose.ui.graphics.Color.White
+                    )
+                }
+            }
+
+            if (logText.isNotBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            ZuneDiagnosticLog.clear()
+                            logText = ""
+                            copiedFeedback = false
+                        }
+                        .testTag("settings_diagnostics_clear_button"),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_diagnostics_clear),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Preview(showBackground = true, widthDp = 390, heightDp = 960)
 @Composable
 private fun SettingsScreenPreview() {
     ZuneTheme {
         SettingsScreen(
             preferences = ZuneUserPreferences(
-                isDeezerConnected = false,
                 crossfadeSeconds = 6,
                 audioQuality = AudioQualityPreset.NORMAL,
                 reactiveVisualizerEnabled = true

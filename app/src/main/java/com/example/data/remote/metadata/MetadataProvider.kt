@@ -28,7 +28,8 @@ interface MetadataProvider {
 
     suspend fun searchTracks(
         query: String,
-        limit: Int = 20
+        limit: Int = 20,
+        preserveOriginalOrderOnLyricsMatch: Boolean = false
     ): Result<List<Track>>
 
     suspend fun searchAlbums(

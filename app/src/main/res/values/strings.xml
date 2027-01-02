@@ -52,8 +52,6 @@
     <string name="home_tab_local">Local</string>
     <string name="home_recently_played">Escuchado recientemente</string>
     <string name="home_global_hits">Éxitos Globales</string>
-    <string name="home_global_hits_deezer_disconnected">Conecta el catálogo público de Deezer en Configuración para explorar las playlists oficiales de Éxitos Globales.</string>
-    <string name="home_global_hits_connect_cta">Configurar Deezer</string>
     <string name="home_global_hits_empty">No se pudieron cargar las listas de Éxitos Globales.</string>
     <string name="home_most_played">Más escuchadas</string>
     <string name="home_most_played_empty">No se pudieron cargar los éxitos populares de tu región.</string>
@@ -261,15 +259,6 @@
     <string name="settings_account_sign_in">Iniciar sesión</string>
     <string name="settings_account_switch">Cambiar cuenta</string>
     <string name="settings_account_sign_out">Cerrar sesión</string>
-    <string name="content_desc_deezer_logo">Logotipo de Deezer</string>
-    <string name="settings_deezer_guest_subtitle">Sincronizar Deezer</string>
-    <string name="settings_deezer_active_title">Deezer activo</string>
-    <string name="settings_deezer_active_subtitle">Catálogo público y carátulas HD</string>
-    <string name="settings_deezer_synced_lists_subtitle">%1$d listas públicas sincronizadas</string>
-    <string name="settings_deezer_connect">Conectar</string>
-    <string name="settings_deezer_connected">Conectado</string>
-    <string name="settings_deezer_import_manage">Importar lista de reproducción</string>
-    <string name="settings_deezer_disconnect">Desconectar</string>
     <string name="content_desc_spotify_logo">Logotipo de Spotify</string>
     <string name="settings_spotify_title">Spotify (Importador público)</string>
     <string name="settings_spotify_subtitle">Enlaces de playlists sin iniciar sesión</string>
@@ -335,6 +324,14 @@
     <string name="settings_swipe_open_title">Abrir deslizando arriba</string>
     <string name="settings_swipe_open_subtitle">Arrastra el minireproductor arriba</string>
 
+    <string name="settings_section_diagnostics">Diagnóstico</string>
+    <string name="settings_diagnostics_title">Registro de diagnóstico</string>
+    <string name="settings_diagnostics_subtitle">Últimos errores de búsqueda, reproducción y cierres inesperados guardados en el dispositivo (sin cookies ni claves).</string>
+    <string name="settings_diagnostics_empty">Sin errores registrados.</string>
+    <string name="settings_diagnostics_copy">Copiar</string>
+    <string name="settings_diagnostics_copied">Copiado</string>
+    <string name="settings_diagnostics_clear">Limpiar</string>
+
     <!-- Paso 6: Buscador (SearchScreen y ArtistDetailScreen) -->
     <string name="search_screen_title">Buscar</string>
     <string name="search_input_placeholder">Canciones, artistas o biblioteca local…</string>
@@ -365,6 +362,11 @@
     <string name="search_section_saved_playlists">Tus playlists</string>
     <string name="search_section_ytm_playlists">YouTube Music</string>
     <string name="search_section_artists">Perfiles de artistas</string>
+    <string name="search_section_local_results">En tu dispositivo</string>
+    <string name="search_suggestions_error">No se pudieron cargar las sugerencias.</string>
+    <string name="content_desc_autocomplete_suggestion">Completar búsqueda</string>
+    <string name="search_suggestions_top_song">Mejor canción</string>
+    <string name="search_suggestions_artists">Artistas</string>
     <string name="search_badge_saved_playlist">TU LISTA</string>
     <string name="search_playlist_track_count">%1$d canciones</string>
     <string name="search_artist_default_subtitle">Artista</string>

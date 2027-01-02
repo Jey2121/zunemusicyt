@@ -23,6 +23,14 @@ enum class ShareStaticBackdropStyle {
 }
 
 /**
+ * Variantes de tema seleccionables mediante carrusel horizontal sobre la tarjeta de vista previa.
+ */
+enum class ShareCardThemeVariant {
+    DARK,
+    LIGHT
+}
+
+/**
  * Paleta cromática extraída directamente de la carátula de la pista para pintar tanto la vista
  * previa Compose como la exportación PNG 1080×1920 en [ZuneShareCardRenderer].
  */
@@ -47,7 +55,10 @@ data class ShareSheetUiState(
     val isLoadingLyrics: Boolean = false,
     val selectedLyricIndices: List<Int> = emptyList(),
     val isExporting: Boolean = false,
-    val exportError: String? = null
+    val exportError: String? = null,
+    val collageArtworkUris: List<String> = emptyList(),
+    val playbackPositionMs: Long = 0L,
+    val durationMs: Long = 0L
 ) {
     /** URL pública oficial de YouTube Music (solo disponible para pistas Online con `videoId`). */
     val shareUrl: String?

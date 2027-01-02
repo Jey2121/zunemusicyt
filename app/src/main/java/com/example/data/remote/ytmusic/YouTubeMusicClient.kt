@@ -155,6 +155,16 @@ class YouTubeMusicClient @Inject constructor(
     // Scope independiente del llamador para devolver el primer resultado válido sin esperar llamadas bloqueantes de NewPipe.
     private val raceScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val sponsorSegmentsCache = BoundedLruCache<String, List<SponsorSegment>>(MAX_SPONSOR_CACHE_ENTRIES)
+    private val activeSearchNewPipeTokens = CopyOnWriteArraySet<OkHttpCallCancelToken>()
+
+    /**
+     * Cancela de inmediato cualquier búsqueda de respaldo en curso sobre NewPipe/OkHttp.
+     */
+    fun cancelActiveSearches() {
+        val snapshot = activeSearchNewPipeTokens.toList()
+        activeSearchNewPipeTokens.clear()
+        snapshot.forEach { token -> runCatching { token.cancelAll() } }
+    }
 
     /**
      * Token thread-safe para cancelar de inmediato las llamadas bloqueantes `OkHttp.Call.execute()`
@@ -877,7 +887,8 @@ class YouTubeMusicClient @Inject constructor(
     suspend fun searchTracks(
         query: String,
         filter: YtMusicSearchFilter = YtMusicSearchFilter.SONGS,
-        limit: Int = DEFAULT_SEARCH_LIMIT
+        limit: Int = DEFAULT_SEARCH_LIMIT,
+        preserveOriginalOrderOnLyricsMatch: Boolean = false
     ): Result<List<Track>> = withContext(ioDispatcher) {
         val cleanedQuery = query.trim()
         if (cleanedQuery.isEmpty()) {
@@ -888,7 +899,11 @@ class YouTubeMusicClient @Inject constructor(
         if (filter == YtMusicSearchFilter.SONGS) {
             refreshAuthSnapshotIfEmpty()
             val officialResult = innerTubeXStreamEngine
-                .searchOfficialSongs(query = cleanedQuery, limit = limit)
+                .searchOfficialSongs(
+                    query = cleanedQuery,
+                    limit = limit,
+                    preserveOriginalOrderOnLyricsMatch = preserveOriginalOrderOnLyricsMatch
+                )
                 .onFailure { err ->
                     if (err is kotlinx.coroutines.CancellationException) throw err
                     primaryError = err
@@ -910,7 +925,7 @@ class YouTubeMusicClient @Inject constructor(
             )
             val searchInfo = SearchInfo.getInfo(youtubeService, queryHandler)
 
-            val mappedWithScore = searchInfo.relatedItems
+            val mappedItems = searchInfo.relatedItems
                 .filterIsInstance<StreamInfoItem>()
                 .filter { item ->
                     item.streamType == StreamType.AUDIO_STREAM ||
@@ -919,21 +934,30 @@ class YouTubeMusicClient @Inject constructor(
                 .filter { item -> item.duration > 0L && !item.url.isNullOrBlank() }
                 .mapIndexedNotNull { idx, item ->
                     val track = mapSearchItemToTrack(item) ?: return@mapIndexedNotNull null
-                    val score = InnerTubeOfficialSearchParser.scoreFallbackTrack(
-                        query = cleanedQuery,
-                        track = track,
-                        isUploaderVerified = item.isUploaderVerified,
-                        viewCount = item.viewCount,
-                        position = idx
-                    )
-                    track to score
+                    Triple(track, item, idx)
                 }
-
-            mappedWithScore
-                .sortedByDescending { it.second }
                 .distinctBy { it.first.id }
-                .take(limit)
-                .map { it.first }
+
+            if (preserveOriginalOrderOnLyricsMatch) {
+                mappedItems
+                    .take(limit)
+                    .map { it.first }
+            } else {
+                mappedItems
+                    .map { (track, item, idx) ->
+                        val score = InnerTubeOfficialSearchParser.scoreFallbackTrack(
+                            query = cleanedQuery,
+                            track = track,
+                            isUploaderVerified = item.isUploaderVerified,
+                            viewCount = item.viewCount,
+                            position = idx
+                        )
+                        track to score
+                    }
+                    .sortedByDescending { it.second }
+                    .take(limit)
+                    .map { it.first }
+            }
         }.onFailure { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err
         }
@@ -942,6 +966,89 @@ class YouTubeMusicClient @Inject constructor(
             Result.failure(primaryError!!)
         } else {
             fallbackResult
+        }
+    }
+
+    /**
+     * Obtiene sugerencias en vivo desde `music/get_search_suggestions` de YouTube Music.
+     */
+    suspend fun fetchSearchSuggestions(
+        query: String
+    ): Result<SearchSuggestionsResult> = withContext(ioDispatcher) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(SearchSuggestionsResult())
+        innerTubeXStreamEngine.fetchSearchSuggestions(cleanedQuery)
+    }
+
+    /**
+     * Busca canciones oficiales en YouTube Music de forma progresiva: emite tan pronto llega
+     * la primera respuesta y agrega lo nuevo sin mover lo que ya se muestra. Si InnerTube falla
+     * o no devuelve resultados, recurre a NewPipe manteniendo el orden nativo de YouTube.
+     */
+    suspend fun searchTracksProgressive(
+        query: String,
+        limit: Int = DEFAULT_SEARCH_LIMIT,
+        onPartialResult: (List<Track>) -> Unit
+    ): Result<List<Track>> = withContext(ioDispatcher) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
+
+        refreshAuthSnapshotIfEmpty()
+        var primaryError: Throwable? = null
+        val officialResult = innerTubeXStreamEngine
+            .searchOfficialSongsProgressive(
+                query = cleanedQuery,
+                limit = limit,
+                onPartialResult = onPartialResult
+            )
+            .onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                primaryError = err
+            }
+        val officialTracks = officialResult.getOrNull().orEmpty()
+        if (officialTracks.isNotEmpty()) {
+            persistActiveVisitorDataIfNeeded()
+            return@withContext Result.success(officialTracks)
+        }
+
+        val cancelToken = OkHttpCallCancelToken()
+        activeSearchNewPipeTokens.add(cancelToken)
+        try {
+            val fallbackResult = runCatching {
+                ensureInitialized()
+                executeWithNewPipeCancelToken(cancelToken) {
+                    val youtubeService = ServiceList.YouTube
+                    val queryHandler = youtubeService.searchQHFactory.fromQuery(
+                        cleanedQuery,
+                        listOf(YtMusicSearchFilter.SONGS.newPipeFilter),
+                        ""
+                    )
+                    val searchInfo = SearchInfo.getInfo(youtubeService, queryHandler)
+                    searchInfo.relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .filter { item ->
+                            item.streamType == StreamType.AUDIO_STREAM ||
+                                item.streamType == StreamType.VIDEO_STREAM
+                        }
+                        .filter { item -> item.duration > 0L && !item.url.isNullOrBlank() }
+                        .mapNotNull { item -> mapSearchItemToTrack(item) }
+                        .distinctBy { it.id }
+                        .take(limit)
+                }
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+            }
+
+            if (fallbackResult.isSuccess && fallbackResult.getOrNull().isNullOrEmpty() && primaryError != null) {
+                Result.failure(primaryError!!)
+            } else {
+                fallbackResult.onSuccess { tracks ->
+                    if (tracks.isNotEmpty()) onPartialResult(tracks)
+                }
+            }
+        } finally {
+            activeSearchNewPipeTokens.remove(cancelToken)
+            cancelToken.cancelAll()
         }
     }
 
@@ -1155,6 +1262,20 @@ class YouTubeMusicClient @Inject constructor(
                 limit = limit
             )
         }
+
+    /**
+     * Consulta anónima directa a `youtubei/v1/search` con filtro de canciones para obtener la
+     * carátula cuadrada oficial (`=w544-h544-l90-rj`) y metadatos limpios de YouTube Music.
+     */
+    suspend fun searchSongForEnrichment(
+        query: String,
+        limit: Int = 6
+    ): Result<List<Track>> = withContext(ioDispatcher) {
+        innerTubeXStreamEngine.searchOfficialSongForEnrichment(
+            query = query,
+            limit = limit
+        )
+    }
 
     /**
      * Nivel 2 (en paralelo): Audio oficial o video musical oficial (`Official Audio`) vía InnerTube anónimo.
@@ -1514,6 +1635,16 @@ class YouTubeMusicClient @Inject constructor(
      */
     fun clearCachedHeaders(videoId: String) {
         innerTubeXStreamEngine.clearCachedHeadersForVideo(videoId)
+    }
+
+    /**
+     * Descarta `visitorData` y cabeceras de streams cacheadas al volver la conexión para evitar
+     * reutilizar enlaces antiguos o inválidos.
+     */
+    fun invalidateVisitorDataAndAllHeaders() {
+        cachedVisitorData = ""
+        cachedAnonymousVisitorData = ""
+        innerTubeXStreamEngine.invalidateVisitorDataAndAllHeaders()
     }
 
     /**

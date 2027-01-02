@@ -15,6 +15,15 @@ import java.util.Locale
 import kotlin.math.log10
 
 /**
+ * Resultado ligero en memoria de `music/get_search_suggestions` (sin caché persistente).
+ */
+data class SearchSuggestionsResult(
+    val textSuggestions: List<String> = emptyList(),
+    val topSong: Track? = null,
+    val artists: List<RemoteSearchArtist> = emptyList()
+)
+
+/**
  * Candidato musical extraído de la API InnerTube `youtubei/v1/search` (`WEB_REMIX`) junto con
  * sus señales oficiales (tipo ATV/OMV/UGC, resultado principal, artista verificado, álbum y
  * conteo de reproducciones) para ordenamiento estricto de contenido oficial.
@@ -70,6 +79,10 @@ internal object InnerTubeOfficialSearchParser {
         pattern = """(\d+(?:[.,]\d+)?)\s*([kmb]|mil|m\b)?\s*(?:plays|reproducciones|views|vistas|visualizaciones)""",
         option = RegexOption.IGNORE_CASE
     )
+    private const val LYRICS_SEARCH_MIN_WORDS = 4
+    private const val LYRICS_SEARCH_SAMPLE_SIZE = 5
+    private const val LYRICS_SEARCH_HIGH_MATCH_RATIO = 0.5
+    private const val LYRICS_SEARCH_MAX_AVG_MATCH_RATIO = 0.35
 
     private val AMATEUR_OR_NON_OFFICIAL_PATTERNS = listOf(
         "cover",
@@ -228,13 +241,23 @@ internal object InnerTubeOfficialSearchParser {
         query: String,
         strictSongsCandidates: List<ParsedOfficialSearchTrack>,
         topResultCandidates: List<ParsedOfficialSearchTrack>,
-        limit: Int
+        limit: Int,
+        preserveOriginalOrderOnLyricsMatch: Boolean = false
     ): List<Track> {
         if (strictSongsCandidates.isEmpty() && topResultCandidates.isEmpty()) return emptyList()
 
+        val orderedCandidates = if (preserveOriginalOrderOnLyricsMatch) {
+            // Respeta el "Resultado principal" de YouTube Music y luego el orden nativo del catálogo
+            // sin priorizar títulos solo por coincidir con la búsqueda (compatible con letras).
+            val topCards = topResultCandidates.filter { it.isTopResult }
+            val otherGeneral = topResultCandidates.filterNot { it.isTopResult }
+            topCards + strictSongsCandidates + otherGeneral
+        } else {
+            topResultCandidates + strictSongsCandidates
+        }
+
         val mergedByVideoId = LinkedHashMap<String, ParsedOfficialSearchTrack>()
-        // Procesar primero el resultado principal y luego el catálogo estricto de canciones
-        (topResultCandidates + strictSongsCandidates).forEach { candidate ->
+        orderedCandidates.forEach { candidate ->
             val videoId = candidate.track.videoId?.takeIf { it.isNotBlank() } ?: candidate.track.id
             val existing = mergedByVideoId[videoId]
             mergedByVideoId[videoId] = if (existing == null) {
@@ -242,6 +265,12 @@ internal object InnerTubeOfficialSearchParser {
             } else {
                 mergeDuplicateCandidate(existing, candidate)
             }
+        }
+
+        if (preserveOriginalOrderOnLyricsMatch) {
+            return mergedByVideoId.values
+                .take(limit)
+                .map { it.track }
         }
 
         val normalizedQuery = normalizeText(query)
@@ -287,6 +316,167 @@ internal object InnerTubeOfficialSearchParser {
         return finalOrdered
             .take(limit)
             .map { it.candidate.track }
+    }
+
+    /**
+     * Parsea la respuesta de `music/get_search_suggestions` de YouTube Music:
+     * - Hasta [maxTexts] sugerencias de texto (`searchSuggestionRenderer`).
+     * - La mejor canción (1) (`musicResponsiveListItemRenderer` con `watchEndpoint`).
+     * - Hasta [maxArtists] artistas (`musicResponsiveListItemRenderer` con `browseEndpoint` de artista).
+     */
+    fun parseSearchSuggestionsResponse(
+        rawJson: String,
+        maxTexts: Int = 4,
+        maxArtists: Int = 2
+    ): SearchSuggestionsResult {
+        if (rawJson.isBlank()) return SearchSuggestionsResult()
+        val root = runCatching { json.parseToJsonElement(rawJson) }.getOrNull()
+            ?: return SearchSuggestionsResult()
+
+        val textSuggestions = ArrayList<String>(maxTexts)
+        val seenTexts = HashSet<String>(maxTexts)
+        var topSong: Track? = null
+        val artists = ArrayList<RemoteSearchArtist>(maxArtists)
+        val seenArtists = HashSet<String>(maxArtists)
+
+        walkJson(root) { obj ->
+            val section = obj["searchSuggestionsSectionRenderer"]?.asObjectOrNull() ?: return@walkJson
+            val items = section["contents"]?.asArrayOrNull().orEmpty()
+            for (itemEl in items) {
+                val itemObj = itemEl.asObjectOrNull() ?: continue
+
+                itemObj["searchSuggestionRenderer"]?.asObjectOrNull()?.let { suggestionRenderer ->
+                    if (textSuggestions.size < maxTexts) {
+                        val suggestionText = extractRunsText(suggestionRenderer["suggestion"])
+                            .ifBlank {
+                                suggestionRenderer["navigationEndpoint"]
+                                    ?.asObjectOrNull()
+                                    ?.get("searchEndpoint")
+                                    ?.asObjectOrNull()
+                                    ?.get("query")
+                                    ?.asStringOrNull()
+                                    .orEmpty()
+                            }
+                            .trim()
+                        val key = suggestionText.lowercase(Locale.ROOT)
+                        if (suggestionText.isNotEmpty() && seenTexts.add(key)) {
+                            textSuggestions.add(suggestionText)
+                        }
+                    }
+                }
+
+                itemObj["musicResponsiveListItemRenderer"]?.asObjectOrNull()?.let { listRenderer ->
+                    if (topSong == null) {
+                        val parsedSong = parseResponsiveSongItem(
+                            renderer = listRenderer,
+                            isTopResult = true,
+                            isFromSongsShelf = true,
+                            position = 0
+                        )
+                        if (parsedSong != null) {
+                            topSong = parsedSong.track
+                            return@let
+                        }
+                    }
+
+                    if (artists.size < maxArtists) {
+                        val parsedArtist = parseSuggestedArtistItem(listRenderer)
+                        if (parsedArtist != null) {
+                            val key = parsedArtist.name.trim().lowercase(Locale.ROOT)
+                            if (key.isNotEmpty() && seenArtists.add(key)) {
+                                artists.add(parsedArtist)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return SearchSuggestionsResult(
+            textSuggestions = textSuggestions,
+            topSong = topSong,
+            artists = artists
+        )
+    }
+
+    private fun parseSuggestedArtistItem(renderer: JsonObject): RemoteSearchArtist? {
+        val navBrowse = renderer["navigationEndpoint"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpoint")
+            ?.asObjectOrNull()
+            ?: return null
+
+        val browseId = navBrowse["browseId"]?.asStringOrNull()?.trim().orEmpty()
+        val pageType = navBrowse["browseEndpointContextSupportedConfigs"]
+            ?.asObjectOrNull()
+            ?.get("browseEndpointContextMusicConfig")
+            ?.asObjectOrNull()
+            ?.get("pageType")
+            ?.asStringOrNull()
+            ?.trim()
+            .orEmpty()
+
+        val isArtist = pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.startsWith("UC")
+        if (!isArtist || browseId.isBlank()) return null
+
+        val flexColumns = renderer["flexColumns"]?.asArrayOrNull().orEmpty()
+        val nameTextObj = flexColumns.getOrNull(0)
+            ?.asObjectOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer")
+            ?.asObjectOrNull()
+            ?.get("text")
+        val name = cleanArtistLabel(extractRunsText(nameTextObj))
+        if (name.isBlank()) return null
+
+        val subtitleTextObj = flexColumns.getOrNull(1)
+            ?.asObjectOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer")
+            ?.asObjectOrNull()
+            ?.get("text")
+        val subtitle = extractRunsText(subtitleTextObj).trim().ifBlank { "Artista" }
+        val avatarUrl = upgradeThumbnailUrlToHighRes(extractBestThumbnailUrl(renderer["thumbnail"]))
+
+        return RemoteSearchArtist(
+            browseId = browseId,
+            name = name,
+            subtitle = subtitle,
+            avatarUrl = avatarUrl
+        )
+    }
+
+    /**
+     * Detecta si una consulta del buscador corresponde probablemente a un fragmento de letra:
+     * 4 palabras o más y baja coincidencia de sus términos en título/artista entre los primeros
+     * resultados devueltos por YouTube Music en su orden original.
+     */
+    fun isLikelyLyricsFragmentSearch(
+        query: String,
+        tracksInOriginalOrder: List<Track>
+    ): Boolean {
+        val normalizedQuery = normalizeText(query)
+        if (normalizedQuery.isEmpty()) return false
+        val rawWordCount = normalizedQuery.split(' ').count { it.isNotBlank() }
+        if (rawWordCount < LYRICS_SEARCH_MIN_WORDS) return false
+
+        val queryTokens = tokenize(normalizedQuery)
+        if (queryTokens.isEmpty()) return false
+
+        val sample = tracksInOriginalOrder.take(LYRICS_SEARCH_SAMPLE_SIZE)
+        if (sample.isEmpty()) return false
+
+        var highMatchCount = 0
+        var totalRatio = 0.0
+        for (track in sample) {
+            val candidateWords = tokenize("${normalizeText(track.title)} ${normalizeText(track.artist)}").toSet()
+            val matched = queryTokens.count { token -> token in candidateWords }
+            val ratio = matched.toDouble() / queryTokens.size.toDouble()
+            if (ratio >= LYRICS_SEARCH_HIGH_MATCH_RATIO) {
+                highMatchCount++
+            }
+            totalRatio += ratio
+        }
+        val avgRatio = totalRatio / sample.size.toDouble()
+        return highMatchCount == 0 && avgRatio < LYRICS_SEARCH_MAX_AVG_MATCH_RATIO
     }
 
     /**
@@ -795,8 +985,10 @@ internal object InnerTubeOfficialSearchParser {
 
     private fun extractBestThumbnailUrl(element: JsonElement?): String? {
         if (element == null) return null
-        var bestUrl: String? = null
-        var bestArea = -1
+        var bestSquareUrl: String? = null
+        var bestSquareArea = -1
+        var bestAnyUrl: String? = null
+        var bestAnyArea = -1
         walkJson(element) { obj ->
             val thumbs = obj["thumbnails"]?.asArrayOrNull() ?: return@walkJson
             thumbs.forEach { thumbEl ->
@@ -806,13 +998,19 @@ internal object InnerTubeOfficialSearchParser {
                 val w = thumbObj["width"]?.asIntOrZero() ?: 0
                 val h = thumbObj["height"]?.asIntOrZero() ?: 0
                 val area = w * h
-                if (area >= bestArea) {
-                    bestArea = area
-                    bestUrl = url
+                if (w > 0 && h > 0 && w == h) {
+                    if (area >= bestSquareArea) {
+                        bestSquareArea = area
+                        bestSquareUrl = url
+                    }
+                }
+                if (area >= bestAnyArea) {
+                    bestAnyArea = area
+                    bestAnyUrl = url
                 }
             }
         }
-        return bestUrl
+        return bestSquareUrl ?: bestAnyUrl
     }
 
     private fun normalizeText(raw: String): String {

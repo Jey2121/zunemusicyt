@@ -108,8 +108,8 @@ object TrackMediaMapper {
             runCatching { Uri.parse(art) }.getOrNull()?.let { metadataBuilder.setArtworkUri(it) }
         }
 
-        val safeResolvedUri = resolvedUri?.takeUnless { isBlockedDeezerPreviewUrl(it) }
-        val safeStreamUrl = streamUrl?.takeUnless { isBlockedDeezerPreviewUrl(it) }
+        val safeResolvedUri = resolvedUri?.takeUnless { isBlockedPreviewAudioUrl(it) }
+        val safeStreamUrl = streamUrl?.takeUnless { isBlockedPreviewAudioUrl(it) }
         val isResolvedLocalFile = safeResolvedUri != null &&
             (safeResolvedUri.startsWith("file://") || safeResolvedUri.startsWith("content://"))
         val effectiveUri = when {
@@ -119,7 +119,7 @@ object TrackMediaMapper {
             isResolvedLocalFile -> safeResolvedUri
             isLocal -> safeResolvedUri?.takeIf { it.isNotBlank() } ?: mediaUri
             !videoId.isNullOrBlank() -> ZuneStreamUri.buildVirtualUri(videoId)
-            isDeezerCatalog -> ZuneStreamUri.buildDeezerVirtualUri(
+            isLegacyCatalog -> ZuneStreamUri.buildCatalogVirtualUri(
                 trackId = id,
                 title = title,
                 artist = artist,
@@ -149,7 +149,7 @@ object TrackMediaMapper {
                 itemBuilder.setCustomCacheKey(videoId)
             } else if (
                 !forCastRemote &&
-                (effectiveUri.startsWith(ZuneStreamUri.SCHEME_DEEZER) || effectiveUri.startsWith(ZuneStreamUri.SCHEME_SPOTIFY))
+                (effectiveUri.startsWith(ZuneStreamUri.SCHEME_LEGACY_CATALOG) || effectiveUri.startsWith(ZuneStreamUri.SCHEME_SPOTIFY))
             ) {
                 itemBuilder.setCustomCacheKey(id)
             }
@@ -267,16 +267,15 @@ object TrackMediaMapper {
     }
 
     /**
-     * Detecta URLs de vista previa de 30s de Deezer (`cdns-preview` / `dzcdn.net/audio`) que nunca
-     * deben pasarse a ExoPlayer en lugar del stream completo resuelto.
+     * Detecta URLs de vista previa de 30s que nunca deben pasarse a ExoPlayer en lugar
+     * del stream completo resuelto.
      */
-    fun isBlockedDeezerPreviewUrl(url: String?): Boolean {
+    fun isBlockedPreviewAudioUrl(url: String?): Boolean {
         val clean = url?.trim()?.lowercase() ?: return false
         if (clean.isEmpty()) return false
         return clean.contains("cdns-preview") ||
             clean.contains("dzcdn.net/audio") ||
-            clean.contains("dzcdn.net/stream") ||
-            (clean.contains("deezer.com") && clean.contains("/preview"))
+            clean.contains("dzcdn.net/stream")
     }
 }
 
@@ -288,7 +287,7 @@ object TrackMediaMapper {
 @Singleton
 class ZunePlaybackCache @Inject constructor() {
     private val resolvedStreams = BoundedLruCache<String, ResolvedAudioStream>(MAX_RESOLVED_STREAMS)
-    private val deezerToYouTubeVideoIds = BoundedLruCache<String, String>(MAX_MAPPED_VIDEO_IDS)
+    private val catalogToYouTubeVideoIds = BoundedLruCache<String, String>(MAX_MAPPED_VIDEO_IDS)
     private val signatureToYouTubeVideoIds = BoundedLruCache<String, String>(MAX_MAPPED_VIDEO_IDS)
     private val streamDiagnostics = BoundedLruCache<String, String>(MAX_RESOLVED_STREAMS)
     private val playAttemptStartNs = AtomicLong(0L)
@@ -419,17 +418,17 @@ class ZunePlaybackCache @Inject constructor() {
         resolvedStreams.removeIf { _, existing -> existing.isExpired() }
         if (aggressive) {
             resolvedStreams.trimToSize(4)
-            deezerToYouTubeVideoIds.trimToSize(64)
+            catalogToYouTubeVideoIds.trimToSize(64)
             signatureToYouTubeVideoIds.trimToSize(64)
         } else {
             resolvedStreams.trimToSize(MAX_RESOLVED_STREAMS / 2)
-            deezerToYouTubeVideoIds.trimToSize(MAX_MAPPED_VIDEO_IDS / 2)
+            catalogToYouTubeVideoIds.trimToSize(MAX_MAPPED_VIDEO_IDS / 2)
             signatureToYouTubeVideoIds.trimToSize(MAX_MAPPED_VIDEO_IDS / 2)
         }
     }
 
     fun getMappedYouTubeVideoId(catalogTrackId: String): String? =
-        deezerToYouTubeVideoIds[catalogTrackId]
+        catalogToYouTubeVideoIds[catalogTrackId]
 
     fun getMappedYouTubeVideoIdBySignature(title: String, artist: String): String? {
         val signature = ArtistNameNormalizer.buildStreamMatchSignature(artist = artist, title = title)
@@ -445,7 +444,7 @@ class ZunePlaybackCache @Inject constructor() {
     ) {
         if (videoId.isBlank()) return
         if (catalogTrackId.isNotBlank()) {
-            deezerToYouTubeVideoIds[catalogTrackId] = videoId
+            catalogToYouTubeVideoIds[catalogTrackId] = videoId
         }
         val signature = ArtistNameNormalizer.buildStreamMatchSignature(artist = artist, title = title)
         if (signature.isNotEmpty()) {
@@ -459,7 +458,7 @@ class ZunePlaybackCache @Inject constructor() {
         artist: String = ""
     ) {
         if (catalogTrackId.isNotBlank()) {
-            deezerToYouTubeVideoIds.remove(catalogTrackId)
+            catalogToYouTubeVideoIds.remove(catalogTrackId)
         }
         val signature = ArtistNameNormalizer.buildStreamMatchSignature(artist = artist, title = title)
         if (signature.isNotEmpty()) {
