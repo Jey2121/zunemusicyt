@@ -1,5 +1,6 @@
 package com.example.ui.nowplaying
 
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -124,6 +125,8 @@ import coil3.compose.AsyncImagePainter
 import com.example.R
 import com.example.audio.AudioOutputDeviceInfo
 import com.example.audio.AudioOutputState
+import com.example.ui.components.PodcastAudioVideoToggle
+import com.example.ui.components.PodcastVideoSurface
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.audio.AudioOutputType
 import com.example.data.local.preferences.ZuneUserPreferences
@@ -205,6 +208,10 @@ fun NowPlayingScreen(
     onSkipBackward15s: () -> Unit = { onSeekTo((playback.positionMs - 15_000L).coerceAtLeast(0L)) },
     onSkipForward30s: () -> Unit = { onSeekTo(playback.positionMs + 30_000L) },
     onCyclePlaybackSpeed: () -> Unit = {},
+    onSetPodcastVideoMode: (Boolean) -> Unit = {},
+    onAttachVideoTextureView: (TextureView) -> Unit = {},
+    onClearVideoTextureView: (TextureView) -> Unit = {},
+    onSetPodcastVideoForeground: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val track = playback.currentTrack ?: return
@@ -679,13 +686,26 @@ fun NowPlayingScreen(
                             dismissDragState.targetValue == NowPlayingSheetAnchor.Expanded
                     }
                 }
+                val showPodcastVideoToggle = track.isPodcastEpisode && playback.podcastHasVideo
+                val showPodcastVideoSurface = showPodcastVideoToggle && playback.isPodcastVideoMode
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(heroArtworkSize)
-                        .background(backgroundColor)
+                        .background(if (showPodcastVideoSurface) Color.Black else backgroundColor)
                         .testTag("now_playing_artwork")
                 ) {
+                    if (showPodcastVideoSurface) {
+                        PodcastVideoSurface(
+                            aspectRatio = playback.podcastVideoAspectRatio,
+                            onAttachTextureView = onAttachVideoTextureView,
+                            onClearTextureView = onClearVideoTextureView,
+                            onForegroundChanged = onSetPodcastVideoForeground,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = if (preferences.showPlayerTopBar) 60.dp else 64.dp)
+                        )
+                    } else {
                     HorizontalPager(
                         state = artworkPagerState,
                         beyondViewportPageCount = 1,
@@ -799,6 +819,24 @@ fun NowPlayingScreen(
                                 )
                             )
                     )
+                    }
+
+                    if (showPodcastVideoToggle) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .then(
+                                    if (!preferences.showPlayerTopBar) Modifier.statusBarsPadding()
+                                    else Modifier
+                                )
+                                .padding(top = 8.dp)
+                        ) {
+                            PodcastAudioVideoToggle(
+                                isVideoMode = playback.isPodcastVideoMode,
+                                onSelectVideoMode = onSetPodcastVideoMode
+                            )
+                        }
+                    }
 
                     // Bloque de letras integrado en el tercio inferior de la carátula (solo visible vía botón de Letras)
                     androidx.compose.animation.AnimatedVisibility(

@@ -59,7 +59,14 @@ import com.example.R
 import com.example.data.repository.HybridPlaylist
 import com.example.domain.model.Track
 import com.example.ui.collection.formatCollectionTotalDuration
+import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.rememberZuneImageRequest
+import com.example.ui.skins.NocheVerdeConfirmDialog
+import com.example.ui.skins.NocheVerdeFlatTrackRow
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.NocheVerdePillButton
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -86,6 +93,8 @@ fun LocalOfflinePlaylistSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val zuneColors = ZuneTheme.colors
+    val isNocheVerde = isNocheVerdeSkin()
+    val openTrackOptions = LocalTrackOptionsOpener.current
     var showConfirmDeleteDialog by remember(playlist.id) { mutableStateOf(false) }
 
     val coverRequest = rememberZuneImageRequest(
@@ -105,7 +114,7 @@ fun LocalOfflinePlaylistSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = if (isNocheVerde) NocheVerdePalette.ElevatedSurface else MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
@@ -146,7 +155,7 @@ fun LocalOfflinePlaylistSheet(
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = zuneColors.softPink
+                        color = if (isNocheVerde) NocheVerdePalette.Pill else zuneColors.softPink
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -156,15 +165,15 @@ fun LocalOfflinePlaylistSheet(
                             Icon(
                                 imageVector = Icons.Rounded.OfflinePin,
                                 contentDescription = null,
-                                tint = ZunePalette.Magenta,
+                                tint = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.Magenta,
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = stringResource(R.string.local_playlist_offline_badge),
-                                fontFamily = ZuneMonoFontFamily,
+                                fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 10.sp,
-                                color = ZunePalette.DeepMagenta
+                                color = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.DeepMagenta
                             )
                         }
                     }
@@ -204,37 +213,53 @@ fun LocalOfflinePlaylistSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clip(CircleShape)
-                        .background(playGradient)
-                        .clickable(enabled = playlist.tracks.isNotEmpty()) {
+                if (isNocheVerde) {
+                    NocheVerdePillButton(
+                        label = stringResource(R.string.mood_playlist_play_all),
+                        icon = Icons.Rounded.PlayArrow,
+                        enabled = playlist.tracks.isNotEmpty(),
+                        onClick = {
                             playlist.tracks.firstOrNull()?.let { first ->
                                 onPlayTrack(first, playlist.tracks)
                             }
-                        }
-                        .testTag("local_offline_playlist_play_all"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("local_offline_playlist_play_all")
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .background(playGradient)
+                            .clickable(enabled = playlist.tracks.isNotEmpty()) {
+                                playlist.tracks.firstOrNull()?.let { first ->
+                                    onPlayTrack(first, playlist.tracks)
+                                }
+                            }
+                            .testTag("local_offline_playlist_play_all"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.mood_playlist_play_all),
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = Color.White
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.mood_playlist_play_all),
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
 
@@ -315,73 +340,109 @@ fun LocalOfflinePlaylistSheet(
                     contentType = { _, _ -> "local_offline_playlist_track_row" }
                 ) { index, track ->
                     val isCurrent = track.id == activeTrackId
-                    CompactHybridTrackRow(
-                        track = track,
-                        fallbackStyleIndex = index,
-                        isActive = isCurrent,
-                        isPlaying = isCurrent && isPlaying,
-                        extraBadge = stringResource(R.string.local_badge_yt_offline),
-                        showTechnicalMeta = true,
-                        onPlay = { onPlayTrack(track, playlist.tracks) },
-                        onEnqueue = { onEnqueueTrack(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) },
-                        onDownloadOffline = null,
-                        onDeleteDownload = { onDeleteDownload(track) },
-                        onToggleFavorite = { onToggleFavorite(track.id) }
-                    )
+                    if (isNocheVerde) {
+                        NocheVerdeFlatTrackRow(
+                            title = track.title,
+                            subtitle = track.artist,
+                            artworkUri = track.artworkUri,
+                            isActive = isCurrent,
+                            isPlaying = isCurrent && isPlaying,
+                            isDownloaded = true,
+                            onClick = { onPlayTrack(track, playlist.tracks) },
+                            onMoreClick = { openTrackOptions(track) },
+                            testTag = "local_offline_playlist_track_${track.id}"
+                        )
+                    } else {
+                        CompactHybridTrackRow(
+                            track = track,
+                            fallbackStyleIndex = index,
+                            isActive = isCurrent,
+                            isPlaying = isCurrent && isPlaying,
+                            extraBadge = stringResource(R.string.local_badge_yt_offline),
+                            showTechnicalMeta = true,
+                            onPlay = { onPlayTrack(track, playlist.tracks) },
+                            onEnqueue = { onEnqueueTrack(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) },
+                            onDownloadOffline = null,
+                            onDeleteDownload = { onDeleteDownload(track) },
+                            onToggleFavorite = { onToggleFavorite(track.id) }
+                        )
+                    }
                 }
             }
         }
     }
 
     if (showConfirmDeleteDialog) {
-        AlertDialog(
-            onDismissRequest = { showConfirmDeleteDialog = false },
-            modifier = Modifier.testTag("local_offline_playlist_delete_dialog"),
-            title = {
-                Text(
-                    text = stringResource(R.string.delete_playlist_downloads_dialog_title),
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.delete_playlist_downloads_dialog_message),
-                    fontFamily = ZuneBodyFontFamily
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showConfirmDeleteDialog = false
-                        onDeletePlaylistDownloads(
-                            playlist.name,
-                            playlist.tracks.map { it.id }
-                        )
-                        onDismiss()
-                    },
-                    modifier = Modifier.testTag("local_offline_playlist_delete_confirm")
-                ) {
-                    Text(
-                        text = stringResource(R.string.dialog_confirm_delete),
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error
+        if (isNocheVerde) {
+            NocheVerdeConfirmDialog(
+                title = stringResource(R.string.delete_playlist_downloads_dialog_title),
+                message = stringResource(R.string.delete_playlist_downloads_dialog_message),
+                confirmLabel = stringResource(R.string.dialog_confirm_delete),
+                dismissLabel = stringResource(R.string.dialog_cancel),
+                isDestructive = true,
+                confirmTestTag = "local_offline_playlist_delete_confirm",
+                dismissTestTag = "local_offline_playlist_delete_cancel",
+                onConfirm = {
+                    showConfirmDeleteDialog = false
+                    onDeletePlaylistDownloads(
+                        playlist.name,
+                        playlist.tracks.map { it.id }
                     )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showConfirmDeleteDialog = false },
-                    modifier = Modifier.testTag("local_offline_playlist_delete_cancel")
-                ) {
+                    onDismiss()
+                },
+                onDismiss = { showConfirmDeleteDialog = false },
+                modifier = Modifier.testTag("local_offline_playlist_delete_dialog")
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showConfirmDeleteDialog = false },
+                modifier = Modifier.testTag("local_offline_playlist_delete_dialog"),
+                title = {
                     Text(
-                        text = stringResource(R.string.dialog_cancel),
+                        text = stringResource(R.string.delete_playlist_downloads_dialog_title),
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.delete_playlist_downloads_dialog_message),
                         fontFamily = ZuneBodyFontFamily
                     )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showConfirmDeleteDialog = false
+                            onDeletePlaylistDownloads(
+                                playlist.name,
+                                playlist.tracks.map { it.id }
+                            )
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("local_offline_playlist_delete_confirm")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dialog_confirm_delete),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showConfirmDeleteDialog = false },
+                        modifier = Modifier.testTag("local_offline_playlist_delete_cancel")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dialog_cancel),
+                            fontFamily = ZuneBodyFontFamily
+                        )
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 }

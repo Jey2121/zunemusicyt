@@ -89,6 +89,13 @@ import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.EditorialArtworkCanvas
 import com.example.ui.home.FloatingZuneMiniPlayer
 import com.example.ui.home.PlaybackUiState
+import com.example.ui.skins.NocheVerdeDetailHeader
+import com.example.ui.skins.NocheVerdeDetailTopBar
+import com.example.ui.skins.NocheVerdeFlatTrackRow
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.NocheVerdePillButton
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
@@ -139,6 +146,7 @@ fun ArtistDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
+    val isNocheVerde = isNocheVerdeSkin()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
@@ -219,26 +227,72 @@ fun ArtistDetailScreen(
             ) {
                 // 1. Cabecera editorial Hero a ancho completo + botones Reproducir y Aleatorio
                 item(key = "artist_hero_header", contentType = "artist_hero_header") {
-                    ArtistEditorialHeroHeader(
-                        name = state.name,
-                        subtitle = state.subtitle,
-                        heroImageUrl = heroImageUrl,
-                        hasTracks = state.topTracks.isNotEmpty(),
-                        isFollowed = isFollowed,
-                        onToggleFollow = onToggleFollow,
-                        onNavigateBack = onNavigateBack,
-                        onPlayAll = {
-                            state.topTracks.firstOrNull()?.let { first ->
-                                onPlayTrack(first, state.topTracks)
-                            }
-                        },
-                        onShuffleAll = {
-                            val shuffled = state.topTracks.shuffled()
-                            shuffled.firstOrNull()?.let { first ->
-                                onPlayTrack(first, shuffled)
-                            }
+                    if (isNocheVerde) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                        ) {
+                            NocheVerdeDetailTopBar(
+                                onBack = onNavigateBack,
+                                backTestTag = "artist_detail_back_button"
+                            )
+                            NocheVerdeDetailHeader(
+                                artworkUri = state.avatarUrl ?: state.heroBannerUrl,
+                                title = state.name,
+                                metaLine = state.subtitle.takeIf { it.isNotBlank() },
+                                isCircularArtwork = true,
+                                artworkSize = 196.dp,
+                                fallbackIcon = Icons.Rounded.Person,
+                                titleTestTag = "artist_detail_name",
+                                showFavorite = state.name.isNotBlank(),
+                                isFavorite = isFollowed,
+                                favoriteContentDescription = stringResource(
+                                    if (isFollowed) R.string.artist_detail_following else R.string.artist_detail_follow
+                                ),
+                                favoriteTestTag = "artist_detail_follow_button",
+                                onToggleFavorite = onToggleFollow,
+                                showShuffle = true,
+                                shuffleEnabled = state.topTracks.isNotEmpty(),
+                                shuffleTestTag = "artist_detail_shuffle_button",
+                                onShuffleClick = {
+                                    val shuffled = state.topTracks.shuffled()
+                                    shuffled.firstOrNull()?.let { first ->
+                                        onPlayTrack(first, shuffled)
+                                    }
+                                },
+                                showPlay = true,
+                                playEnabled = state.topTracks.isNotEmpty(),
+                                playTestTag = "artist_detail_play_button",
+                                onPlayClick = {
+                                    state.topTracks.firstOrNull()?.let { first ->
+                                        onPlayTrack(first, state.topTracks)
+                                    }
+                                }
+                            )
                         }
-                    )
+                    } else {
+                        ArtistEditorialHeroHeader(
+                            name = state.name,
+                            subtitle = state.subtitle,
+                            heroImageUrl = heroImageUrl,
+                            hasTracks = state.topTracks.isNotEmpty(),
+                            isFollowed = isFollowed,
+                            onToggleFollow = onToggleFollow,
+                            onNavigateBack = onNavigateBack,
+                            onPlayAll = {
+                                state.topTracks.firstOrNull()?.let { first ->
+                                    onPlayTrack(first, state.topTracks)
+                                }
+                            },
+                            onShuffleAll = {
+                                val shuffled = state.topTracks.shuffled()
+                                shuffled.firstOrNull()?.let { first ->
+                                    onPlayTrack(first, shuffled)
+                                }
+                            }
+                        )
+                    }
                 }
 
                 when {
@@ -837,7 +891,7 @@ private fun ArtistEditorialSectionHeader(
         if (!countLabel.isNullOrBlank()) {
             Text(
                 text = countLabel,
-                fontFamily = ZuneMonoFontFamily,
+                fontFamily = skinFontFamily(ZuneMonoFontFamily),
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.sp,
                 color = zuneColors.mutedMeta
@@ -863,6 +917,27 @@ private fun ArtistPopularTrackRow(
     val animConfig = LocalAnimationConfig.current
     val haptic = LocalHapticFeedback.current
     val openTrackOptions = LocalTrackOptionsOpener.current
+    val cleanAlbum = track.album.takeIf {
+        it.isNotBlank() &&
+            !it.equals("YouTube Music", ignoreCase = true) &&
+            !it.equals(track.artist, ignoreCase = true)
+    }
+    val subtitleText = cleanAlbum ?: track.artist
+
+    if (isNocheVerdeSkin()) {
+        NocheVerdeFlatTrackRow(
+            title = track.title,
+            subtitle = track.artist,
+            artworkUri = track.artworkUri,
+            isActive = isActive,
+            isPlaying = isPlaying,
+            onClick = onPlay,
+            onMoreClick = { openTrackOptions(track) },
+            testTag = "artist_popular_track_${track.id}",
+            menuTestTag = "artist_track_more_${track.id}"
+        )
+        return
+    }
 
     val rowBg = if (isActive) zuneColors.softPink else Color.Transparent
     val titleColor = if (isActive) {
@@ -870,12 +945,6 @@ private fun ArtistPopularTrackRow(
     } else {
         MaterialTheme.colorScheme.onSurface
     }
-    val cleanAlbum = track.album.takeIf {
-        it.isNotBlank() &&
-            !it.equals("YouTube Music", ignoreCase = true) &&
-            !it.equals(track.artist, ignoreCase = true)
-    }
-    val subtitleText = cleanAlbum ?: track.artist
     val crossfadeMs = if (animConfig.enabled) animConfig.scaledDuration(200) else 0
 
     @OptIn(ExperimentalFoundationApi::class)
@@ -1225,35 +1294,44 @@ private fun ArtistDetailErrorCard(
                 textAlign = TextAlign.Center,
                 color = zuneColors.mutedMeta
             )
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
-                    )
-                    .clickable(onClick = onRetry)
-                    .padding(horizontal = 22.dp, vertical = 12.dp)
-                    .testTag("artist_detail_retry_button"),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            if (isNocheVerdeSkin()) {
+                NocheVerdePillButton(
+                    label = stringResource(R.string.artist_detail_retry),
+                    icon = Icons.Rounded.Refresh,
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("artist_detail_retry_button")
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+                        )
+                        .clickable(onClick = onRetry)
+                        .padding(horizontal = 22.dp, vertical = 12.dp)
+                        .testTag("artist_detail_retry_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.artist_detail_retry),
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = Color.White
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.artist_detail_retry),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = Color.White
+                        )
+                    }
                 }
             }
         }

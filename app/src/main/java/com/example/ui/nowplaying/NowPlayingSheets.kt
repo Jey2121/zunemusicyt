@@ -86,6 +86,9 @@ import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.AnimatedZuneEqualizer
 import com.example.ui.home.EditorialArtworkCanvas
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -118,9 +121,14 @@ internal fun PlaybackQueueSheet(
     val haptic = LocalHapticFeedback.current
     val openTrackOptions = LocalTrackOptionsOpener.current
     val zuneColors = ZuneTheme.colors
+    val isNocheVerde = isNocheVerdeSkin()
 
-    val activeBorderBrush = remember {
-        Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+    val activeBorderBrush = remember(isNocheVerde) {
+        if (isNocheVerde) {
+            Brush.horizontalGradient(listOf(NocheVerdePalette.Accent, NocheVerdePalette.Accent))
+        } else {
+            Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+        }
     }
 
     val validCurrentIndex = currentIndex.takeIf { it in queue.indices } ?: 0
@@ -182,7 +190,7 @@ internal fun PlaybackQueueSheet(
                     )
                     Text(
                         text = stringResource(R.string.now_playing_queue_subtitle, queue.size),
-                        fontFamily = ZuneMonoFontFamily,
+                        fontFamily = skinFontFamily(ZuneMonoFontFamily),
                         fontSize = 12.sp,
                         color = zuneColors.mutedMeta
                     )
@@ -217,13 +225,18 @@ internal fun PlaybackQueueSheet(
                         val track = entry.track
                         val isCurrent = originalIndex == currentIndex
                         val rowShape = RoundedCornerShape(16.dp)
-                        val bgColor = if (isCurrent) {
-                            zuneColors.softPink
-                        } else {
-                            MaterialTheme.colorScheme.surface
+                        val bgColor = when {
+                            isCurrent && isNocheVerde -> NocheVerdePalette.Pill
+                            isCurrent -> zuneColors.softPink
+                            isNocheVerde -> Color.Transparent
+                            else -> MaterialTheme.colorScheme.surface
                         }
                         val titleColor = if (isCurrent) {
-                            if (zuneColors.isDark) Color(0xFFFF79B8) else ZunePalette.DeepMagenta
+                            when {
+                                isNocheVerde -> NocheVerdePalette.Accent
+                                zuneColors.isDark -> Color(0xFFFF79B8)
+                                else -> ZunePalette.DeepMagenta
+                            }
                         } else {
                             MaterialTheme.colorScheme.onSurface
                         }
@@ -323,7 +336,7 @@ internal fun PlaybackQueueSheet(
                             } else {
                                 Text(
                                     text = track.formattedDuration,
-                                    fontFamily = ZuneMonoFontFamily,
+                                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                     fontSize = 11.5.sp,
                                     color = zuneColors.mutedMeta
                                 )
@@ -366,6 +379,14 @@ internal fun AudioOutputSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val zuneColors = ZuneTheme.colors
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.Magenta
+    val activeTextColor = when {
+        isNocheVerde -> NocheVerdePalette.Accent
+        zuneColors.isDark -> Color(0xFFFF79B8)
+        else -> ZunePalette.DeepMagenta
+    }
+    val onAccent = if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White
 
     DisposableEffect(Unit) {
         onStartCastDiscovery()
@@ -377,7 +398,7 @@ internal fun AudioOutputSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = if (isNocheVerde) NocheVerdePalette.ElevatedSurface else MaterialTheme.colorScheme.surface,
         modifier = Modifier.testTag("now_playing_audio_output_sheet")
     ) {
         Column(
@@ -426,12 +447,12 @@ internal fun AudioOutputSheet(
                         .testTag("audio_output_device_${device.id}"),
                     shape = RoundedCornerShape(16.dp),
                     color = if (device.isActive) {
-                        zuneColors.softPink
+                        if (isNocheVerde) NocheVerdePalette.Pill else zuneColors.softPink
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        if (isNocheVerde) NocheVerdePalette.Pill.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                     },
                     border = if (device.isActive) {
-                        BorderStroke(1.dp, ZunePalette.Magenta.copy(alpha = 0.45f))
+                        BorderStroke(1.dp, accent.copy(alpha = if (isNocheVerde) 0.7f else 0.45f))
                     } else {
                         null
                     }
@@ -449,7 +470,8 @@ internal fun AudioOutputSheet(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     if (device.isActive) {
-                                        zuneColors.accentDiagonalGradient
+                                        if (isNocheVerde) androidx.compose.ui.graphics.SolidColor(NocheVerdePalette.Accent)
+                                        else zuneColors.accentDiagonalGradient
                                     } else {
                                         androidx.compose.ui.graphics.SolidColor(
                                             MaterialTheme.colorScheme.surfaceContainerHighest
@@ -461,7 +483,7 @@ internal fun AudioOutputSheet(
                             Icon(
                                 imageVector = audioOutputIconFor(device.type),
                                 contentDescription = null,
-                                tint = if (device.isActive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (device.isActive) onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -486,9 +508,9 @@ internal fun AudioOutputSheet(
                                         else ->
                                             stringResource(R.string.now_playing_output_active)
                                     },
-                                    fontFamily = ZuneMonoFontFamily,
+                                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                     fontSize = 11.sp,
-                                    color = if (zuneColors.isDark) Color(0xFFFF79B8) else ZunePalette.DeepMagenta
+                                    color = activeTextColor
                                 )
                             }
                         }
@@ -498,13 +520,13 @@ internal fun AudioOutputSheet(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = ZunePalette.Magenta
+                                    color = accent
                                 )
                             } else {
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = null,
-                                    tint = ZunePalette.Magenta,
+                                    tint = accent,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -521,7 +543,7 @@ internal fun AudioOutputSheet(
 
             Text(
                 text = stringResource(R.string.now_playing_cast_section_title),
-                fontFamily = ZuneMonoFontFamily,
+                fontFamily = skinFontFamily(ZuneMonoFontFamily),
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 11.5.sp,
                 color = zuneColors.mutedMeta
@@ -568,12 +590,12 @@ internal fun AudioOutputSheet(
                             .testTag("cast_route_${route.id}"),
                         shape = RoundedCornerShape(16.dp),
                         color = if (isRouteActive) {
-                            zuneColors.softPink
+                            if (isNocheVerde) NocheVerdePalette.Pill else zuneColors.softPink
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            if (isNocheVerde) NocheVerdePalette.Pill.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                         },
                         border = if (isRouteActive) {
-                            BorderStroke(1.dp, ZunePalette.Magenta.copy(alpha = 0.45f))
+                            BorderStroke(1.dp, accent.copy(alpha = if (isNocheVerde) 0.7f else 0.45f))
                         } else {
                             null
                         }
@@ -591,7 +613,8 @@ internal fun AudioOutputSheet(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
                                         if (isRouteActive) {
-                                            zuneColors.accentDiagonalGradient
+                                            if (isNocheVerde) androidx.compose.ui.graphics.SolidColor(NocheVerdePalette.Accent)
+                                            else zuneColors.accentDiagonalGradient
                                         } else {
                                             androidx.compose.ui.graphics.SolidColor(
                                                 MaterialTheme.colorScheme.surfaceContainerHighest
@@ -603,7 +626,7 @@ internal fun AudioOutputSheet(
                                 Icon(
                                     imageVector = if (isRouteActive) Icons.Rounded.CastConnected else Icons.Rounded.Cast,
                                     contentDescription = null,
-                                    tint = if (isRouteActive) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (isRouteActive) onAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -626,13 +649,9 @@ internal fun AudioOutputSheet(
                                 }
                                 Text(
                                     text = subtitle,
-                                    fontFamily = ZuneMonoFontFamily,
+                                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                     fontSize = 11.sp,
-                                    color = if (isRouteActive) {
-                                        if (zuneColors.isDark) Color(0xFFFF79B8) else ZunePalette.DeepMagenta
-                                    } else {
-                                        zuneColors.mutedMeta
-                                    }
+                                    color = if (isRouteActive) activeTextColor else zuneColors.mutedMeta
                                 )
                             }
 
@@ -640,13 +659,13 @@ internal fun AudioOutputSheet(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = ZunePalette.Magenta
+                                    color = accent
                                 )
                             } else if (isRouteActive) {
                                 Icon(
                                     imageVector = Icons.Rounded.CheckCircle,
                                     contentDescription = null,
-                                    tint = ZunePalette.Magenta,
+                                    tint = accent,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -665,9 +684,9 @@ internal fun AudioOutputSheet(
                         .height(48.dp)
                         .testTag("audio_output_disconnect_cast_button"),
                     shape = CircleShape,
-                    border = BorderStroke(1.dp, ZunePalette.Magenta.copy(alpha = 0.65f)),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = if (zuneColors.isDark) Color(0xFFFF79B8) else ZunePalette.DeepMagenta
+                        contentColor = activeTextColor
                     )
                 ) {
                     Icon(
@@ -703,8 +722,8 @@ internal fun AudioOutputSheet(
                     .testTag("audio_output_bluetooth_settings_button"),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = ZunePalette.DeepMagenta,
-                    contentColor = Color.White
+                    containerColor = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.DeepMagenta,
+                    contentColor = onAccent
                 )
             ) {
                 Icon(

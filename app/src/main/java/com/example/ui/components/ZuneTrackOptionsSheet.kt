@@ -69,6 +69,9 @@ import com.example.R
 import com.example.domain.model.Track
 import com.example.ui.home.CollectionTrackDeleteAction
 import com.example.ui.home.EditorialArtworkCanvas
+import com.example.ui.skins.NocheVerdeConfirmDialog
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
@@ -116,20 +119,30 @@ fun ZuneTrackOptionsSheet(
     var showDeleteDownloadDialog by remember(track.id) { mutableStateOf(false) }
     var showCollectionDeleteDialog by remember(track.id, collectionDeleteAction) { mutableStateOf(false) }
     val zuneColors = ZuneTheme.colors
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.Magenta
     val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 56.dp)
-    val sheetContainerColor = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    } else {
-        MaterialTheme.colorScheme.surface
+    val sheetContainerColor = when {
+        isNocheVerde -> NocheVerdePalette.ElevatedSurface
+        zuneColors.isDark -> MaterialTheme.colorScheme.surfaceContainerLow
+        else -> MaterialTheme.colorScheme.surface
     }
-    val itemCardColor = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val itemCardColor = when {
+        isNocheVerde -> NocheVerdePalette.Pill
+        zuneColors.isDark -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
-    val itemBorderColor = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.72f else 0.9f)
-    val zuneAccentBrush = remember {
-        Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+    val itemBorderColor = if (isNocheVerde) {
+        Color.Transparent
+    } else {
+        zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.72f else 0.9f)
+    }
+    val zuneAccentBrush = remember(isNocheVerde) {
+        if (isNocheVerde) {
+            Brush.horizontalGradient(listOf(NocheVerdePalette.Divider, NocheVerdePalette.Divider))
+        } else {
+            Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+        }
     }
 
     ModalBottomSheet(
@@ -224,7 +237,7 @@ fun ZuneTrackOptionsSheet(
                         },
                         contentDescription = stringResource(R.string.home_menu_favorite),
                         tint = if (track.isFavorite) {
-                            ZunePalette.Magenta
+                            accent
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
@@ -233,13 +246,13 @@ fun ZuneTrackOptionsSheet(
                 }
             }
 
-            // Acento editorial sutil Zune (#EC008C -> #F7941D)
+            // Acento editorial sutil (verde/divisor discreto en Noche Verde, degradado en Clásico)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp)
+                    .height(if (isNocheVerde) 1.dp else 2.dp)
                     .clip(CircleShape)
-                    .background(zuneAccentBrush.let { it }, alpha = 0.55f)
+                    .background(zuneAccentBrush, alpha = if (isNocheVerde) 1f else 0.55f)
             )
 
             // 2. Bloque superior de 2 tarjetas rápidas lado a lado (Descargar | Reproducir siguiente)
@@ -265,12 +278,12 @@ fun ZuneTrackOptionsSheet(
                     icon = downloadIcon,
                     containerColor = itemCardColor,
                     borderColor = if (isDownloadHighlighted) {
-                        ZunePalette.Magenta.copy(alpha = 0.45f)
+                        accent.copy(alpha = if (isNocheVerde) 0.55f else 0.45f)
                     } else {
                         itemBorderColor
                     },
                     iconTint = if (isDownloadHighlighted) {
-                        ZunePalette.Magenta
+                        accent
                     } else {
                         MaterialTheme.colorScheme.onSurface
                     },
@@ -392,102 +405,140 @@ fun ZuneTrackOptionsSheet(
     }
 
     if (showDeleteDownloadDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteDownloadDialog = false },
-            modifier = Modifier.testTag("delete_download_confirm_dialog"),
-            title = {
-                Text(
-                    text = stringResource(R.string.delete_download_dialog_title),
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.delete_download_dialog_message),
-                    fontFamily = ZuneBodyFontFamily
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteDownloadDialog = false
-                        onDeleteDownload()
-                        onDismiss()
-                    },
-                    modifier = Modifier.testTag("delete_download_confirm_button")
-                ) {
+        if (isNocheVerde) {
+            NocheVerdeConfirmDialog(
+                title = stringResource(R.string.delete_download_dialog_title),
+                message = stringResource(R.string.delete_download_dialog_message),
+                confirmLabel = stringResource(R.string.dialog_confirm_delete),
+                dismissLabel = stringResource(R.string.dialog_cancel),
+                isDestructive = true,
+                confirmTestTag = "delete_download_confirm_button",
+                dismissTestTag = "delete_download_cancel_button",
+                onConfirm = {
+                    showDeleteDownloadDialog = false
+                    onDeleteDownload()
+                    onDismiss()
+                },
+                onDismiss = { showDeleteDownloadDialog = false },
+                modifier = Modifier.testTag("delete_download_confirm_dialog")
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showDeleteDownloadDialog = false },
+                modifier = Modifier.testTag("delete_download_confirm_dialog"),
+                title = {
                     Text(
-                        text = stringResource(R.string.dialog_confirm_delete),
+                        text = stringResource(R.string.delete_download_dialog_title),
                         fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error
+                        fontWeight = FontWeight.SemiBold
                     )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showDeleteDownloadDialog = false },
-                    modifier = Modifier.testTag("delete_download_cancel_button")
-                ) {
+                },
+                text = {
                     Text(
-                        text = stringResource(R.string.dialog_cancel),
+                        text = stringResource(R.string.delete_download_dialog_message),
                         fontFamily = ZuneBodyFontFamily
                     )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showDeleteDownloadDialog = false
+                            onDeleteDownload()
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("delete_download_confirm_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dialog_confirm_delete),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showDeleteDownloadDialog = false },
+                        modifier = Modifier.testTag("delete_download_cancel_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dialog_cancel),
+                            fontFamily = ZuneBodyFontFamily
+                        )
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 
     if (showCollectionDeleteDialog && collectionDeleteAction != null) {
-        AlertDialog(
-            onDismissRequest = { showCollectionDeleteDialog = false },
-            containerColor = sheetContainerColor,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.testTag("collection_track_delete_confirm_dialog"),
-            title = {
-                Text(
-                    text = collectionDeleteAction.dialogTitle,
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Text(
-                    text = collectionDeleteAction.dialogMessage,
-                    fontFamily = ZuneBodyFontFamily
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showCollectionDeleteDialog = false
-                        collectionDeleteAction.onConfirm()
-                        onDismiss()
-                    },
-                    modifier = Modifier.testTag("collection_track_delete_confirm_button")
-                ) {
+        if (isNocheVerde) {
+            NocheVerdeConfirmDialog(
+                title = collectionDeleteAction.dialogTitle,
+                message = collectionDeleteAction.dialogMessage,
+                confirmLabel = collectionDeleteAction.confirmLabel,
+                dismissLabel = stringResource(R.string.dialog_cancel),
+                isDestructive = true,
+                confirmTestTag = "collection_track_delete_confirm_button",
+                dismissTestTag = "collection_track_delete_cancel_button",
+                onConfirm = {
+                    showCollectionDeleteDialog = false
+                    collectionDeleteAction.onConfirm()
+                    onDismiss()
+                },
+                onDismiss = { showCollectionDeleteDialog = false },
+                modifier = Modifier.testTag("collection_track_delete_confirm_dialog")
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showCollectionDeleteDialog = false },
+                containerColor = sheetContainerColor,
+                titleContentColor = MaterialTheme.colorScheme.onSurface,
+                textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("collection_track_delete_confirm_dialog"),
+                title = {
                     Text(
-                        text = collectionDeleteAction.confirmLabel,
+                        text = collectionDeleteAction.dialogTitle,
                         fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error
+                        fontWeight = FontWeight.SemiBold
                     )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showCollectionDeleteDialog = false },
-                    modifier = Modifier.testTag("collection_track_delete_cancel_button")
-                ) {
+                },
+                text = {
                     Text(
-                        text = stringResource(R.string.dialog_cancel),
+                        text = collectionDeleteAction.dialogMessage,
                         fontFamily = ZuneBodyFontFamily
                     )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showCollectionDeleteDialog = false
+                            collectionDeleteAction.onConfirm()
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("collection_track_delete_confirm_button")
+                    ) {
+                        Text(
+                            text = collectionDeleteAction.confirmLabel,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showCollectionDeleteDialog = false },
+                        modifier = Modifier.testTag("collection_track_delete_cancel_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dialog_cancel),
+                            fontFamily = ZuneBodyFontFamily
+                        )
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 }
 
@@ -523,7 +574,7 @@ private fun TrackQuickActionCard(
                 CircularProgressIndicator(
                     modifier = Modifier.size(22.dp),
                     strokeWidth = 2.2.dp,
-                    color = ZunePalette.Magenta
+                    color = if (isNocheVerdeSkin()) NocheVerdePalette.Accent else ZunePalette.Magenta
                 )
             } else {
                 Icon(

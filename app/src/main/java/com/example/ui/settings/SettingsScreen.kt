@@ -59,8 +59,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.example.diagnostics.ZuneDiagnosticLog
+import com.example.ui.skins.NocheVerdePalette
 import com.example.ui.skins.SkinSelectorContent
 import com.example.ui.skins.ZuneSkin
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.ZuneThemeMode
 import kotlinx.coroutines.delay
 
@@ -166,11 +169,11 @@ fun SettingsScreen(
 
                 Text(
                     text = stringResource(R.string.settings_title),
-                    fontFamily = ZuneEditorialTitleFamily,
-                    fontWeight = FontWeight.Light,
-                    fontSize = 38.sp,
-                    lineHeight = 42.sp,
-                    letterSpacing = (-1.0).sp,
+                    fontFamily = if (isNocheVerdeSkin()) ZuneBodyFontFamily else ZuneEditorialTitleFamily,
+                    fontWeight = if (isNocheVerdeSkin()) FontWeight.Bold else FontWeight.Light,
+                    fontSize = if (isNocheVerdeSkin()) 30.sp else 38.sp,
+                    lineHeight = if (isNocheVerdeSkin()) 36.sp else 42.sp,
+                    letterSpacing = if (isNocheVerdeSkin()) (-0.6).sp else (-1.0).sp,
                     color = MaterialTheme.colorScheme.onBackground
                 )
             }
@@ -309,7 +312,7 @@ fun SettingsScreen(
                                         R.string.settings_crossfade_value,
                                         preferences.crossfadeSeconds
                                     ),
-                                    fontFamily = ZuneMonoFontFamily,
+                                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 13.5.sp,
                                     color = MaterialTheme.colorScheme.primary,
@@ -339,7 +342,7 @@ fun SettingsScreen(
                                 )
                                 Text(
                                     text = stringResource(R.string.settings_quality_codec_label),
-                                    fontFamily = ZuneMonoFontFamily,
+                                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                     fontWeight = FontWeight.Normal,
                                     fontSize = 12.sp,
                                     letterSpacing = 0.4.sp,
@@ -597,13 +600,14 @@ private fun SettingsDiagnosticsSection() {
             )
         }
 
+        val isNocheVerde = isNocheVerdeSkin()
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp, max = 180.dp)
                 .testTag("settings_diagnostics_log_container"),
             shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow
+            color = if (isNocheVerde) NocheVerdePalette.Pill else MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Box(
                 modifier = Modifier
@@ -613,7 +617,7 @@ private fun SettingsDiagnosticsSection() {
             ) {
                 Text(
                     text = logText.ifBlank { stringResource(R.string.settings_diagnostics_empty) },
-                    fontFamily = ZuneMonoFontFamily,
+                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                     color = if (logText.isBlank()) {
@@ -658,7 +662,7 @@ private fun SettingsDiagnosticsSection() {
                         fontFamily = ZuneBodyFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.5.sp,
-                        color = androidx.compose.ui.graphics.Color.White
+                        color = if (isNocheVerde) NocheVerdePalette.OnAccent else androidx.compose.ui.graphics.Color.White
                     )
                 }
             }
@@ -675,7 +679,7 @@ private fun SettingsDiagnosticsSection() {
                         }
                         .testTag("settings_diagnostics_clear_button"),
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    color = if (isNocheVerde) NocheVerdePalette.Pill else MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     Box(
                         modifier = Modifier.padding(horizontal = 18.dp),

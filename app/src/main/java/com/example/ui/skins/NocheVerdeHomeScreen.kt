@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -69,6 +71,9 @@ import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
+import com.example.data.remote.catalog.CatalogIds
+import com.example.data.remote.metadata.MetadataChartBundle
+import com.example.data.repository.HybridMusicRepository
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
 import com.example.data.repository.MoodPlaylistItem
@@ -87,7 +92,6 @@ import com.example.ui.home.HomeUiState
 import com.example.ui.home.LocalLibraryFilter
 import com.example.ui.home.isIndividualRecentTrack
 import com.example.ui.home.localTabItems
-import com.example.ui.home.momentsTabItems
 import com.example.ui.podcasts.PodcastsHomeUiState
 import com.example.ui.theme.ZuneBodyFontFamily
 import java.util.Locale
@@ -111,6 +115,68 @@ private data class NocheVerdeTrendingAlbumCardModel(
     val remoteAlbum: ArtistAlbumItem?,
     val localTracks: List<Track> = emptyList()
 )
+
+@Immutable
+private sealed interface NocheVerdeQuickAccessEntry {
+    val id: String
+    val title: String
+    val artworkUri: String?
+
+    @Immutable
+    data class Playlist(
+        override val id: String,
+        override val title: String,
+        override val artworkUri: String?,
+        val playlist: HybridPlaylist
+    ) : NocheVerdeQuickAccessEntry
+
+    @Immutable
+    data class Album(
+        override val id: String,
+        override val title: String,
+        override val artworkUri: String?,
+        val remoteAlbum: ArtistAlbumItem?,
+        val localTracks: List<Track> = emptyList()
+    ) : NocheVerdeQuickAccessEntry
+
+    @Immutable
+    data class ChartPlaylist(
+        override val id: String,
+        override val title: String,
+        override val artworkUri: String?,
+        val item: MoodPlaylistItem
+    ) : NocheVerdeQuickAccessEntry
+
+    @Immutable
+    data class Song(
+        override val id: String,
+        override val title: String,
+        override val artworkUri: String?,
+        val track: Track
+    ) : NocheVerdeQuickAccessEntry
+}
+
+private fun isCatalogTrackBrowseId(browseId: String): Boolean {
+    return browseId.startsWith(HybridMusicRepository.CATALOG_TRACK_ITEM_PREFIX) ||
+        CatalogIds.extractLegacyTrackItemId(browseId) != null
+}
+
+private fun isMeaningfulArtistName(name: String): Boolean {
+    val clean = name.trim().lowercase(Locale.ROOT)
+    return clean.isNotBlank() &&
+        clean != "unknown artist" &&
+        clean != "artista desconocido" &&
+        clean != "unknown" &&
+        clean != "desconocido" &&
+        clean != "various artists" &&
+        clean != "varios artistas"
+}
+
+private fun primaryArtistName(rawArtist: String): String {
+    val trimmed = rawArtist.trim()
+    val candidate = trimmed.substringBefore(",").substringBefore(" feat.").substringBefore(" ft.").trim()
+    return candidate.ifBlank { trimmed }
+}
 
 private fun isMeaningfulAlbumTitle(title: String): Boolean {
     val clean = title.trim().lowercase(Locale.ROOT)
@@ -173,6 +239,8 @@ internal fun NocheVerdeHomeBody(
     onEditPlaylist: (HybridPlaylist, String, String) -> Unit,
     onDeletePlaylist: (HybridPlaylist) -> Unit,
     onPlayPlaylist: (HybridPlaylist) -> Unit,
+    nvChartBundle: MetadataChartBundle = MetadataChartBundle(),
+    onEnsureNvHomeDataLoaded: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -188,22 +256,32 @@ internal fun NocheVerdeHomeBody(
         selectedFilterKey = selectedPodcastFilterKey
     )
 
-    // 2. Cuadrícula 2x4 de accesos recientes reales
-    val quickAccessTracks = remember(
+    LaunchedEffect(uiState.isOnline) {
+        if (uiState.isOnline) {
+            onEnsureNvHomeDataLoaded()
+        }
+    }
+
+    // 2. Cuadrícula 2x4 de accesos rápidos reales mezclando listas, álbumes, mixes y canciones recientes
+    val quickAccessSongQueue = remember(
         uiState.isOnline,
         uiState.recentlyPlayed,
         uiState.listeningHistory,
+        uiState.onlineHistoryTracks,
         uiState.favoriteTracks,
         uiState.mostPlayedTracks,
         uiState.onlineLibrarySongs,
-        uiState.allOfflineEntries
+        uiState.allOfflineEntries,
+        nvChartBundle.tracks
     ) {
         val candidates = if (uiState.isOnline) {
             uiState.recentlyPlayed.filter { it.isRemote } +
                 uiState.listeningHistory.filter { it.isRemote } +
+                uiState.onlineHistoryTracks.filter { it.isRemote } +
                 uiState.favoriteTracks.filter { it.isRemote } +
                 uiState.mostPlayedTracks.filter { it.isRemote } +
-                uiState.onlineLibrarySongs.filter { it.isRemote }
+                uiState.onlineLibrarySongs.filter { it.isRemote } +
+                nvChartBundle.tracks.filter { it.isRemote }
         } else {
             uiState.recentlyPlayed.filter { it.isLocal } +
                 uiState.listeningHistory.filter { it.isLocal } +
@@ -212,16 +290,167 @@ internal fun NocheVerdeHomeBody(
                 uiState.allOfflineEntries.map { it.track }.filter { it.isLocal }
         }
         candidates
-            .filter { isIndividualRecentTrack(it) }
+            .filter { isIndividualRecentTrack(it) && it.title.isNotBlank() }
             .distinctBy { it.id }
-            .take(QUICK_ACCESS_MAX_ITEMS)
+            .take(QUICK_ACCESS_MAX_ITEMS * 2)
     }
 
-    // 3. "Álbumes tendencia para ti": álbumes reales guardados online o derivados de la colección real
+    val quickAccessEntries = remember(
+        uiState.isOnline,
+        uiState.onlinePlaylists,
+        uiState.playlists,
+        downloadedOfflinePlaylists,
+        uiState.onlineSavedAlbums,
+        collectionOverview.albums,
+        uiState.globalChartPlaylists,
+        nvChartBundle,
+        quickAccessSongQueue
+    ) {
+        val playlistBucket = if (uiState.isOnline) {
+            (uiState.onlinePlaylists + uiState.playlists.filter { pl -> pl.tracks.any { it.isRemote } })
+                .filter { it.name.isNotBlank() }
+                .distinctBy { it.sourceBrowseId?.takeIf { bid -> bid.isNotBlank() } ?: "pl_${it.id}" }
+                .map { pl ->
+                    NocheVerdeQuickAccessEntry.Playlist(
+                        id = "qa_pl_${pl.sourceBrowseId ?: pl.id}",
+                        title = pl.name,
+                        artworkUri = pl.coverUris.firstOrNull(),
+                        playlist = pl
+                    )
+                }
+        } else {
+            (uiState.playlists.filter { pl -> pl.tracks.any { it.isLocal } } + downloadedOfflinePlaylists)
+                .filter { it.name.isNotBlank() }
+                .distinctBy { it.sourceBrowseId?.takeIf { bid -> bid.isNotBlank() } ?: "pl_${it.id}" }
+                .map { pl ->
+                    NocheVerdeQuickAccessEntry.Playlist(
+                        id = "qa_pl_${pl.sourceBrowseId ?: pl.id}",
+                        title = pl.name,
+                        artworkUri = pl.coverUris.firstOrNull(),
+                        playlist = pl
+                    )
+                }
+        }
+
+        val albumBucket = buildList {
+            if (uiState.isOnline) {
+                uiState.onlineSavedAlbums
+                    .filter { it.browseId.isNotBlank() && isMeaningfulAlbumTitle(it.title) }
+                    .forEach { album ->
+                        add(
+                            NocheVerdeQuickAccessEntry.Album(
+                                id = "qa_alb_${album.browseId}",
+                                title = album.title,
+                                artworkUri = album.artworkUri,
+                                remoteAlbum = album
+                            )
+                        )
+                    }
+            }
+            collectionOverview.albums
+                .filter { isMeaningfulAlbumTitle(it.title) && (it.browseId != null || it.tracks.isNotEmpty()) }
+                .filter { album -> uiState.isOnline || album.tracks.any { it.isLocal } }
+                .forEach { album ->
+                    val remoteRef = if (uiState.isOnline) {
+                        album.browseId?.takeIf { it.isNotBlank() }?.let { bid ->
+                            ArtistAlbumItem(
+                                browseId = bid,
+                                title = album.title,
+                                subtitle = album.artist.ifBlank { album.subtitle },
+                                artworkUri = album.artworkUri
+                            )
+                        }
+                    } else null
+                    add(
+                        NocheVerdeQuickAccessEntry.Album(
+                            id = "qa_col_alb_${album.id}",
+                            title = album.title,
+                            artworkUri = album.artworkUri,
+                            remoteAlbum = remoteRef,
+                            localTracks = album.tracks
+                        )
+                    )
+                }
+            if (uiState.isOnline) {
+                nvChartBundle.albums
+                    .filter { it.browseId.isNotBlank() && isMeaningfulAlbumTitle(it.title) }
+                    .forEach { album ->
+                        add(
+                            NocheVerdeQuickAccessEntry.Album(
+                                id = "qa_chart_alb_${album.browseId}",
+                                title = album.title,
+                                artworkUri = album.artworkUri,
+                                remoteAlbum = ArtistAlbumItem(
+                                    browseId = album.browseId,
+                                    title = album.title,
+                                    subtitle = album.subtitle,
+                                    artworkUri = album.artworkUri
+                                )
+                            )
+                        )
+                    }
+            }
+        }.distinctBy { it.title.trim().lowercase(Locale.ROOT) }
+
+        val mixBucket = if (uiState.isOnline) {
+            (nvChartBundle.playlists + uiState.globalChartPlaylists.filter { !isCatalogTrackBrowseId(it.browseId) })
+                .filter { it.browseId.isNotBlank() && it.title.isNotBlank() }
+                .distinctBy { it.browseId }
+                .map { item ->
+                    NocheVerdeQuickAccessEntry.ChartPlaylist(
+                        id = "qa_mix_${item.browseId}",
+                        title = item.title,
+                        artworkUri = item.artworkUri,
+                        item = item
+                    )
+                }
+        } else {
+            emptyList()
+        }
+
+        val songBucket = quickAccessSongQueue.map { track ->
+            NocheVerdeQuickAccessEntry.Song(
+                id = "qa_song_${track.id}",
+                title = track.title,
+                artworkUri = track.artworkUri,
+                track = track
+            )
+        }
+
+        val buckets = listOf(playlistBucket, albumBucket, mixBucket, songBucket)
+            .filter { it.isNotEmpty() }
+        val result = mutableListOf<NocheVerdeQuickAccessEntry>()
+        val seenIds = mutableSetOf<String>()
+        val seenTitles = mutableSetOf<String>()
+        var round = 0
+        while (result.size < QUICK_ACCESS_MAX_ITEMS) {
+            var addedInRound = false
+            for (bucket in buckets) {
+                if (round < bucket.size && result.size < QUICK_ACCESS_MAX_ITEMS) {
+                    val candidate = bucket[round]
+                    val normTitle = candidate.title.trim().lowercase(Locale.ROOT)
+                    if (seenIds.add(candidate.id) && seenTitles.add(normTitle)) {
+                        result.add(candidate)
+                        addedInRound = true
+                    }
+                }
+            }
+            if (!addedInRound) break
+            round++
+        }
+        result
+    }
+
+    // 3. "Álbumes tendencia para ti": guardados, colección, historial reciente o sugerencias de YouTube Music
     val trendingAlbums = remember(
         uiState.isOnline,
         uiState.onlineSavedAlbums,
-        collectionOverview.albums
+        collectionOverview.albums,
+        uiState.recentlyPlayed,
+        uiState.listeningHistory,
+        uiState.onlineHistoryTracks,
+        uiState.mostPlayedTracks,
+        nvChartBundle.albums
     ) {
         val fromSaved = if (uiState.isOnline) {
             uiState.onlineSavedAlbums
@@ -241,15 +470,18 @@ internal fun NocheVerdeHomeBody(
         }
         val fromCollection = collectionOverview.albums
             .filter { isMeaningfulAlbumTitle(it.title) && (it.browseId != null || it.tracks.isNotEmpty()) }
+            .filter { album -> uiState.isOnline || album.tracks.any { it.isLocal } }
             .map { album ->
-                val remoteRef = album.browseId?.takeIf { it.isNotBlank() }?.let { bid ->
-                    ArtistAlbumItem(
-                        browseId = bid,
-                        title = album.title,
-                        subtitle = album.artist.ifBlank { album.subtitle },
-                        artworkUri = album.artworkUri
-                    )
-                }
+                val remoteRef = if (uiState.isOnline) {
+                    album.browseId?.takeIf { it.isNotBlank() }?.let { bid ->
+                        ArtistAlbumItem(
+                            browseId = bid,
+                            title = album.title,
+                            subtitle = album.artist.ifBlank { album.subtitle },
+                            artworkUri = album.artworkUri
+                        )
+                    }
+                } else null
                 NocheVerdeTrendingAlbumCardModel(
                     id = "col_${album.id}",
                     title = album.title,
@@ -259,16 +491,60 @@ internal fun NocheVerdeHomeBody(
                     localTracks = album.tracks
                 )
             }
-        (fromSaved + fromCollection)
+        val fromHistory = (
+            uiState.recentlyPlayed +
+                uiState.listeningHistory +
+                uiState.onlineHistoryTracks +
+                uiState.mostPlayedTracks
+            )
+            .filter { if (uiState.isOnline) it.isRemote else it.isLocal }
+            .filter { isMeaningfulAlbumTitle(it.album) }
+            .groupBy { it.album.trim().lowercase(Locale.ROOT) }
+            .values
+            .mapNotNull { tracks ->
+                val lead = tracks.firstOrNull() ?: return@mapNotNull null
+                NocheVerdeTrendingAlbumCardModel(
+                    id = "hist_${lead.album.trim().lowercase(Locale.ROOT)}",
+                    title = lead.album.trim(),
+                    artistOrMeta = primaryArtistName(lead.artist),
+                    artworkUri = tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
+                    remoteAlbum = null,
+                    localTracks = tracks.distinctBy { it.id }
+                )
+            }
+        val fromCharts = if (uiState.isOnline) {
+            nvChartBundle.albums
+                .filter { it.browseId.isNotBlank() && isMeaningfulAlbumTitle(it.title) }
+                .distinctBy { it.browseId }
+                .map { album ->
+                    val artistAlbum = ArtistAlbumItem(
+                        browseId = album.browseId,
+                        title = album.title,
+                        subtitle = album.subtitle,
+                        artworkUri = album.artworkUri
+                    )
+                    NocheVerdeTrendingAlbumCardModel(
+                        id = "chart_${album.browseId}",
+                        title = album.title,
+                        artistOrMeta = album.subtitle.trim(),
+                        artworkUri = album.artworkUri,
+                        remoteAlbum = artistAlbum
+                    )
+                }
+        } else {
+            emptyList()
+        }
+        (fromSaved + fromCollection + fromHistory + fromCharts)
             .distinctBy { it.title.trim().lowercase(Locale.ROOT) }
             .take(ALBUMS_MAX_ITEMS)
     }
 
-    // 4. "Más escuchados": exactamente 3 filas numeradas con pistas reales
+    // 4. "Más escuchados": exactamente 3 filas numeradas con pistas reales o sugerencias online
     val mostPlayedTracks = remember(
         uiState.isOnline,
         uiState.mostPlayedTracks,
-        uiState.listeningHistory
+        uiState.listeningHistory,
+        nvChartBundle.tracks
     ) {
         val modeMostPlayed = if (uiState.isOnline) {
             uiState.mostPlayedTracks.filter { it.isRemote }
@@ -286,26 +562,79 @@ internal fun NocheVerdeHomeBody(
             } else {
                 uiState.listeningHistory.filter { it.isLocal }
             }
-            modeHistory
+            val fromHistory = modeHistory
                 .filter { isIndividualRecentTrack(it) }
                 .distinctBy { it.id }
-                .take(MOST_PLAYED_MAX_ITEMS)
+            if (fromHistory.isNotEmpty() || !uiState.isOnline) {
+                fromHistory.take(MOST_PLAYED_MAX_ITEMS)
+            } else {
+                nvChartBundle.tracks
+                    .filter { it.isRemote && it.title.isNotBlank() && isIndividualRecentTrack(it) }
+                    .distinctBy { it.id }
+                    .take(MOST_PLAYED_MAX_ITEMS)
+            }
         }
     }
 
-    // 5. "Artistas": fotos circulares reales
-    val artists = remember(uiState.artists) {
-        uiState.artists
-            .filter { it.name.isNotBlank() }
-            .distinctBy { it.id.ifBlank { it.name.lowercase(Locale.ROOT) } }
+    // 5. "Artistas": guardados, derivados del historial real o sugerencias de YouTube Music
+    val artists = remember(
+        uiState.isOnline,
+        uiState.artists,
+        uiState.recentlyPlayed,
+        uiState.listeningHistory,
+        uiState.onlineHistoryTracks,
+        uiState.favoriteTracks,
+        uiState.mostPlayedTracks,
+        nvChartBundle.artists
+    ) {
+        val fromSaved = uiState.artists
+            .filter { isMeaningfulArtistName(it.name) }
+        val fromHistory = (
+            uiState.recentlyPlayed +
+                uiState.listeningHistory +
+                uiState.onlineHistoryTracks +
+                uiState.favoriteTracks +
+                uiState.mostPlayedTracks
+            )
+            .filter { if (uiState.isOnline) it.isRemote else it.isLocal }
+            .mapNotNull { track ->
+                val artistName = primaryArtistName(track.artist)
+                if (!isMeaningfulArtistName(artistName)) return@mapNotNull null
+                val norm = artistName.lowercase(Locale.ROOT)
+                HomeArtistItem(
+                    id = "derived_$norm",
+                    name = artistName,
+                    genre = "",
+                    avatarUrl = track.artworkUri?.takeIf { it.isNotBlank() }
+                )
+            }
+        val fromCharts = if (uiState.isOnline) {
+            nvChartBundle.artists
+                .filter { it.browseId.isNotBlank() && isMeaningfulArtistName(it.name) }
+                .map { artist ->
+                    HomeArtistItem(
+                        id = artist.browseId,
+                        name = artist.name,
+                        genre = artist.subtitle,
+                        avatarUrl = artist.avatarUrl?.takeIf { it.isNotBlank() }
+                    )
+                }
+        } else {
+            emptyList()
+        }
+        (fromSaved + fromHistory + fromCharts)
+            .distinctBy { it.name.trim().lowercase(Locale.ROOT) }
             .take(ARTISTS_MAX_ITEMS)
     }
 
-    // 6. "Éxitos globales": portadas de 144 dp reales en modo en línea
-    val globalHits = remember(uiState.isOnline, uiState.globalChartPlaylists) {
+    // 6. "Éxitos globales": listas reales en modo en línea (preferencia por playlists del bundle de éxitos)
+    val globalHits = remember(uiState.isOnline, nvChartBundle.playlists, uiState.globalChartPlaylists) {
         if (uiState.isOnline) {
-            uiState.globalChartPlaylists
+            val chartPlaylists = nvChartBundle.playlists
                 .filter { it.title.isNotBlank() && it.browseId.isNotBlank() }
+            val fallback = uiState.globalChartPlaylists
+                .filter { it.title.isNotBlank() && it.browseId.isNotBlank() }
+            chartPlaylists.ifEmpty { fallback }
                 .distinctBy { it.browseId }
                 .take(GLOBAL_HITS_MAX_ITEMS)
         } else {
@@ -313,7 +642,7 @@ internal fun NocheVerdeHomeBody(
         }
     }
 
-    val hasAnyHomeSection = quickAccessTracks.isNotEmpty() ||
+    val hasAnyHomeSection = quickAccessEntries.isNotEmpty() ||
         trendingAlbums.isNotEmpty() ||
         mostPlayedTracks.isNotEmpty() ||
         artists.isNotEmpty() ||
@@ -366,7 +695,7 @@ internal fun NocheVerdeHomeBody(
             )
         ) {
             when (activeTab) {
-                HomeTab.MUSIC -> {
+                HomeTab.MUSIC, HomeTab.MOMENTOS -> {
                     if (!hasAnyHomeSection) {
                         item(key = "nv_home_empty", contentType = "nv_empty") {
                             NocheVerdeHomeEmptyState(
@@ -379,13 +708,29 @@ internal fun NocheVerdeHomeBody(
                         }
                     } else {
                         // 2. Cuadrícula 2 columnas x 4 filas
-                        if (quickAccessTracks.isNotEmpty()) {
+                        if (quickAccessEntries.isNotEmpty()) {
                             item(key = "nv_quick_access", contentType = "nv_quick_access_grid") {
                                 NocheVerdeQuickAccessGrid(
-                                    tracks = quickAccessTracks,
+                                    entries = quickAccessEntries,
                                     activeTrackId = activeTrackId,
                                     isPlaying = isPlaying,
-                                    onTrackClick = { track -> onPlayTrack(track, quickAccessTracks) },
+                                    onEntryClick = { entry ->
+                                        when (entry) {
+                                            is NocheVerdeQuickAccessEntry.Playlist -> onPlayPlaylist(entry.playlist)
+                                            is NocheVerdeQuickAccessEntry.Album -> when {
+                                                entry.remoteAlbum != null -> onOpenAlbum(entry.remoteAlbum)
+                                                entry.localTracks.isNotEmpty() -> onPlayTrack(
+                                                    entry.localTracks.first(),
+                                                    entry.localTracks
+                                                )
+                                            }
+                                            is NocheVerdeQuickAccessEntry.ChartPlaylist -> onOpenGlobalChartPlaylist(entry.item)
+                                            is NocheVerdeQuickAccessEntry.Song -> onPlayTrack(
+                                                entry.track,
+                                                quickAccessSongQueue.ifEmpty { listOf(entry.track) }
+                                            )
+                                        }
+                                    },
                                     modifier = Modifier.padding(horizontal = 16.dp)
                                 )
                             }
@@ -442,13 +787,14 @@ internal fun NocheVerdeHomeBody(
                         }
 
                         // 6. Éxitos globales
-                        if (globalHits.isNotEmpty()) {
+                        if (globalHits.isNotEmpty() || (uiState.isOnline && uiState.isLoadingGlobalCharts)) {
                             item(key = "nv_global_hits_spacer", contentType = "spacer") {
                                 Spacer(modifier = Modifier.height(26.dp))
                             }
                             item(key = "nv_global_hits", contentType = "nv_global_hits_carousel") {
                                 NocheVerdeGlobalHitsSection(
                                     playlists = globalHits,
+                                    isLoading = uiState.isLoadingGlobalCharts && globalHits.isEmpty(),
                                     onPlaylistClick = onOpenGlobalChartPlaylist
                                 )
                             }
@@ -469,40 +815,6 @@ internal fun NocheVerdeHomeBody(
                         onToggleFollowShow = onToggleFollowPodcastShow,
                         onPlayEpisode = onPlayPodcastEpisode,
                         onRetrySuggestions = { onEnsurePodcastsLoaded(true) }
-                    )
-                }
-
-                HomeTab.MOMENTOS -> {
-                    val offlineRecent = uiState.recentlyPlayed
-                        .filter { it.isLocal && isIndividualRecentTrack(it) }
-                        .ifEmpty {
-                            uiState.allOfflineEntries
-                                .map { it.track }
-                                .filter { it.isLocal && isIndividualRecentTrack(it) }
-                                .take(15)
-                        }
-                    val offlineMostPlayed = uiState.mostPlayedTracks
-                        .filter { it.isLocal && isIndividualRecentTrack(it) }
-                        .ifEmpty {
-                            uiState.allOfflineEntries
-                                .map { it.track }
-                                .filter { it.isLocal && isIndividualRecentTrack(it) }
-                                .take(12)
-                        }
-                    momentsTabItems(
-                        isOnline = uiState.isOnline,
-                        moods = uiState.moodMoments,
-                        isLoadingCategories = uiState.isLoadingMoodCategories,
-                        categoriesError = uiState.moodCategoriesError,
-                        offlineRecentTracks = offlineRecent,
-                        offlineMostPlayedTracks = offlineMostPlayed,
-                        offlineArtists = if (uiState.isOnline) emptyList() else uiState.artists,
-                        activeTrackId = activeTrackId,
-                        isPlaying = isPlaying,
-                        onMoodClick = onMoodClick,
-                        onRetryCategories = onRetryMoodCategories,
-                        onPlayTrack = onPlayTrack,
-                        onArtistClick = onArtistClick
                     )
                 }
 
@@ -672,12 +984,6 @@ private fun NocheVerdeTopHeader(
                         onClick = { onSelectTab(HomeTab.PODCASTS) }
                     )
                 }
-                NocheVerdeFilterPill(
-                    label = stringResource(R.string.skin_nv_pill_moments),
-                    selected = activeTab == HomeTab.MOMENTOS,
-                    testTag = "noche_verde_pill_momentos",
-                    onClick = { onSelectTab(HomeTab.MOMENTOS) }
-                )
             }
         }
     }
@@ -795,34 +1101,35 @@ private fun NocheVerdeFilterPill(
 
 @Composable
 private fun NocheVerdeQuickAccessGrid(
-    tracks: List<Track>,
+    entries: List<NocheVerdeQuickAccessEntry>,
     activeTrackId: String?,
     isPlaying: Boolean,
-    onTrackClick: (Track) -> Unit,
+    onEntryClick: (NocheVerdeQuickAccessEntry) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val rows = remember(tracks) { tracks.chunked(2) }
+    val rows = remember(entries) { entries.chunked(2) }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .testTag("noche_verde_quick_access_grid"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        rows.forEach { rowTracks ->
+        rows.forEach { rowEntries ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                rowTracks.forEach { track ->
-                    val isCurrent = track.id == activeTrackId
+                rowEntries.forEach { entry ->
+                    val isCurrent = entry is NocheVerdeQuickAccessEntry.Song && entry.track.id == activeTrackId
                     NocheVerdeQuickAccessCard(
-                        track = track,
+                        entry = entry,
+                        isCurrent = isCurrent,
                         isActive = isCurrent && isPlaying,
-                        onClick = { onTrackClick(track) },
+                        onClick = { onEntryClick(entry) },
                         modifier = Modifier.weight(1f)
                     )
                 }
-                if (rowTracks.size == 1) {
+                if (rowEntries.size == 1) {
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }
@@ -833,18 +1140,24 @@ private fun NocheVerdeQuickAccessGrid(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NocheVerdeQuickAccessCard(
-    track: Track,
+    entry: NocheVerdeQuickAccessEntry,
+    isCurrent: Boolean,
     isActive: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val trackOptionsOpener = LocalTrackOptionsOpener.current
-    var hasImageError by remember(track.id, track.artworkUri) { mutableStateOf(false) }
+    var hasImageError by remember(entry.id, entry.artworkUri) { mutableStateOf(false) }
     val artworkRequest = rememberZuneImageRequest(
-        data = track.artworkUri,
+        data = entry.artworkUri,
         width = 56.dp,
         height = 56.dp
     )
+    val fallbackIcon = if (entry is NocheVerdeQuickAccessEntry.Album) {
+        Icons.Rounded.Album
+    } else {
+        Icons.Rounded.MusicNote
+    }
 
     Row(
         modifier = modifier
@@ -853,9 +1166,11 @@ private fun NocheVerdeQuickAccessCard(
             .background(NocheVerdePalette.Pill)
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = { trackOptionsOpener(track) }
+                onLongClick = (entry as? NocheVerdeQuickAccessEntry.Song)?.let { song ->
+                    { trackOptionsOpener(song.track) }
+                }
             )
-            .testTag("noche_verde_quick_access_${track.id}"),
+            .testTag("noche_verde_quick_access_${entry.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -867,7 +1182,7 @@ private fun NocheVerdeQuickAccessCard(
             if (artworkRequest != null && !hasImageError) {
                 AsyncImage(
                     model = artworkRequest,
-                    contentDescription = track.title,
+                    contentDescription = entry.title,
                     contentScale = ContentScale.Crop,
                     onState = { state ->
                         if (state is AsyncImagePainter.State.Error) {
@@ -878,7 +1193,7 @@ private fun NocheVerdeQuickAccessCard(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.MusicNote,
+                    imageVector = fallbackIcon,
                     contentDescription = null,
                     tint = NocheVerdePalette.MutedMeta,
                     modifier = Modifier.size(22.dp)
@@ -890,15 +1205,15 @@ private fun NocheVerdeQuickAccessCard(
                 .weight(1f)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = track.title,
+                text = entry.title,
                 fontFamily = ZuneBodyFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.5.sp,
                 lineHeight = 15.5.sp,
-                color = if (isActive) NocheVerdePalette.Accent else NocheVerdePalette.OnBackground,
+                color = if (isCurrent) NocheVerdePalette.Accent else NocheVerdePalette.OnBackground,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -909,6 +1224,13 @@ private fun NocheVerdeQuickAccessCard(
                     contentDescription = null,
                     tint = NocheVerdePalette.Accent,
                     modifier = Modifier.size(16.dp)
+                )
+            } else if (isCurrent) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .rotate(45f)
+                        .background(NocheVerdePalette.Accent)
                 )
             }
         }
@@ -956,6 +1278,7 @@ private fun NocheVerdeTrendingAlbumsSection(
 @Composable
 private fun NocheVerdeGlobalHitsSection(
     playlists: List<MoodPlaylistItem>,
+    isLoading: Boolean = false,
     onPlaylistClick: (MoodPlaylistItem) -> Unit
 ) {
     val defaultSubtitle = stringResource(R.string.skin_nv_playlist_label)
@@ -969,20 +1292,35 @@ private fun NocheVerdeGlobalHitsSection(
             title = stringResource(R.string.skin_nv_section_global_hits),
             modifier = Modifier.padding(horizontal = 16.dp)
         )
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            items(items = playlists, key = { it.browseId }) { playlist ->
-                val subtitle = playlist.subtitle.trim().ifBlank { defaultSubtitle }
-                NocheVerdeMediaSquareCard(
-                    title = playlist.title,
-                    subtitle = subtitle,
-                    artworkUri = playlist.artworkUri,
-                    isAlbumPlaceholder = false,
-                    onClick = { onPlaylistClick(playlist) },
-                    testTag = "noche_verde_global_hit_${playlist.browseId}"
+        if (isLoading && playlists.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(144.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = NocheVerdePalette.Accent,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(28.dp)
                 )
+            }
+        } else {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(items = playlists, key = { it.browseId }) { playlist ->
+                    val subtitle = playlist.subtitle.trim().ifBlank { defaultSubtitle }
+                    NocheVerdeMediaSquareCard(
+                        title = playlist.title,
+                        subtitle = subtitle,
+                        artworkUri = playlist.artworkUri,
+                        isAlbumPlaceholder = false,
+                        onClick = { onPlaylistClick(playlist) },
+                        testTag = "noche_verde_global_hit_${playlist.browseId}"
+                    )
+                }
             }
         }
     }
@@ -1088,13 +1426,15 @@ private fun NocheVerdeMostPlayedSection(
                 title = stringResource(R.string.skin_nv_section_most_played),
                 modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = stringResource(R.string.skin_nv_section_most_played_subtitle),
                 fontFamily = ZuneBodyFontFamily,
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.sp,
                 color = NocheVerdePalette.MutedMeta,
-                maxLines = 1
+                maxLines = 1,
+                modifier = Modifier.padding(bottom = 2.dp)
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

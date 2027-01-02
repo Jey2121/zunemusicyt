@@ -103,6 +103,11 @@ import com.example.ui.home.FloatingZuneMiniPlayer
 import com.example.ui.home.HomeArtistItem
 import com.example.ui.home.HomeUiState
 import com.example.ui.home.PlaylistDownloadProgressState
+import com.example.ui.skins.NocheVerdeConfirmDialog
+import com.example.ui.skins.NocheVerdeDetailHeader
+import com.example.ui.skins.NocheVerdeDetailTopBar
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
@@ -414,36 +419,41 @@ fun CollectionDetailScreen(
     val playableQueue = if (isTrackListingMode) displayedTracks else rawTracks
 
     val zuneColors = ZuneTheme.colors
-    val backgroundColor = MaterialTheme.colorScheme.background
-    val ambientGradient = remember(zuneColors.themeMode, zuneColors.accentColor, category, drillDown) {
-        val primaryGlow = when (category) {
-            CollectionCategory.LIKED_SONGS -> ZunePalette.Magenta
-            CollectionCategory.RECENTLY_ADDED -> ZunePalette.Orange
-            else -> zuneColors.accentMagenta
-        }
-        val secondaryGlow = when (category) {
-            CollectionCategory.LIKED_SONGS -> ZunePalette.Orange
-            CollectionCategory.RECENTLY_ADDED -> ZunePalette.Magenta
-            else -> zuneColors.accentOrange
-        }
-        val topAlpha = when (zuneColors.themeMode) {
-            ZuneThemeMode.LIGHT -> 0.22f
-            ZuneThemeMode.SLATE -> 0.34f
-            ZuneThemeMode.AMOLED -> 0.32f
-        }
-        val midAlpha = when (zuneColors.themeMode) {
-            ZuneThemeMode.LIGHT -> 0.11f
-            ZuneThemeMode.SLATE -> 0.16f
-            ZuneThemeMode.AMOLED -> 0.14f
-        }
-        Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.00f to primaryGlow.copy(alpha = topAlpha),
-                0.38f to secondaryGlow.copy(alpha = midAlpha),
-                0.78f to backgroundColor.copy(alpha = 0.94f),
-                1.00f to backgroundColor
+    val isNocheVerde = isNocheVerdeSkin()
+    val backgroundColor = if (isNocheVerde) NocheVerdePalette.Background else MaterialTheme.colorScheme.background
+    val ambientGradient = remember(zuneColors.themeMode, zuneColors.accentColor, category, drillDown, isNocheVerde) {
+        if (isNocheVerde) {
+            Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+        } else {
+            val primaryGlow = when (category) {
+                CollectionCategory.LIKED_SONGS -> ZunePalette.Magenta
+                CollectionCategory.RECENTLY_ADDED -> ZunePalette.Orange
+                else -> zuneColors.accentMagenta
+            }
+            val secondaryGlow = when (category) {
+                CollectionCategory.LIKED_SONGS -> ZunePalette.Orange
+                CollectionCategory.RECENTLY_ADDED -> ZunePalette.Magenta
+                else -> zuneColors.accentOrange
+            }
+            val topAlpha = when (zuneColors.themeMode) {
+                ZuneThemeMode.LIGHT -> 0.22f
+                ZuneThemeMode.SLATE -> 0.34f
+                ZuneThemeMode.AMOLED -> 0.32f
+            }
+            val midAlpha = when (zuneColors.themeMode) {
+                ZuneThemeMode.LIGHT -> 0.11f
+                ZuneThemeMode.SLATE -> 0.16f
+                ZuneThemeMode.AMOLED -> 0.14f
+            }
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to primaryGlow.copy(alpha = topAlpha),
+                    0.38f to secondaryGlow.copy(alpha = midAlpha),
+                    0.78f to backgroundColor.copy(alpha = 0.94f),
+                    1.00f to backgroundColor
+                )
             )
-        )
+        }
     }
 
     val combinedPlaylistCandidates = remember(overview.isOnline, overview.allSongs, uiState.mostPlayedTracks) {
@@ -503,378 +513,564 @@ fun CollectionDetailScreen(
                 item(key = "collection_top_bar", contentType = "top_bar") {
                     var playlistMenuExpanded by remember(activePlaylist?.id) { mutableStateOf(false) }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CollectionTopCircleButton(
-                            onClick = handleBack,
-                            testTag = "collection_detail_back_button"
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                contentDescription = stringResource(R.string.content_desc_back),
-                                tint = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-
-                        if (activePlaylist != null && activePlaylistDownloadedIds.isNotEmpty()) {
-                            Box {
-                                CollectionTopCircleButton(
-                                    onClick = { playlistMenuExpanded = true },
-                                    testTag = "collection_playlist_options_button"
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = stringResource(R.string.content_desc_more_options),
-                                        tint = MaterialTheme.colorScheme.onBackground,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-
-                                DropdownMenu(
-                                    expanded = playlistMenuExpanded,
-                                    onDismissRequest = { playlistMenuExpanded = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = stringResource(R.string.delete_playlist_downloads_option),
-                                                fontFamily = ZuneBodyFontFamily,
-                                                color = MaterialTheme.colorScheme.error
-                                            )
-                                        },
-                                        leadingIcon = {
+                    if (isNocheVerde) {
+                        NocheVerdeDetailTopBar(
+                            onBack = handleBack,
+                            backTestTag = "collection_detail_back_button",
+                            trailing = {
+                                if (activePlaylist != null && activePlaylistDownloadedIds.isNotEmpty()) {
+                                    Box {
+                                        IconButton(
+                                            onClick = { playlistMenuExpanded = true },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("collection_playlist_options_button")
+                                        ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error
+                                                imageVector = Icons.Rounded.MoreVert,
+                                                contentDescription = stringResource(R.string.content_desc_more_options),
+                                                tint = NocheVerdePalette.OnBackground
                                             )
-                                        },
-                                        onClick = {
-                                            playlistMenuExpanded = false
-                                            showConfirmDeleteDownloads = true
-                                        },
-                                        modifier = Modifier.testTag("collection_playlist_delete_downloads_option")
-                                    )
+                                        }
+                                        DropdownMenu(
+                                            expanded = playlistMenuExpanded,
+                                            onDismissRequest = { playlistMenuExpanded = false },
+                                            containerColor = NocheVerdePalette.Pill
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = stringResource(R.string.delete_playlist_downloads_option),
+                                                        fontFamily = ZuneBodyFontFamily,
+                                                        color = NocheVerdePalette.Error
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = null,
+                                                        tint = NocheVerdePalette.Error
+                                                    )
+                                                },
+                                                onClick = {
+                                                    playlistMenuExpanded = false
+                                                    showConfirmDeleteDownloads = true
+                                                },
+                                                modifier = Modifier.testTag("collection_playlist_delete_downloads_option")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CollectionTopCircleButton(
+                                onClick = handleBack,
+                                testTag = "collection_detail_back_button"
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                    contentDescription = stringResource(R.string.content_desc_back),
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+
+                            if (activePlaylist != null && activePlaylistDownloadedIds.isNotEmpty()) {
+                                Box {
+                                    CollectionTopCircleButton(
+                                        onClick = { playlistMenuExpanded = true },
+                                        testTag = "collection_playlist_options_button"
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = stringResource(R.string.content_desc_more_options),
+                                            tint = MaterialTheme.colorScheme.onBackground,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = playlistMenuExpanded,
+                                        onDismissRequest = { playlistMenuExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = stringResource(R.string.delete_playlist_downloads_option),
+                                                    fontFamily = ZuneBodyFontFamily,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                playlistMenuExpanded = false
+                                                showConfirmDeleteDownloads = true
+                                            },
+                                            modifier = Modifier.testTag("collection_playlist_delete_downloads_option")
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
                     if (showConfirmDeleteDownloads && activePlaylist != null && activePlaylistDownloadedIds.isNotEmpty()) {
-                        AlertDialog(
-                            onDismissRequest = { showConfirmDeleteDownloads = false },
-                            modifier = Modifier.testTag("collection_delete_playlist_downloads_dialog"),
-                            title = {
-                                Text(
-                                    text = stringResource(R.string.delete_playlist_downloads_dialog_title),
-                                    fontFamily = ZuneBodyFontFamily,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            text = {
-                                Text(
-                                    text = stringResource(R.string.delete_playlist_downloads_dialog_message),
-                                    fontFamily = ZuneBodyFontFamily
-                                )
-                            },
-                            confirmButton = {
-                                TextButton(
-                                    onClick = {
-                                        showConfirmDeleteDownloads = false
-                                        onDeletePlaylistDownloads(activePlaylist.name, activePlaylistDownloadedIds)
-                                    },
-                                    modifier = Modifier.testTag("collection_delete_playlist_downloads_confirm")
-                                ) {
+                        if (isNocheVerde) {
+                            NocheVerdeConfirmDialog(
+                                title = stringResource(R.string.delete_playlist_downloads_dialog_title),
+                                message = stringResource(R.string.delete_playlist_downloads_dialog_message),
+                                confirmLabel = stringResource(R.string.dialog_confirm_delete),
+                                dismissLabel = stringResource(R.string.dialog_cancel),
+                                isDestructive = true,
+                                confirmTestTag = "collection_delete_playlist_downloads_confirm",
+                                dismissTestTag = "collection_delete_playlist_downloads_cancel",
+                                onConfirm = {
+                                    showConfirmDeleteDownloads = false
+                                    onDeletePlaylistDownloads(activePlaylist.name, activePlaylistDownloadedIds)
+                                },
+                                onDismiss = { showConfirmDeleteDownloads = false },
+                                modifier = Modifier.testTag("collection_delete_playlist_downloads_dialog")
+                            )
+                        } else {
+                            AlertDialog(
+                                onDismissRequest = { showConfirmDeleteDownloads = false },
+                                modifier = Modifier.testTag("collection_delete_playlist_downloads_dialog"),
+                                title = {
                                     Text(
-                                        text = stringResource(R.string.dialog_confirm_delete),
+                                        text = stringResource(R.string.delete_playlist_downloads_dialog_title),
                                         fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.error
+                                        fontWeight = FontWeight.SemiBold
                                     )
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(
-                                    onClick = { showConfirmDeleteDownloads = false },
-                                    modifier = Modifier.testTag("collection_delete_playlist_downloads_cancel")
-                                ) {
+                                },
+                                text = {
                                     Text(
-                                        text = stringResource(R.string.dialog_cancel),
+                                        text = stringResource(R.string.delete_playlist_downloads_dialog_message),
                                         fontFamily = ZuneBodyFontFamily
                                     )
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            showConfirmDeleteDownloads = false
+                                            onDeletePlaylistDownloads(activePlaylist.name, activePlaylistDownloadedIds)
+                                        },
+                                        modifier = Modifier.testTag("collection_delete_playlist_downloads_confirm")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.dialog_confirm_delete),
+                                            fontFamily = ZuneBodyFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = { showConfirmDeleteDownloads = false },
+                                        modifier = Modifier.testTag("collection_delete_playlist_downloads_cancel")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.dialog_cancel),
+                                            fontFamily = ZuneBodyFontFamily
+                                        )
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
 
                 // 2. Bloque Hero centrado + Título + Subtítulo + Fila de acciones rápidas + Búsqueda + Ordenamiento
                 item(key = "collection_hero_and_actions", contentType = "hero_actions") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                    ) {
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        CollectionDetailHeroGraphic(
-                            category = category,
-                            artworkUri = heroArtworkUri,
-                            isCircularArtwork = heroArtworkCircular,
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        )
-
-                        Spacer(modifier = Modifier.height(34.dp))
-
-                        Text(
-                            text = heroTitle,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 28.sp,
-                            lineHeight = 32.sp,
-                            letterSpacing = (-0.6).sp,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("collection_detail_title")
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Text(
-                            text = heroSubtitle,
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 14.sp,
-                            color = zuneColors.mutedMeta,
-                            modifier = Modifier.testTag("collection_detail_subtitle")
-                        )
-
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        // Fila de acciones rápidas: Reproducir (píldora Zono) + Aleatorio + Búsqueda interna (+ Nueva playlist si aplica)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            val canPlay = playableQueue.isNotEmpty()
-                            Box(
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .alpha(if (canPlay) 1f else 0.45f)
-                                    .clip(CircleShape)
-                                    .background(zuneColors.accentHorizontalGradient)
-                                    .clickable(enabled = canPlay) {
-                                        playableQueue.firstOrNull()?.let { first ->
-                                            onPlayTrack(first, playableQueue)
+                    if (isNocheVerde) {
+                        val canPlay = playableQueue.isNotEmpty()
+                        val showPlaylistDownload = activePlaylist != null &&
+                            (isActivePlaylistDownloading || activePlaylistPendingRemoteTracks.isNotEmpty() || activePlaylistDownloadedIds.isNotEmpty())
+                        val isFullyDownloaded = !isActivePlaylistDownloading &&
+                            activePlaylistPendingRemoteTracks.isEmpty() &&
+                            activePlaylistDownloadedIds.isNotEmpty()
+                        val dlProgressText = if (isActivePlaylistDownloading) {
+                            stringResource(
+                                R.string.collection_playlist_downloading_compact,
+                                playlistDownloadProgress.completedCount,
+                                playlistDownloadProgress.totalCount
+                            )
+                        } else null
+                        val fallbackIcon: ImageVector = when (category) {
+                            CollectionCategory.SONGS -> Icons.Rounded.MusicNote
+                            CollectionCategory.PLAYLISTS -> Icons.AutoMirrored.Rounded.QueueMusic
+                            CollectionCategory.ALBUMS -> Icons.Rounded.Album
+                            CollectionCategory.ARTISTS,
+                            CollectionCategory.FOLLOWED_ARTISTS -> Icons.Rounded.Person
+                            CollectionCategory.RECENTLY_ADDED -> Icons.Rounded.LibraryAdd
+                            CollectionCategory.LIKED_SONGS -> Icons.Rounded.FavoriteBorder
+                            CollectionCategory.HISTORY -> Icons.Rounded.History
+                            CollectionCategory.GENRES -> Icons.Rounded.GraphicEq
+                        }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            NocheVerdeDetailHeader(
+                                artworkUri = heroArtworkUri,
+                                title = heroTitle,
+                                metaLine = heroSubtitle,
+                                isCircularArtwork = heroArtworkCircular,
+                                artworkSize = 188.dp,
+                                fallbackIcon = fallbackIcon,
+                                titleTestTag = "collection_detail_title",
+                                showDownload = showPlaylistDownload,
+                                isDownloaded = isFullyDownloaded,
+                                isDownloading = isActivePlaylistDownloading,
+                                downloadProgressText = dlProgressText,
+                                downloadTestTag = "collection_playlist_download_button",
+                                onDownloadClick = if (showPlaylistDownload && activePlaylist != null) {
+                                    {
+                                        when {
+                                            isActivePlaylistDownloading -> onCancelPlaylistDownload()
+                                            activePlaylistPendingRemoteTracks.isNotEmpty() -> {
+                                                onDownloadPlaylistOffline(
+                                                    activePlaylistKey,
+                                                    activePlaylist.name,
+                                                    activePlaylist.tracks,
+                                                    activePlaylist.coverUris.firstOrNull()
+                                                )
+                                            }
+                                            else -> showConfirmDeleteDownloads = true
                                         }
                                     }
-                                    .padding(start = 20.dp, end = 24.dp)
-                                    .testTag("collection_detail_play_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.home_hero_play_cta),
-                                        fontFamily = ZuneBodyFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 15.5.sp,
-                                        color = Color.White
-                                    )
-                                }
-                            }
-
-                            CollectionActionCircleButton(
-                                enabled = canPlay,
-                                selected = false,
-                                onClick = {
+                                } else null,
+                                leadingExtra = {
+                                    IconButton(
+                                        onClick = {
+                                            searchVisible = !searchVisible
+                                            if (!searchVisible) searchQuery = ""
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("collection_detail_search_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = stringResource(R.string.content_desc_search),
+                                            tint = if (searchVisible) NocheVerdePalette.Accent else NocheVerdePalette.MutedMeta,
+                                            modifier = Modifier.size(25.dp)
+                                        )
+                                    }
+                                    if (category == CollectionCategory.PLAYLISTS && drillDown == null) {
+                                        IconButton(
+                                            onClick = { showCreatePlaylistSheet = true },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("collection_detail_new_playlist_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = stringResource(R.string.playlists_new_cta),
+                                                tint = NocheVerdePalette.MutedMeta,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                showShuffle = true,
+                                shuffleEnabled = canPlay,
+                                shuffleTestTag = "collection_detail_shuffle_button",
+                                onShuffleClick = {
                                     val shuffled = playableQueue.shuffled()
                                     shuffled.firstOrNull()?.let { first ->
                                         onPlayTrack(first, shuffled)
                                     }
                                 },
-                                testTag = "collection_detail_shuffle_button"
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Shuffle,
-                                    contentDescription = stringResource(R.string.content_desc_shuffle),
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-
-                            CollectionActionCircleButton(
-                                enabled = true,
-                                selected = searchVisible,
-                                onClick = {
-                                    searchVisible = !searchVisible
-                                    if (!searchVisible) searchQuery = ""
-                                },
-                                testTag = "collection_detail_search_button"
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = stringResource(R.string.content_desc_search),
-                                    tint = if (searchVisible) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-
-                            if (category == CollectionCategory.PLAYLISTS && drillDown == null) {
-                                CollectionActionCircleButton(
-                                    enabled = true,
-                                    selected = false,
-                                    onClick = { showCreatePlaylistSheet = true },
-                                    testTag = "collection_detail_new_playlist_button"
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = stringResource(R.string.playlists_new_cta),
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                showPlay = true,
+                                playEnabled = canPlay,
+                                playTestTag = "collection_detail_play_button",
+                                onPlayClick = {
+                                    playableQueue.firstOrNull()?.let { first ->
+                                        onPlayTrack(first, playableQueue)
+                                    }
                                 }
-                            }
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                        ) {
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                            if (
-                                activePlaylist != null &&
-                                (
-                                    isActivePlaylistDownloading ||
-                                        activePlaylistPendingRemoteTracks.isNotEmpty() ||
-                                        activePlaylistDownloadedIds.isNotEmpty()
-                                    )
+                            CollectionDetailHeroGraphic(
+                                category = category,
+                                artworkUri = heroArtworkUri,
+                                isCircularArtwork = heroArtworkCircular,
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                            )
+
+                            Spacer(modifier = Modifier.height(34.dp))
+
+                            Text(
+                                text = heroTitle,
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 28.sp,
+                                lineHeight = 32.sp,
+                                letterSpacing = (-0.6).sp,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("collection_detail_title")
+                            )
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Text(
+                                text = heroSubtitle,
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 14.sp,
+                                color = zuneColors.mutedMeta,
+                                modifier = Modifier.testTag("collection_detail_subtitle")
+                            )
+
+                            Spacer(modifier = Modifier.height(18.dp))
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                val haptic = LocalHapticFeedback.current
-                                val isFullyDownloaded = !isActivePlaylistDownloading &&
-                                    activePlaylistPendingRemoteTracks.isEmpty() &&
-                                    activePlaylistDownloadedIds.isNotEmpty()
-                                val pillSurface = when (zuneColors.themeMode) {
-                                    ZuneThemeMode.LIGHT -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
-                                    ZuneThemeMode.SLATE -> Color.White.copy(alpha = 0.14f)
-                                    ZuneThemeMode.AMOLED -> Color.White.copy(alpha = 0.13f)
-                                }
-                                val pillBorder = if (isActivePlaylistDownloading || isFullyDownloaded) {
-                                    ZunePalette.PlaylistAccentMagenta.copy(alpha = 0.50f)
-                                } else {
-                                    zuneColors.hairlineDivider
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = pillSurface,
-                                    border = BorderStroke(0.9.dp, pillBorder),
+                                val canPlay = playableQueue.isNotEmpty()
+                                Box(
                                     modifier = Modifier
                                         .height(48.dp)
+                                        .alpha(if (canPlay) 1f else 0.45f)
                                         .clip(CircleShape)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            when {
-                                                isActivePlaylistDownloading -> onCancelPlaylistDownload()
-                                                activePlaylistPendingRemoteTracks.isNotEmpty() -> {
-                                                    onDownloadPlaylistOffline(
-                                                        activePlaylistKey,
-                                                        activePlaylist.name,
-                                                        activePlaylist.tracks,
-                                                        activePlaylist.coverUris.firstOrNull()
-                                                    )
-                                                }
-                                                else -> showConfirmDeleteDownloads = true
+                                        .background(zuneColors.accentHorizontalGradient)
+                                        .clickable(enabled = canPlay) {
+                                            playableQueue.firstOrNull()?.let { first ->
+                                                onPlayTrack(first, playableQueue)
                                             }
                                         }
-                                        .testTag("collection_playlist_download_button")
+                                        .padding(start = 20.dp, end = 24.dp)
+                                        .testTag("collection_detail_play_button"),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        when {
-                                            isActivePlaylistDownloading -> {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(15.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = ZunePalette.PlaylistAccentMagenta
-                                                )
-                                                Text(
-                                                    text = stringResource(
-                                                        R.string.collection_playlist_downloading_compact,
-                                                        playlistDownloadProgress.completedCount,
-                                                        playlistDownloadProgress.totalCount
-                                                    ),
-                                                    fontFamily = ZuneBodyFontFamily,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 13.sp,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1
-                                                )
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = stringResource(R.string.content_desc_cancel_download),
-                                                    tint = ZunePalette.PlaylistAccentMagenta,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.home_hero_play_cta),
+                                            fontFamily = ZuneBodyFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.5.sp,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
 
-                                            isFullyDownloaded -> {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = stringResource(R.string.mood_playlist_downloaded),
-                                                    tint = ZunePalette.PlaylistAccentMagenta,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Text(
-                                                    text = stringResource(R.string.mood_playlist_downloaded),
-                                                    fontFamily = ZuneBodyFontFamily,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 13.sp,
-                                                    color = ZunePalette.PlaylistAccentMagenta,
-                                                    maxLines = 1
-                                                )
-                                            }
+                                CollectionActionCircleButton(
+                                    enabled = canPlay,
+                                    selected = false,
+                                    onClick = {
+                                        val shuffled = playableQueue.shuffled()
+                                        shuffled.firstOrNull()?.let { first ->
+                                            onPlayTrack(first, shuffled)
+                                        }
+                                    },
+                                    testTag = "collection_detail_shuffle_button"
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shuffle,
+                                        contentDescription = stringResource(R.string.content_desc_shuffle),
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
 
-                                            else -> {
-                                                val downloadLabel = if (activePlaylistDownloadedIds.isNotEmpty()) {
-                                                    stringResource(
-                                                        R.string.mood_playlist_download_remaining,
-                                                        activePlaylistPendingRemoteTracks.size
-                                                    )
-                                                } else {
-                                                    stringResource(R.string.mood_playlist_download)
+                                CollectionActionCircleButton(
+                                    enabled = true,
+                                    selected = searchVisible,
+                                    onClick = {
+                                        searchVisible = !searchVisible
+                                        if (!searchVisible) searchQuery = ""
+                                    },
+                                    testTag = "collection_detail_search_button"
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = stringResource(R.string.content_desc_search),
+                                        tint = if (searchVisible) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+
+                                if (category == CollectionCategory.PLAYLISTS && drillDown == null) {
+                                    CollectionActionCircleButton(
+                                        enabled = true,
+                                        selected = false,
+                                        onClick = { showCreatePlaylistSheet = true },
+                                        testTag = "collection_detail_new_playlist_button"
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = stringResource(R.string.playlists_new_cta),
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+
+                                if (
+                                    activePlaylist != null &&
+                                    (
+                                        isActivePlaylistDownloading ||
+                                            activePlaylistPendingRemoteTracks.isNotEmpty() ||
+                                            activePlaylistDownloadedIds.isNotEmpty()
+                                        )
+                                ) {
+                                    val haptic = LocalHapticFeedback.current
+                                    val isFullyDownloaded = !isActivePlaylistDownloading &&
+                                        activePlaylistPendingRemoteTracks.isEmpty() &&
+                                        activePlaylistDownloadedIds.isNotEmpty()
+                                    val pillSurface = when (zuneColors.themeMode) {
+                                        ZuneThemeMode.LIGHT -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                                        ZuneThemeMode.SLATE -> Color.White.copy(alpha = 0.14f)
+                                        ZuneThemeMode.AMOLED -> Color.White.copy(alpha = 0.13f)
+                                    }
+                                    val pillBorder = if (isActivePlaylistDownloading || isFullyDownloaded) {
+                                        ZunePalette.PlaylistAccentMagenta.copy(alpha = 0.50f)
+                                    } else {
+                                        zuneColors.hairlineDivider
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = pillSurface,
+                                        border = BorderStroke(0.9.dp, pillBorder),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                when {
+                                                    isActivePlaylistDownloading -> onCancelPlaylistDownload()
+                                                    activePlaylistPendingRemoteTracks.isNotEmpty() -> {
+                                                        onDownloadPlaylistOffline(
+                                                            activePlaylistKey,
+                                                            activePlaylist.name,
+                                                            activePlaylist.tracks,
+                                                            activePlaylist.coverUris.firstOrNull()
+                                                        )
+                                                    }
+                                                    else -> showConfirmDeleteDownloads = true
                                                 }
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Download,
-                                                    contentDescription = downloadLabel,
-                                                    tint = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Text(
-                                                    text = downloadLabel,
-                                                    fontFamily = ZuneBodyFontFamily,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 13.sp,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1
-                                                )
+                                            }
+                                            .testTag("collection_playlist_download_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            when {
+                                                isActivePlaylistDownloading -> {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(15.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = ZunePalette.PlaylistAccentMagenta
+                                                    )
+                                                    Text(
+                                                        text = stringResource(
+                                                            R.string.collection_playlist_downloading_compact,
+                                                            playlistDownloadProgress.completedCount,
+                                                            playlistDownloadProgress.totalCount
+                                                        ),
+                                                        fontFamily = ZuneBodyFontFamily,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 13.sp,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = stringResource(R.string.content_desc_cancel_download),
+                                                        tint = ZunePalette.PlaylistAccentMagenta,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+
+                                                isFullyDownloaded -> {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = stringResource(R.string.mood_playlist_downloaded),
+                                                        tint = ZunePalette.PlaylistAccentMagenta,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Text(
+                                                        text = stringResource(R.string.mood_playlist_downloaded),
+                                                        fontFamily = ZuneBodyFontFamily,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 13.sp,
+                                                        color = ZunePalette.PlaylistAccentMagenta,
+                                                        maxLines = 1
+                                                    )
+                                                }
+
+                                                else -> {
+                                                    val downloadLabel = if (activePlaylistDownloadedIds.isNotEmpty()) {
+                                                        stringResource(
+                                                            R.string.mood_playlist_download_remaining,
+                                                            activePlaylistPendingRemoteTracks.size
+                                                        )
+                                                    } else {
+                                                        stringResource(R.string.mood_playlist_download)
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Download,
+                                                        contentDescription = downloadLabel,
+                                                        tint = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Text(
+                                                        text = downloadLabel,
+                                                        fontFamily = ZuneBodyFontFamily,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 13.sp,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                    ) {
 
                         // Campo de búsqueda interna desplegable
                         AnimatedVisibility(
@@ -953,7 +1149,8 @@ fun CollectionDetailScreen(
 
                             DropdownMenu(
                                 expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false }
+                                onDismissRequest = { sortMenuExpanded = false },
+                                containerColor = if (isNocheVerde) NocheVerdePalette.Pill else MaterialTheme.colorScheme.surface
                             ) {
                                 CollectionSortOption.entries.forEach { option ->
                                     DropdownMenuItem(

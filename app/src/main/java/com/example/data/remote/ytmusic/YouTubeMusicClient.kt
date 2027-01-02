@@ -14,6 +14,7 @@ import com.example.domain.model.PodcastEpisode
 import com.example.domain.model.PodcastHomeSection
 import com.example.domain.model.PodcastShow
 import com.example.domain.model.ResolvedAudioStream
+import com.example.domain.model.ResolvedPodcastVideoStream
 import com.example.domain.model.SponsorSegment
 import com.example.domain.model.Track
 import com.example.domain.model.TrackSource
@@ -158,7 +159,13 @@ class YouTubeMusicClient @Inject constructor(
     // Scope independiente del llamador para devolver el primer resultado válido sin esperar llamadas bloqueantes de NewPipe.
     private val raceScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val sponsorSegmentsCache = BoundedLruCache<String, List<SponsorSegment>>(MAX_SPONSOR_CACHE_ENTRIES)
+    private val podcastVideoCache = BoundedLruCache<String, CachedPodcastVideoEntry>(MAX_PODCAST_VIDEO_CACHE_ENTRIES)
     private val activeSearchNewPipeTokens = CopyOnWriteArraySet<OkHttpCallCancelToken>()
+
+    private sealed interface CachedPodcastVideoEntry {
+        data class Available(val stream: ResolvedPodcastVideoStream) : CachedPodcastVideoEntry
+        data class Unavailable(val checkedAtEpochMs: Long) : CachedPodcastVideoEntry
+    }
 
     /**
      * Cancela de inmediato cualquier búsqueda de respaldo en curso sobre NewPipe/OkHttp.
@@ -176,8 +183,27 @@ class YouTubeMusicClient @Inject constructor(
     class OkHttpCallCancelToken {
         private val cancelled = AtomicBoolean(false)
         private val activeCalls = CopyOnWriteArraySet<okhttp3.Call>()
+        private val children = CopyOnWriteArraySet<OkHttpCallCancelToken>()
 
         fun isCancelled(): Boolean = cancelled.get()
+
+        fun createChild(): OkHttpCallCancelToken {
+            val child = OkHttpCallCancelToken()
+            if (cancelled.get()) {
+                child.cancelAll()
+                return child
+            }
+            children.add(child)
+            if (cancelled.get()) {
+                children.remove(child)
+                child.cancelAll()
+            }
+            return child
+        }
+
+        fun detachChild(child: OkHttpCallCancelToken) {
+            children.remove(child)
+        }
 
         fun register(call: okhttp3.Call) {
             if (cancelled.get()) {
@@ -200,6 +226,9 @@ class YouTubeMusicClient @Inject constructor(
                 val snapshot = activeCalls.toList()
                 activeCalls.clear()
                 snapshot.forEach { call -> runCatching { call.cancel() } }
+                val childSnapshot = children.toList()
+                children.clear()
+                childSnapshot.forEach { child -> runCatching { child.cancelAll() } }
             }
         }
     }
@@ -1340,7 +1369,7 @@ class YouTubeMusicClient @Inject constructor(
             onDiagnostics?.invoke(0, null)
             return@withContext emptyList()
         }
-        val callToken = externalCancelToken ?: OkHttpCallCancelToken()
+        val callToken = externalCancelToken?.createChild() ?: OkHttpCallCancelToken()
         val resultDeferred = CompletableDeferred<List<Track>>()
         val startNs = System.nanoTime()
         val workerJob = raceScope.launch {
@@ -1391,6 +1420,7 @@ class YouTubeMusicClient @Inject constructor(
             } ?: emptyList()
         } finally {
             callToken.cancelAll()
+            externalCancelToken?.detachChild(callToken)
             workerJob.cancel()
         }
     }
@@ -1429,8 +1459,9 @@ class YouTubeMusicClient @Inject constructor(
             val raceStartNs = System.nanoTime()
             val winnerDeferred = CompletableDeferred<ResolvedAudioStream?>()
             val remaining = AtomicInteger(2)
+            val raceFinished = AtomicBoolean(false)
             val innerTubeToken = OkHttpCallCancelToken()
-            val newPipeToken = externalCancelToken ?: OkHttpCallCancelToken()
+            val newPipeToken = externalCancelToken?.createChild() ?: OkHttpCallCancelToken()
             val innerTubeFailure = AtomicReference<String?>(null)
             val newPipeFailure = AtomicReference<String?>(null)
 
@@ -1443,7 +1474,7 @@ class YouTubeMusicClient @Inject constructor(
             val innerTubeJob = raceScope.launch {
                 val startNs = System.nanoTime()
                 try {
-                    if (innerTubeToken.isCancelled()) return@launch
+                    if (raceFinished.get() || innerTubeToken.isCancelled()) return@launch
                     val extractResult = innerTubeXStreamEngine.extractDirectAudioStream(
                         videoId = videoId,
                         preferOpus = preferOpus,
@@ -1456,7 +1487,7 @@ class YouTubeMusicClient @Inject constructor(
                     val stream = extractResult.getOrNull()
                     if (stream != null && stream.streamUrl.isNotBlank()) {
                         winnerDeferred.complete(stream)
-                    } else if (!innerTubeToken.isCancelled()) {
+                    } else if (!raceFinished.get()) {
                         val reason = if (err != null) {
                             "${summarizeStreamError(err)} (${elapsedMs}ms)"
                         } else {
@@ -1468,7 +1499,7 @@ class YouTubeMusicClient @Inject constructor(
                 } catch (ce: kotlinx.coroutines.CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
-                    if (!innerTubeToken.isCancelled()) {
+                    if (!raceFinished.get()) {
                         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                         val reason = "${summarizeStreamError(t)} (${elapsedMs}ms)"
                         innerTubeFailure.set(reason)
@@ -1482,7 +1513,12 @@ class YouTubeMusicClient @Inject constructor(
             val newPipeJob = raceScope.launch {
                 val startNs = System.nanoTime()
                 try {
-                    if (newPipeToken.isCancelled()) return@launch
+                    if (raceFinished.get() || newPipeToken.isCancelled()) {
+                        if (!raceFinished.get()) {
+                            newPipeFailure.set("cancelado externamente")
+                        }
+                        return@launch
+                    }
                     val stream = resolveWithNewPipeFallback(
                         videoId = videoId,
                         preferOpus = if (forceAlternateFormat) !preferOpus else preferOpus,
@@ -1491,16 +1527,20 @@ class YouTubeMusicClient @Inject constructor(
                     )
                     if (stream.streamUrl.isNotBlank()) {
                         winnerDeferred.complete(stream)
-                    } else if (!newPipeToken.isCancelled()) {
+                    } else if (!raceFinished.get()) {
                         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                         val reason = "stream vacío (${elapsedMs}ms)"
                         newPipeFailure.set(reason)
                         Log.w(DIAG_LOG_TAG, "NP falló [$videoId]: $reason")
                     }
                 } catch (ce: kotlinx.coroutines.CancellationException) {
+                    if (!raceFinished.get()) {
+                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                        newPipeFailure.set("cancelado (${elapsedMs}ms)")
+                    }
                     throw ce
                 } catch (t: Throwable) {
-                    if (!newPipeToken.isCancelled()) {
+                    if (!raceFinished.get()) {
                         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                         val reason = "${summarizeStreamError(t)} (${elapsedMs}ms)"
                         newPipeFailure.set(reason)
@@ -1516,8 +1556,10 @@ class YouTubeMusicClient @Inject constructor(
                     winnerDeferred.await()
                 }
             } finally {
+                raceFinished.set(true)
                 innerTubeToken.cancelAll()
                 newPipeToken.cancelAll()
+                externalCancelToken?.detachChild(newPipeToken)
                 innerTubeJob.cancel()
                 newPipeJob.cancel()
             } ?: run {
@@ -1575,7 +1617,7 @@ class YouTubeMusicClient @Inject constructor(
         qualityPreset: AudioQualityPreset,
         externalCancelToken: OkHttpCallCancelToken? = null
     ): ResolvedAudioStream = withContext(ioDispatcher) {
-        val callToken = externalCancelToken ?: OkHttpCallCancelToken()
+        val callToken = externalCancelToken?.createChild() ?: OkHttpCallCancelToken()
         val infoDeferred = CompletableDeferred<StreamInfo?>()
         val workerError = AtomicReference<Throwable?>(null)
         val startNs = System.nanoTime()
@@ -1614,6 +1656,7 @@ class YouTubeMusicClient @Inject constructor(
             }
         } finally {
             callToken.cancelAll()
+            externalCancelToken?.detachChild(callToken)
             workerJob.cancel()
         } ?: run {
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
@@ -1662,6 +1705,127 @@ class YouTubeMusicClient @Inject constructor(
     }
 
     /**
+     * Resuelve el stream de video progresivo muxed (con audio incluido, priorizando 360p MP4 / itag=18)
+     * para un episodio de podcast. Devuelve `null` si el episodio no tiene video progresivo disponible.
+     * Nunca debe invocarse para pistas de música.
+     */
+    suspend fun resolveProgressivePodcastVideoStream(
+        videoIdOrUrl: String,
+        forceRefresh: Boolean = false
+    ): Result<ResolvedPodcastVideoStream?> = withContext(ioDispatcher) {
+        val videoId = extractVideoId(videoIdOrUrl) ?: return@withContext Result.success(null)
+        if (!forceRefresh) {
+            when (val cached = podcastVideoCache[videoId]) {
+                is CachedPodcastVideoEntry.Available -> {
+                    if (!cached.stream.isExpired()) {
+                        return@withContext Result.success(cached.stream)
+                    }
+                    podcastVideoCache.remove(videoId)
+                }
+                is CachedPodcastVideoEntry.Unavailable -> {
+                    val ageMs = System.currentTimeMillis() - cached.checkedAtEpochMs
+                    if (ageMs in 0 until PODCAST_VIDEO_NEGATIVE_CACHE_TTL_MS) {
+                        return@withContext Result.success(null)
+                    }
+                    podcastVideoCache.remove(videoId)
+                }
+                null -> Unit
+            }
+        } else {
+            podcastVideoCache.remove(videoId)
+        }
+
+        val callToken = OkHttpCallCancelToken()
+        val infoDeferred = CompletableDeferred<StreamInfo?>()
+        val watchUrl = buildWatchUrl(videoId)
+        val workerJob = raceScope.launch {
+            try {
+                if (callToken.isCancelled()) {
+                    infoDeferred.complete(null)
+                    return@launch
+                }
+                ensureInitialized()
+                val fetched = executeWithNewPipeCancelToken(callToken) {
+                    StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+                }
+                infoDeferred.complete(fetched)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                infoDeferred.complete(null)
+                throw ce
+            } catch (t: Throwable) {
+                if (!callToken.isCancelled()) {
+                    Log.w(DIAG_LOG_TAG, "Podcast video StreamInfo falló [$videoId]: ${summarizeStreamError(t)}")
+                }
+                infoDeferred.complete(null)
+            }
+        }
+
+        val streamInfo = try {
+            withTimeoutOrNull(NEWPIPE_FALLBACK_TIMEOUT_MS) {
+                infoDeferred.await()
+            }
+        } finally {
+            callToken.cancelAll()
+            workerJob.cancel()
+        } ?: return@withContext Result.success(null)
+
+        val candidates = streamInfo.videoStreams.orEmpty()
+            .filter { stream ->
+                stream.isUrl &&
+                    stream.content.isNotBlank() &&
+                    stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
+            }
+            .sortedByDescending { stream ->
+                val itag = runCatching {
+                    Uri.parse(stream.content).getQueryParameter("itag")
+                }.getOrNull()
+                val isMp4 = stream.format == MediaFormat.MPEG_4 ||
+                    stream.format?.mimeType?.contains("mp4", ignoreCase = true) == true
+                val h = stream.height.takeIf { it > 0 } ?: 0
+                var score = 0
+                if (itag == "18") score += 10_000
+                if (isMp4) score += 2_000
+                if (h == 360) score += 1_000
+                else if (h in 240..480) score += 500 - kotlin.math.abs(h - 360)
+                else if (h > 480) score += 100 - (h - 480) / 10
+                score
+            }
+
+        for (candidate in candidates.take(2)) {
+            val streamUrl = candidate.content
+            if (probeAudioStreamUrl(streamUrl)) {
+                val h = candidate.height.takeIf { it > 0 } ?: 360
+                val w = ((h * 16) / 9).coerceAtLeast(320)
+                val headers = buildPlaybackHeadersForUrl(
+                    url = streamUrl,
+                    videoId = videoId,
+                    includeSessionAuth = false
+                )
+                val cleanMime = candidate.format?.mimeType
+                    ?.substringBefore(';')
+                    ?.trim()
+                    ?.takeIf { it.startsWith("video/", ignoreCase = true) }
+                    ?: "video/mp4"
+                val resolved = ResolvedPodcastVideoStream(
+                    videoId = videoId,
+                    streamUrl = streamUrl,
+                    mimeType = cleanMime,
+                    width = w,
+                    height = h,
+                    durationMs = (streamInfo.duration * 1000L).coerceAtLeast(0L),
+                    expiresAtEpochMs = extractExpiryEpochMs(streamUrl),
+                    requestHeaders = headers
+                )
+                podcastVideoCache[videoId] = CachedPodcastVideoEntry.Available(resolved)
+                return@withContext Result.success(resolved)
+            }
+        }
+
+        podcastVideoCache[videoId] = CachedPodcastVideoEntry.Unavailable(System.currentTimeMillis())
+        Result.success(null)
+    }
+
+    /**
      * Limpia las cabeceras y firmas cacheadas para un `videoId` cuando su URL falla o devuelve 403/410.
      */
     fun clearCachedHeaders(videoId: String) {
@@ -1675,6 +1839,7 @@ class YouTubeMusicClient @Inject constructor(
     fun invalidateVisitorDataAndAllHeaders() {
         cachedVisitorData = ""
         cachedAnonymousVisitorData = ""
+        podcastVideoCache.clear()
         innerTubeXStreamEngine.invalidateVisitorDataAndAllHeaders()
     }
 
@@ -2299,8 +2464,25 @@ class YouTubeMusicClient @Inject constructor(
                 ?.trim()
                 ?.take(120)
                 .orEmpty()
+            val causeDetail = error.cause
+                ?.takeIf { it !== error }
+                ?.let { cause ->
+                    val causeMsg = cause.message
+                        ?.replace(URL_SANITIZE_REGEX, "[url]")
+                        ?.replace(BEARER_SANITIZE_REGEX, "Bearer [redacted]")
+                        ?.replace(SENSITIVE_KV_REGEX, "$1=[redacted]")
+                        ?.replace(Regex("\\s+"), " ")
+                        ?.trim()
+                        ?.take(80)
+                        .orEmpty()
+                    if (causeMsg.isNotBlank() && !rawMessage.contains(causeMsg, ignoreCase = true)) {
+                        "causa=${cause.javaClass.simpleName}: $causeMsg"
+                    } else {
+                        null
+                    }
+                }
             val codePart = httpCode?.let { "HTTP $it" }
-            return listOfNotNull(className, codePart, rawMessage.takeIf { it.isNotBlank() })
+            return listOfNotNull(className, codePart, rawMessage.takeIf { it.isNotBlank() }, causeDetail)
                 .joinToString(" | ")
         }
 
@@ -2336,6 +2518,8 @@ class YouTubeMusicClient @Inject constructor(
         private const val SEGMENT_MERGE_GAP_MS = 500L
         private const val SPONSORBLOCK_JOIN_GRACE_MS = 250L
         private const val MAX_SPONSOR_CACHE_ENTRIES = 128
+        private const val MAX_PODCAST_VIDEO_CACHE_ENTRIES = 32
+        private const val PODCAST_VIDEO_NEGATIVE_CACHE_TTL_MS = 15 * 60_000L
         private const val SPONSORBLOCK_HARD_TIMEOUT_MS = 2_800L
         private const val UNKNOWN_TITLE = "Sin título"
         private const val UNKNOWN_ARTIST = "Artista desconocido"

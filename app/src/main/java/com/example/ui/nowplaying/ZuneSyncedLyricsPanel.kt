@@ -63,6 +63,8 @@ import com.example.data.lyrics.LyricLine
 import com.example.domain.model.Track
 import com.example.playback.LocalPlaybackPositionFlow
 import com.example.ui.home.LyricsUiState
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
@@ -106,9 +108,14 @@ internal fun ZuneSyncedLyricsPanel(
         }
     }
 
+    val isNocheVerde = isNocheVerdeSkin()
     val activeLineColor = if (isDark) Color.White else Color(0xFF0E0E12)
     val adjacentLineColor = if (isDark) Color(0xFF9E9EA8) else Color(0xFF6F6B70)
-    val accentColor = if (isDark) Color(0xFFFF82C0) else ZunePalette.DeepMagenta
+    val accentColor = when {
+        isNocheVerde -> NocheVerdePalette.Accent
+        isDark -> Color(0xFFFF82C0)
+        else -> ZunePalette.DeepMagenta
+    }
 
     // Degradado vertical suave en la zona inferior: transparente arriba -> fondo sólido abajo
     val bottomFadeGradient = remember(backgroundColor) {
@@ -257,20 +264,25 @@ internal fun ZuneSyncedLyricsPanel(
                 }
             }
 
-            // Indicador de acento inferior (36dp x 3dp, degradado magenta -> naranja)
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 4.dp)
-                    .width(36.dp)
-                    .height(3.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(ZunePalette.Magenta, ZunePalette.Orange)
+            // Indicador de acento inferior (36dp x 3dp, verde sólido en Noche Verde, degradado en Clásico)
+            val accentBarModifier = Modifier
+                .padding(top = 10.dp, bottom = 4.dp)
+                .width(36.dp)
+                .height(3.dp)
+                .clip(CircleShape)
+                .let { base ->
+                    if (isNocheVerde) {
+                        base.background(NocheVerdePalette.Accent)
+                    } else {
+                        base.background(
+                            Brush.horizontalGradient(
+                                colors = listOf(ZunePalette.Magenta, ZunePalette.Orange)
+                            )
                         )
-                    )
-                    .testTag("now_playing_lyrics_accent_bar")
-            )
+                    }
+                }
+                .testTag("now_playing_lyrics_accent_bar")
+            Box(modifier = accentBarModifier)
         }
     }
 }
@@ -336,7 +348,11 @@ private fun SyncedThreeLineFocusBlock(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(
-                            if (floatingHighlight) ZuneTheme.colors.softPink else Color.Transparent
+                            when {
+                                !floatingHighlight -> Color.Transparent
+                                isNocheVerdeSkin() -> NocheVerdePalette.Accent.copy(alpha = 0.16f)
+                                else -> ZuneTheme.colors.softPink
+                            }
                         )
                         .padding(
                             horizontal = if (floatingHighlight) 12.dp else 0.dp,

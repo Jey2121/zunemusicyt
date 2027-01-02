@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -38,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,9 +71,11 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import com.example.R
+import com.example.data.remote.catalog.CatalogIds
 import com.example.data.repository.MoodMoment
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.theme.ZuneBodyFontFamily
+import java.util.Locale
 
 private val NocheVerdeSearchAvatarAmber = Color(0xFF5E4312)
 private val NocheVerdeSearchBarText = Color(0xFF121212)
@@ -112,7 +116,10 @@ data class NocheVerdeSearchExtras(
     val onOpenGlobalCharts: () -> Unit = {},
     val onOpenPodcastsTab: () -> Unit = {},
     val onOpenLocalLibrary: () -> Unit = {},
-    val onRetryMoods: () -> Unit = {}
+    val onRetryMoods: () -> Unit = {},
+    val onEnsureMoodsLoaded: () -> Unit = {},
+    val categoryCoverUrls: Map<String, String> = emptyMap(),
+    val onRequestCategoryCover: (MoodMoment, Set<String>) -> Unit = { _, _ -> }
 )
 
 @Immutable
@@ -122,8 +129,23 @@ private data class NocheVerdeBrowseCardItem(
     val backgroundColor: Color,
     val artworkUri: String?,
     val fallbackIcon: ImageVector,
+    val sourceMood: MoodMoment? = null,
     val onClick: () -> Unit
 )
+
+private fun normalizeNvCoverUrl(url: String?): String? {
+    val clean = url?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    return clean.substringBefore('?').lowercase(Locale.ROOT)
+}
+
+private fun isGlobalHitsMood(mood: MoodMoment): Boolean {
+    if (CatalogIds.isChartsMoodId(mood.browseId)) return true
+    if (mood.id.equals("yt_mood_global_charts", ignoreCase = true)) return true
+    val normalizedTitle = mood.title.trim().lowercase(Locale.ROOT)
+        .replace('é', 'e')
+    return normalizedTitle == "exitos globales"
+}
 
 @Composable
 internal fun NocheVerdeSearchHeader(
@@ -325,10 +347,24 @@ internal fun NocheVerdeSearchBrowseContent(
     val globalHitsTitle = stringResource(R.string.skin_nv_search_card_global_hits)
     val localTitle = stringResource(R.string.skin_nv_search_card_local)
 
+    val moreForYouTitle = stringResource(R.string.skin_nv_search_more_for_you)
+    val genresFallbackTitle = stringResource(R.string.moments_section_genres_fallback)
+
+    LaunchedEffect(isOfflineMode) {
+        if (!isOfflineMode && extras.moodMoments.isEmpty() && !extras.isLoadingMoods && extras.moodsError.isNullOrBlank()) {
+            extras.onEnsureMoodsLoaded()
+        }
+    }
+
+    val chartMood = remember(extras.moodMoments) {
+        extras.moodMoments.firstOrNull { isGlobalHitsMood(it) }
+    }
+
     // Solo categorías que realmente existen en la app y en el modo actual
     val coreCards = remember(
         isOfflineMode,
         extras.hasGlobalCharts,
+        chartMood,
         extras.globalChartsArtworkUri,
         extras.musicArtworkUri,
         extras.hasLocalTracks,
@@ -338,6 +374,12 @@ internal fun NocheVerdeSearchBrowseContent(
         globalHitsTitle,
         localTitle
     ) {
+        val seenCoverUrls = mutableSetOf<String>()
+        fun claimUnique(candidate: String?): String? {
+            val clean = candidate?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            val norm = normalizeNvCoverUrl(clean) ?: return null
+            return if (seenCoverUrls.add(norm)) clean else null
+        }
         buildList {
             if (!isOfflineMode) {
                 add(
@@ -345,7 +387,7 @@ internal fun NocheVerdeSearchBrowseContent(
                         id = "nv_cat_music",
                         title = musicTitle,
                         backgroundColor = NocheVerdeCategoryPalette[0],
-                        artworkUri = extras.musicArtworkUri,
+                        artworkUri = claimUnique(extras.musicArtworkUri),
                         fallbackIcon = Icons.Rounded.MusicNote,
                         onClick = onFocusSearchBar
                     )
@@ -360,15 +402,26 @@ internal fun NocheVerdeSearchBrowseContent(
                         onClick = extras.onOpenPodcastsTab
                     )
                 )
-                if (extras.hasGlobalCharts) {
+                if (extras.hasGlobalCharts || chartMood != null) {
+                    val globalArt = extras.globalChartsArtworkUri?.takeIf { it.isNotBlank() }
+                        ?: chartMood?.primaryArtworkUri?.takeIf { it.isNotBlank() }
+                    val openGlobalHits: () -> Unit = if (
+                        chartMood != null &&
+                        chartMood.browseId.isNotBlank() &&
+                        !CatalogIds.isChartsMoodId(chartMood.browseId)
+                    ) {
+                        { extras.onOpenMoodCategory(chartMood) }
+                    } else {
+                        extras.onOpenGlobalCharts
+                    }
                     add(
                         NocheVerdeBrowseCardItem(
                             id = "nv_cat_global_hits",
                             title = globalHitsTitle,
                             backgroundColor = NocheVerdeCategoryPalette[2],
-                            artworkUri = extras.globalChartsArtworkUri,
+                            artworkUri = claimUnique(globalArt),
                             fallbackIcon = Icons.Rounded.GraphicEq,
-                            onClick = extras.onOpenGlobalCharts
+                            onClick = openGlobalHits
                         )
                     )
                 }
@@ -379,7 +432,7 @@ internal fun NocheVerdeSearchBrowseContent(
                         id = "nv_cat_local",
                         title = localTitle,
                         backgroundColor = NocheVerdeCategoryPalette[3],
-                        artworkUri = extras.localArtworkUri,
+                        artworkUri = claimUnique(extras.localArtworkUri),
                         fallbackIcon = Icons.Rounded.LibraryMusic,
                         onClick = extras.onOpenLocalLibrary
                     )
@@ -388,30 +441,60 @@ internal fun NocheVerdeSearchBrowseContent(
         }
     }
 
-    val momentCards = remember(isOfflineMode, extras.moodMoments) {
+    val reservedCoreUrls = remember(coreCards) {
+        coreCards.mapNotNull { it.artworkUri?.takeIf { uri -> uri.isNotBlank() } }.toSet()
+    }
+
+    val momentSections = remember(
+        isOfflineMode,
+        extras.moodMoments,
+        extras.categoryCoverUrls,
+        reservedCoreUrls,
+        coreCards.size,
+        chartMood
+    ) {
         if (isOfflineMode) {
             emptyList()
         } else {
+            val usedUrls = reservedCoreUrls.mapNotNull { normalizeNvCoverUrl(it) }.toMutableSet()
+            var globalIndex = 0
+            val grouped = LinkedHashMap<String, MutableList<NocheVerdeBrowseCardItem>>()
             extras.moodMoments
-                .filter { it.title.isNotBlank() }
-                .distinctBy { it.id.ifBlank { it.title.lowercase() } }
-                .mapIndexed { index, mood ->
-                    val colorIndex = (index + coreCards.size) % NocheVerdeCategoryPalette.size
+                .filter { mood ->
+                    mood.title.isNotBlank() &&
+                        (chartMood == null || mood.id != chartMood.id) &&
+                        !isGlobalHitsMood(mood)
+                }
+                .distinctBy { mood ->
+                    mood.id.ifBlank { "${mood.browseId}_${mood.params}_${mood.title.lowercase(Locale.ROOT)}" }
+                }
+                .forEach { mood ->
+                    val colorIndex = (globalIndex + coreCards.size) % NocheVerdeCategoryPalette.size
+                    globalIndex++
                     val resolvedBg = if (mood.stripeColorArgb != null && mood.stripeColorArgb != 0L) {
                         Color(mood.stripeColorArgb.toInt()).copy(alpha = 1f)
                     } else {
                         NocheVerdeCategoryPalette[colorIndex]
                     }
-                    NocheVerdeBrowseCardItem(
+                    val candidateCover = mood.primaryArtworkUri?.takeIf { it.isNotBlank() }
+                        ?: mood.secondaryArtworkUri?.takeIf { it.isNotBlank() }
+                        ?: extras.categoryCoverUrls[mood.id]?.takeIf { it.isNotBlank() }
+                    val uniqueCover = candidateCover?.takeIf { url ->
+                        val norm = normalizeNvCoverUrl(url)
+                        norm != null && usedUrls.add(norm)
+                    }
+                    val card = NocheVerdeBrowseCardItem(
                         id = "nv_mood_${mood.id}",
                         title = mood.title,
                         backgroundColor = resolvedBg,
-                        artworkUri = mood.primaryArtworkUri?.takeIf { it.isNotBlank() }
-                            ?: mood.secondaryArtworkUri?.takeIf { it.isNotBlank() },
+                        artworkUri = uniqueCover,
                         fallbackIcon = Icons.Rounded.MusicNote,
+                        sourceMood = mood,
                         onClick = { extras.onOpenMoodCategory(mood) }
                     )
+                    grouped.getOrPut(mood.sectionTitle.trim()) { mutableListOf() }.add(card)
                 }
+            grouped.entries.map { it.key to it.value }
         }
     }
 
@@ -420,28 +503,60 @@ internal fun NocheVerdeSearchBrowseContent(
             .fillMaxSize()
             .testTag("noche_verde_search_browse"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (coreCards.isNotEmpty()) {
             item(key = "nv_search_core_grid") {
-                NocheVerdeCategoryGrid(cards = coreCards)
+                NocheVerdeCategoryGrid(
+                    cards = coreCards,
+                    reservedUrls = reservedCoreUrls,
+                    isOfflineMode = isOfflineMode,
+                    onRequestCategoryCover = extras.onRequestCategoryCover
+                )
             }
         }
 
-        if (momentCards.isNotEmpty()) {
-            item(key = "nv_search_moments_header") {
-                Text(
-                    text = stringResource(R.string.skin_nv_search_more_for_you),
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp,
-                    lineHeight = 24.sp,
-                    letterSpacing = (-0.2).sp,
-                    color = NocheVerdePalette.OnBackground
-                )
-            }
-            item(key = "nv_search_moments_grid") {
-                NocheVerdeCategoryGrid(cards = momentCards)
+        if (momentSections.isNotEmpty()) {
+            momentSections.forEachIndexed { sectionIndex, (rawSectionTitle, sectionCards) ->
+                val heading = rawSectionTitle.ifBlank {
+                    if (sectionIndex == 0) moreForYouTitle else genresFallbackTitle
+                }
+                item(key = "nv_search_moments_header_${sectionIndex}_$rawSectionTitle") {
+                    Text(
+                        text = heading,
+                        fontFamily = ZuneBodyFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        lineHeight = 24.sp,
+                        letterSpacing = (-0.2).sp,
+                        color = NocheVerdePalette.OnBackground,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                    )
+                }
+                val sectionRows = sectionCards.chunked(2)
+                itemsIndexed(
+                    items = sectionRows,
+                    key = { rowIndex, row -> "nv_mood_row_${sectionIndex}_${rowIndex}_${row.first().id}" },
+                    contentType = { _, _ -> "nv_mood_row" }
+                ) { _, rowCards ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowCards.forEach { card ->
+                            NocheVerdeCategoryTile(
+                                item = card,
+                                reservedUrls = reservedCoreUrls,
+                                isOfflineMode = isOfflineMode,
+                                onRequestCategoryCover = extras.onRequestCategoryCover,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowCards.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         } else if (!isOfflineMode && extras.isLoadingMoods) {
             item(key = "nv_search_moods_loading") {
@@ -513,7 +628,10 @@ internal fun NocheVerdeSearchBrowseContent(
 
 @Composable
 private fun NocheVerdeCategoryGrid(
-    cards: List<NocheVerdeBrowseCardItem>
+    cards: List<NocheVerdeBrowseCardItem>,
+    reservedUrls: Set<String>,
+    isOfflineMode: Boolean,
+    onRequestCategoryCover: (MoodMoment, Set<String>) -> Unit
 ) {
     val rows = remember(cards) { cards.chunked(2) }
     Column(
@@ -528,6 +646,9 @@ private fun NocheVerdeCategoryGrid(
                 rowCards.forEach { card ->
                     NocheVerdeCategoryTile(
                         item = card,
+                        reservedUrls = reservedUrls,
+                        isOfflineMode = isOfflineMode,
+                        onRequestCategoryCover = onRequestCategoryCover,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -542,8 +663,17 @@ private fun NocheVerdeCategoryGrid(
 @Composable
 private fun NocheVerdeCategoryTile(
     item: NocheVerdeBrowseCardItem,
+    reservedUrls: Set<String>,
+    isOfflineMode: Boolean,
+    onRequestCategoryCover: (MoodMoment, Set<String>) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val mood = item.sourceMood
+    if (mood != null && !isOfflineMode && item.artworkUri.isNullOrBlank()) {
+        LaunchedEffect(mood.id) {
+            onRequestCategoryCover(mood, reservedUrls)
+        }
+    }
     var hasImageError by remember(item.id, item.artworkUri) { mutableStateOf(false) }
     val artworkRequest = rememberZuneImageRequest(
         data = item.artworkUri,

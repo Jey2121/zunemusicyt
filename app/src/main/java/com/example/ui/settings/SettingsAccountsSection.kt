@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.ui.components.SpotifyLogoMark
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneTheme
 
@@ -69,15 +71,16 @@ internal fun AccountsSectionContent(
     val zuneColors = ZuneTheme.colors
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
 
-    val rowDividerColor = if (zuneColors.isDark) {
-        Color.White.copy(alpha = 0.09f)
-    } else {
-        zuneColors.hairlineDivider.copy(alpha = 0.50f)
+    val isNocheVerde = isNocheVerdeSkin()
+    val rowDividerColor = when {
+        isNocheVerde -> NocheVerdePalette.Divider
+        zuneColors.isDark -> Color.White.copy(alpha = 0.09f)
+        else -> zuneColors.hairlineDivider.copy(alpha = 0.50f)
     }
-    val outlineBorder = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.outlineVariant
-    } else {
-        Color(0xFFE8E2E6)
+    val outlineBorder = when {
+        isNocheVerde -> NocheVerdePalette.Divider
+        zuneColors.isDark -> MaterialTheme.colorScheme.outlineVariant
+        else -> Color(0xFFE8E2E6)
     }
 
     Column(
@@ -228,7 +231,9 @@ private fun SpotifyImportPlaylistDialog(
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val inputRequiredMessage = stringResource(R.string.settings_spotify_dialog_input_required)
-    val pillAccentColor = zuneColors.accentMagenta
+    val isNocheVerde = isNocheVerdeSkin()
+    val pillAccentColor = if (isNocheVerde) NocheVerdePalette.Accent else zuneColors.accentMagenta
+    val confirmInk = if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White
 
     fun submit() {
         if (isSubmitting) return
@@ -249,7 +254,7 @@ private fun SpotifyImportPlaylistDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = if (isNocheVerde) NocheVerdePalette.Pill else MaterialTheme.colorScheme.surface,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = zuneColors.mutedMeta,
         shape = RoundedCornerShape(22.dp),
@@ -375,7 +380,7 @@ private fun SpotifyImportPlaylistDialog(
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = Color.White
+                            color = confirmInk
                         )
                     }
                     Text(
@@ -383,7 +388,7 @@ private fun SpotifyImportPlaylistDialog(
                         fontFamily = ZuneBodyFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.5.sp,
-                        color = Color.White
+                        color = confirmInk
                     )
                 }
             }

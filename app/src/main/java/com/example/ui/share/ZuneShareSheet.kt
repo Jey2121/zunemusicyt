@@ -76,6 +76,9 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.lyrics.LyricLine
 import com.example.domain.model.Track
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -151,18 +154,27 @@ fun ZuneShareSheet(
         }
     }
 
-    val sheetContainerColor = when (themeMode) {
-        ZuneThemeMode.LIGHT -> MaterialTheme.colorScheme.surface
-        ZuneThemeMode.SLATE -> MaterialTheme.colorScheme.surfaceContainerLow
-        ZuneThemeMode.AMOLED -> Color(0xFF0A0A0C)
+    val isNocheVerde = isNocheVerdeSkin()
+    val sheetContainerColor = when {
+        isNocheVerde -> NocheVerdePalette.ElevatedSurface
+        themeMode == ZuneThemeMode.LIGHT -> MaterialTheme.colorScheme.surface
+        themeMode == ZuneThemeMode.SLATE -> MaterialTheme.colorScheme.surfaceContainerLow
+        else -> Color(0xFF0A0A0C)
     }
-    val softContainerColor = when (themeMode) {
-        ZuneThemeMode.LIGHT -> Color(0xFFF5F3F6)
-        ZuneThemeMode.SLATE -> MaterialTheme.colorScheme.surfaceContainerHigh
-        ZuneThemeMode.AMOLED -> Color(0xFF15151A)
+    val softContainerColor = when {
+        isNocheVerde -> NocheVerdePalette.Pill
+        themeMode == ZuneThemeMode.LIGHT -> Color(0xFFF5F3F6)
+        themeMode == ZuneThemeMode.SLATE -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> Color(0xFF15151A)
     }
-    val borderColor = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.78f else 0.92f)
-    val primaryMagentaFill = ZunePalette.DeepMagenta
+    val borderColor = if (isNocheVerde) {
+        NocheVerdePalette.Divider
+    } else {
+        zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.78f else 0.92f)
+    }
+    val accentColor = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.Magenta
+    val primaryActionFill = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.DeepMagenta
+    val primaryActionInk = if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White
 
     fun copyTrackLinkToClipboard() {
         val url = state.shareUrl ?: return
@@ -325,7 +337,8 @@ fun ZuneShareSheet(
                 selectedTab = selectedTab,
                 enabled = !state.isExporting,
                 containerColor = softContainerColor,
-                activeFillColor = primaryMagentaFill,
+                activeFillColor = primaryActionFill,
+                activeContentColor = primaryActionInk,
                 onSelectTab = { selectedTab = it }
             )
 
@@ -447,8 +460,8 @@ fun ZuneShareSheet(
                 }
                 val copyIconTint = when {
                     !canCopyLink -> zuneColors.mutedMeta.copy(alpha = 0.50f)
-                    linkCopiedFeedback -> ZunePalette.Magenta
-                    else -> primaryMagentaFill
+                    linkCopiedFeedback -> accentColor
+                    else -> primaryActionFill
                 }
                 Surface(
                     shape = CircleShape,
@@ -456,7 +469,7 @@ fun ZuneShareSheet(
                     border = BorderStroke(
                         width = 1.dp,
                         color = if (linkCopiedFeedback) {
-                            ZunePalette.Magenta.copy(alpha = 0.65f)
+                            accentColor.copy(alpha = 0.65f)
                         } else {
                             borderColor
                         }
@@ -506,11 +519,11 @@ fun ZuneShareSheet(
                     }
                 }
 
-                // Derecha: botón relleno sólido magenta Zune — "Compartir tarjeta"
+                // Derecha: botón relleno sólido (verde en Noche Verde, magenta en Clásico) — "Compartir tarjeta"
                 Surface(
                     shape = CircleShape,
                     color = if (canShareCard) {
-                        primaryMagentaFill
+                        primaryActionFill
                     } else {
                         zuneColors.mutedMeta.copy(alpha = 0.35f)
                     },
@@ -536,14 +549,14 @@ fun ZuneShareSheet(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = primaryActionInk
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                         } else {
                             Icon(
                                 imageVector = Icons.Rounded.Share,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = primaryActionInk,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(7.dp))
@@ -557,7 +570,7 @@ fun ZuneShareSheet(
                             fontFamily = ZuneBodyFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.5.sp,
-                            color = Color.White,
+                            color = primaryActionInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -655,6 +668,7 @@ private fun ShareSegmentedTabPill(
     enabled: Boolean,
     containerColor: Color,
     activeFillColor: Color,
+    activeContentColor: Color = Color.White,
     onSelectTab: (ZuneShareTab) -> Unit
 ) {
     Surface(
@@ -677,6 +691,7 @@ private fun ShareSegmentedTabPill(
                 selected = selectedTab == ZuneShareTab.MUSIC_ONLY,
                 enabled = enabled,
                 activeFillColor = activeFillColor,
+                activeContentColor = activeContentColor,
                 onClick = { onSelectTab(ZuneShareTab.MUSIC_ONLY) },
                 testTag = "share_tab_music_only",
                 modifier = Modifier.weight(1f)
@@ -687,6 +702,7 @@ private fun ShareSegmentedTabPill(
                 selected = selectedTab == ZuneShareTab.LYRICS,
                 enabled = enabled,
                 activeFillColor = activeFillColor,
+                activeContentColor = activeContentColor,
                 onClick = { onSelectTab(ZuneShareTab.LYRICS) },
                 testTag = "share_tab_lyrics",
                 modifier = Modifier.weight(1f)
@@ -702,12 +718,13 @@ private fun ShareSegmentOption(
     selected: Boolean,
     enabled: Boolean,
     activeFillColor: Color,
+    activeContentColor: Color = Color.White,
     onClick: () -> Unit,
     testTag: String,
     modifier: Modifier = Modifier
 ) {
     val contentColor = if (selected) {
-        Color.White
+        activeContentColor
     } else {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f)
     }
@@ -755,6 +772,8 @@ private fun ShareBackdropStyleRow(
     onSelect: (ShareStaticBackdropStyle) -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.Magenta
     val swatches = listOf(
         BackdropChipSpec(
             style = ShareStaticBackdropStyle.EXTRACTED_ARTWORK,
@@ -779,7 +798,11 @@ private fun ShareBackdropStyleRow(
         BackdropChipSpec(
             style = ShareStaticBackdropStyle.ZUNE_GRADIENT,
             label = stringResource(R.string.share_style_zune),
-            dotBrush = Brush.linearGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange)),
+            dotBrush = if (isNocheVerde) {
+                Brush.linearGradient(listOf(NocheVerdePalette.Accent, NocheVerdePalette.AccentDeep))
+            } else {
+                Brush.linearGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+            },
             dotBorder = Color.Transparent
         )
     )
@@ -793,17 +816,17 @@ private fun ShareBackdropStyleRow(
     ) {
         swatches.forEach { chip ->
             val isSelected = selected == chip.style
-            val selectedBg = if (zuneColors.isDark) {
-                ZunePalette.Magenta.copy(alpha = 0.15f)
-            } else {
-                zuneColors.softPink.copy(alpha = 0.55f)
+            val selectedBg = when {
+                isNocheVerde -> NocheVerdePalette.Accent.copy(alpha = 0.16f)
+                zuneColors.isDark -> ZunePalette.Magenta.copy(alpha = 0.15f)
+                else -> zuneColors.softPink.copy(alpha = 0.55f)
             }
             Surface(
                 shape = CircleShape,
                 color = if (isSelected) selectedBg else Color.Transparent,
                 border = BorderStroke(
                     width = if (isSelected) 1.3.dp else 0.85.dp,
-                    color = if (isSelected) ZunePalette.Magenta else zuneColors.hairlineDivider
+                    color = if (isSelected) accent else zuneColors.hairlineDivider
                 ),
                 modifier = Modifier
                     .heightIn(min = 38.dp)
@@ -834,7 +857,7 @@ private fun ShareBackdropStyleRow(
                         fontFamily = ZuneBodyFontFamily,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         fontSize = 12.5.sp,
-                        color = if (isSelected) ZunePalette.Magenta else MaterialTheme.colorScheme.onSurface,
+                        color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1
                     )
                 }
@@ -862,6 +885,8 @@ private fun ShareLyricsPickerSection(
     onToggleLine: (Int) -> Unit
 ) {
     val zuneColors = ZuneTheme.colors
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.Magenta
     val selectedSet = remember(selectedIndices) { selectedIndices.toSet() }
 
     Surface(
@@ -896,7 +921,7 @@ private fun ShareLyricsPickerSection(
                 )
                 Surface(
                     shape = CircleShape,
-                    color = zuneColors.softPink
+                    color = if (isNocheVerde) NocheVerdePalette.Accent.copy(alpha = 0.16f) else zuneColors.softPink
                 ) {
                     Text(
                         text = if (isSynced) {
@@ -904,10 +929,10 @@ private fun ShareLyricsPickerSection(
                         } else {
                             stringResource(R.string.share_lyrics_badge_static)
                         },
-                        fontFamily = ZuneMonoFontFamily,
+                        fontFamily = skinFontFamily(ZuneMonoFontFamily),
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 10.sp,
-                        color = ZunePalette.Magenta,
+                        color = accent,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -925,7 +950,7 @@ private fun ShareLyricsPickerSection(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = ZunePalette.Magenta
+                            color = accent
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
@@ -964,12 +989,12 @@ private fun ShareLyricsPickerSection(
                             Surface(
                                 shape = rowShape,
                                 color = if (isSelected) {
-                                    ZunePalette.Magenta.copy(alpha = if (zuneColors.isDark) 0.24f else 0.12f)
+                                    accent.copy(alpha = if (zuneColors.isDark) 0.24f else 0.12f)
                                 } else {
                                     Color.Transparent
                                 },
                                 border = if (isSelected) {
-                                    BorderStroke(1.dp, ZunePalette.Magenta.copy(alpha = 0.65f))
+                                    BorderStroke(1.dp, accent.copy(alpha = 0.65f))
                                 } else {
                                     BorderStroke(0.5.dp, borderColor.copy(alpha = 0.55f))
                                 },
@@ -990,9 +1015,9 @@ private fun ShareLyricsPickerSection(
                                     if (isSynced && line.timestampMs > 0L) {
                                         Text(
                                             text = Track.formatDurationMs(line.timestampMs),
-                                            fontFamily = ZuneMonoFontFamily,
+                                            fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                             fontSize = 11.sp,
-                                            color = if (isSelected) ZunePalette.Magenta else zuneColors.mutedMeta
+                                            color = if (isSelected) accent else zuneColors.mutedMeta
                                         )
                                     }
                                     Text(
@@ -1008,7 +1033,7 @@ private fun ShareLyricsPickerSection(
                                         Icon(
                                             imageVector = Icons.Rounded.Check,
                                             contentDescription = null,
-                                            tint = ZunePalette.Magenta,
+                                            tint = accent,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }

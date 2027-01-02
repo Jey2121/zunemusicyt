@@ -582,6 +582,14 @@ val ZuneTypography = Typography(
 )
 
 /**
+ * Escala tipográfica dedicada al skin Noche Verde: sin tipografía monoespaciada.
+ */
+val NocheVerdeTypography = ZuneTypography.copy(
+    labelMedium = ZuneTypography.labelMedium.copy(fontFamily = ZuneBodyFontFamily),
+    labelSmall = ZuneTypography.labelSmall.copy(fontFamily = ZuneBodyFontFamily)
+)
+
+/**
  * Estilo Monospace dedicado a temporizadores, barras de progreso y especificaciones de audio (FLAC/OPUS/kbps).
  */
 val ZuneTimestampTextStyle = TextStyle(
@@ -667,6 +675,8 @@ fun ZuneTheme(
         }
     }
 
+    val typography = if (skin == ZuneSkin.NOCHE_VERDE) NocheVerdeTypography else ZuneTypography
+
     CompositionLocalProvider(
         LocalZuneSkin provides skin,
         LocalZuneColors provides extendedColors,
@@ -674,7 +684,7 @@ fun ZuneTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = ZuneTypography,
+            typography = typography,
             shapes = ZuneShapes,
             content = content
         )

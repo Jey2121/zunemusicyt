@@ -2350,8 +2350,8 @@ class InnerTubeXStreamEngine @Inject constructor(
             val anonymousError = anonymousResult.exceptionOrNull()
             if (anonymousError is CancellationException) throw anonymousError
 
-            // 2. Último recurso: solo adjunta credenciales si el error es explícitamente edad/privado
-            if (hasAuthenticatedSession() && isAgeOrPrivateRestrictionError(anonymousError)) {
+            // 2. Último recurso: adjunta credenciales si falla por edad/privado o pista no disponible anónimamente
+            if (hasAuthenticatedSession() && shouldRetryWithAuthenticatedSession(anonymousError)) {
                 ensureVisitorData()
                 val authFallbackResult = runExtractionAttempts(
                     targetExtractor = extractor,
@@ -2411,8 +2411,8 @@ class InnerTubeXStreamEngine @Inject constructor(
                 throw ce
             } catch (t: Throwable) {
                 lastError = t
-                if (!includeSessionAuth && isAgeOrPrivateRestrictionError(t)) {
-                    // Evita desperdiciar intentos anónimos adicionales cuando el video exige sesión
+                if (!includeSessionAuth && shouldRetryWithAuthenticatedSession(t)) {
+                    // Evita desperdiciar intentos anónimos idénticos cuando la pista no está disponible anónimamente
                     break
                 }
                 continue
@@ -2467,10 +2467,18 @@ class InnerTubeXStreamEngine @Inject constructor(
         )
     }
 
-    private fun isAgeOrPrivateRestrictionError(error: Throwable?): Boolean {
-        val message = error?.message?.lowercase(Locale.ROOT).orEmpty()
-        if (message.isBlank()) return false
-        return AGE_OR_PRIVATE_MARKERS.any { marker -> marker in message }
+    private fun shouldRetryWithAuthenticatedSession(error: Throwable?): Boolean {
+        var current: Throwable? = error
+        var depth = 0
+        while (current != null && depth < 5) {
+            val message = current.message?.lowercase(Locale.ROOT).orEmpty()
+            if (message.isNotBlank() && AUTH_FALLBACK_MARKERS.any { marker -> marker in message }) {
+                return true
+            }
+            current = current.cause
+            depth++
+        }
+        return false
     }
 
     /**
@@ -2908,7 +2916,7 @@ class InnerTubeXStreamEngine @Inject constructor(
         private const val PLAYER_READ_TIMEOUT_MS = 4_500L
         private const val PLAYER_WRITE_TIMEOUT_MS = 4_000L
         private const val PLAYER_CALL_TIMEOUT_MS = 4_800L
-        private val AGE_OR_PRIVATE_MARKERS = listOf(
+        private val AUTH_FALLBACK_MARKERS = listOf(
             "age_check",
             "age-restricted",
             "age restricted",
@@ -2922,7 +2930,14 @@ class InnerTubeXStreamEngine @Inject constructor(
             "contenido privado",
             "restriccion de edad",
             "restricción de edad",
-            "inicia sesion para confirmar"
+            "inicia sesion para confirmar",
+            "this track is unavailable",
+            "track is unavailable",
+            "video unavailable",
+            "this video is unavailable",
+            "unplayable",
+            "not available",
+            "no disponible"
         )
         private const val YT_WEB_ORIGIN = "https://www.youtube.com"
         private const val YT_MUSIC_ORIGIN = "https://music.youtube.com"

@@ -131,6 +131,45 @@ data class ResolvedAudioStream(
 }
 
 /**
+ * Stream progresivo muxed (video + audio, priorizando 360p MP4 / itag=18) para episodios de podcast
+ * que dispongan de video en YouTube. Nunca se utiliza para pistas de música.
+ */
+@Immutable
+data class ResolvedPodcastVideoStream(
+    val videoId: String,
+    val streamUrl: String,
+    val mimeType: String,
+    val width: Int = 640,
+    val height: Int = 360,
+    val durationMs: Long = 0L,
+    val expiresAtEpochMs: Long? = null,
+    val requestHeaders: Map<String, String> = emptyMap(),
+    val contentLengthBytes: Long? = null
+) {
+    fun isExpired(nowEpochMs: Long = System.currentTimeMillis(), safetyBufferMs: Long = 3 * 60_000L): Boolean {
+        val expiry = expiresAtEpochMs ?: return false
+        return nowEpochMs + safetyBufferMs >= expiry
+    }
+
+    fun toResolvedAudioStream(): ResolvedAudioStream = ResolvedAudioStream(
+        videoId = videoId,
+        streamUrl = streamUrl,
+        mimeType = mimeType,
+        audioFormat = AudioFormat.M4A,
+        bitrateKbps = 128,
+        codec = "mp4a.40.2",
+        durationMs = durationMs,
+        expiresAtEpochMs = expiresAtEpochMs,
+        requestHeaders = requestHeaders,
+        clientName = "NEWPIPE_PODCAST_VIDEO",
+        contentLengthBytes = contentLengthBytes,
+        useRangeChunks = streamUrl.contains("googlevideo.com", ignoreCase = true),
+        rangeChunkSizeBytes = 1_024L * 1024L,
+        requireBoundedRange = false
+    )
+}
+
+/**
  * Modelo de dominio unificado para pistas locales offline y canciones de YouTube Music.
  */
 @Immutable

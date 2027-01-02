@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.util.Log
+import android.view.TextureView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
@@ -13,6 +14,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.VideoSize
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
@@ -39,6 +41,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -91,6 +94,7 @@ class ZunePlayerController @Inject constructor(
     @Volatile
     private var activeSkipNotice: String? = null
     private var pendingCommand: ((MediaController) -> Unit)? = null
+    private var pendingVideoTextureViewRef: WeakReference<TextureView>? = null
 
     init {
         connect()
@@ -135,14 +139,24 @@ class ZunePlayerController @Inject constructor(
                     val ctxType = extras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_TYPE)
                     val ctxId = extras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_ID)
                     val ctxTitle = extras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_TITLE)
+                    val podVideoMediaId = extras.getString(ZunePlaybackService.SESSION_EXTRA_PODCAST_VIDEO_MEDIA_ID)
+                    val podHasVideo = extras.getBoolean(ZunePlaybackService.SESSION_EXTRA_PODCAST_HAS_VIDEO, false)
+                    val podVideoMode = extras.getBoolean(ZunePlaybackService.SESSION_EXTRA_PODCAST_VIDEO_MODE, false)
                     _playbackState.update { state ->
+                        val activeTrack = state.currentTrack
+                        val appliesToCurrent = activeTrack != null &&
+                            activeTrack.isPodcastEpisode &&
+                            !podVideoMediaId.isNullOrBlank() &&
+                            podVideoMediaId == activeTrack.id
                         state.copy(
                             isRemotePlayback = isCastingExtra ||
                                 controller.deviceInfo.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE,
                             activeOutputLabel = outputName ?: state.activeOutputLabel,
                             playbackContextType = ctxType?.takeIf { it.isNotBlank() && it != "NONE" },
                             playbackContextId = ctxId?.takeIf { it.isNotBlank() },
-                            playbackContextTitle = ctxTitle?.takeIf { it.isNotBlank() }
+                            playbackContextTitle = ctxTitle?.takeIf { it.isNotBlank() },
+                            podcastHasVideo = appliesToCurrent && podHasVideo,
+                            isPodcastVideoMode = appliesToCurrent && podHasVideo && podVideoMode
                         )
                     }
                 }
@@ -160,6 +174,9 @@ class ZunePlayerController @Inject constructor(
                         mediaController = controller
                         controller.addListener(controllerListener)
                         _isConnected.value = true
+                        pendingVideoTextureViewRef?.get()?.let { view ->
+                            runCatching { controller.setVideoTextureView(view) }
+                        }
                         syncFromController(controller)
                         pendingCommand?.let { action ->
                             pendingCommand = null
@@ -500,6 +517,52 @@ class ZunePlayerController @Inject constructor(
         }
     }
 
+    fun setPodcastVideoMode(enabled: Boolean) {
+        val current = _playbackState.value
+        val activeTrack = current.currentTrack ?: return
+        if (!activeTrack.isPodcastEpisode || (enabled && !current.podcastHasVideo)) return
+        runWhenConnected { controller ->
+            val args = Bundle().apply {
+                putBoolean(ZunePlaybackService.EXTRA_PODCAST_VIDEO_ENABLED, enabled)
+            }
+            controller.sendCustomCommand(
+                SessionCommand(ZunePlaybackService.COMMAND_SET_PODCAST_VIDEO_MODE, Bundle.EMPTY),
+                args
+            )
+        }
+    }
+
+    fun setPodcastVideoForeground(isForeground: Boolean) {
+        val controller = mediaController ?: return
+        if (!_isConnected.value) return
+        val args = Bundle().apply {
+            putBoolean(ZunePlaybackService.EXTRA_PODCAST_VIDEO_FOREGROUND, isForeground)
+        }
+        controller.sendCustomCommand(
+            SessionCommand(ZunePlaybackService.COMMAND_SET_PODCAST_VIDEO_FOREGROUND, Bundle.EMPTY),
+            args
+        )
+    }
+
+    fun attachVideoTextureView(textureView: TextureView) {
+        pendingVideoTextureViewRef = WeakReference(textureView)
+        val controller = mediaController ?: return
+        if (_isConnected.value) {
+            runCatching { controller.setVideoTextureView(textureView) }
+        }
+    }
+
+    fun clearVideoTextureView(textureView: TextureView) {
+        if (pendingVideoTextureViewRef?.get() === textureView) {
+            pendingVideoTextureViewRef = null
+        }
+        mediaController?.let { controller ->
+            if (_isConnected.value) {
+                runCatching { controller.clearVideoTextureView(textureView) }
+            }
+        }
+    }
+
     fun toggleShuffle() {
         val nextShuffle = !_playbackState.value.isShuffleEnabled
         _playbackState.update { it.copy(isShuffleEnabled = nextShuffle) }
@@ -837,6 +900,10 @@ class ZunePlayerController @Inject constructor(
         bufferingWatchdogJob?.cancel()
         bufferingWatchdogTrackId = null
         pendingCommand = null
+        pendingVideoTextureViewRef?.get()?.let { view ->
+            runCatching { mediaController?.clearVideoTextureView(view) }
+        }
+        pendingVideoTextureViewRef = null
         mediaController?.removeListener(controllerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
@@ -927,6 +994,20 @@ class ZunePlayerController @Inject constructor(
                 else -> ZuneRepeatMode.OFF
             }
             _playbackState.update { it.copy(repeatMode = mapped) }
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                val rawRatio = (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                val clampedRatio = rawRatio.coerceIn(0.5f, 2.4f)
+                _playbackState.update { state ->
+                    if (state.podcastVideoAspectRatio != clampedRatio) {
+                        state.copy(podcastVideoAspectRatio = clampedRatio)
+                    } else {
+                        state
+                    }
+                }
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -1123,6 +1204,13 @@ class ZunePlayerController @Inject constructor(
             ?.takeIf { it.isNotBlank() }
         val ctxTitle = sessionExtras.getString(ZunePlaybackService.SESSION_EXTRA_CONTEXT_TITLE)
             ?.takeIf { it.isNotBlank() }
+        val podVideoMediaId = sessionExtras.getString(ZunePlaybackService.SESSION_EXTRA_PODCAST_VIDEO_MEDIA_ID)
+        val podHasVideo = sessionExtras.getBoolean(ZunePlaybackService.SESSION_EXTRA_PODCAST_HAS_VIDEO, false)
+        val podVideoMode = sessionExtras.getBoolean(ZunePlaybackService.SESSION_EXTRA_PODCAST_VIDEO_MODE, false)
+        val podcastVideoAppliesToCurrent = activeTrack != null &&
+            activeTrack.isPodcastEpisode &&
+            !podVideoMediaId.isNullOrBlank() &&
+            podVideoMediaId == activeTrack.id
 
         if (activeTrack != null && activeTrack.id != lastObservedTrackId) {
             hasCurrentTrackStartedPlayback = controller.isPlaying
@@ -1203,6 +1291,8 @@ class ZunePlayerController @Inject constructor(
                 playbackContextTitle = ctxTitle,
                 playbackError = preservedError,
                 playbackSpeed = controller.playbackParameters.speed.coerceIn(0.5f, 2.5f),
+                podcastHasVideo = podcastVideoAppliesToCurrent && podHasVideo,
+                isPodcastVideoMode = podcastVideoAppliesToCurrent && podHasVideo && podVideoMode,
                 shuffledOrderIndices = if (controller.shuffleModeEnabled) {
                     if (keepPlannedQueueDuringLoad) state.shuffledOrderIndices else extractRealShuffleOrder(controller)
                 } else {

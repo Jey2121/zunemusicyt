@@ -54,6 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneBodyFontFamily
@@ -148,7 +150,11 @@ internal fun ZuneSettingsSwitch(
         label = "zune_switch_track"
     )
     val thumbColorState = animateColorAsState(
-        targetValue = if (checked) Color.White else uncheckedThumbColor,
+        targetValue = when {
+            checked && isNocheVerdeSkin() -> NocheVerdePalette.OnAccent
+            checked -> Color.White
+            else -> uncheckedThumbColor
+        },
         animationSpec = animConfig.scaledTween(baseMs = 160),
         label = "zune_switch_thumb"
     )
@@ -281,10 +287,10 @@ internal fun <T> SettingsThreePillRow(
                         fontFamily = ZuneBodyFontFamily,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         fontSize = 13.5.sp,
-                        color = if (isSelected) {
-                            Color.White
-                        } else {
-                            MaterialTheme.colorScheme.onBackground
+                        color = when {
+                            isSelected && isNocheVerdeSkin() -> NocheVerdePalette.OnAccent
+                            isSelected -> Color.White
+                            else -> MaterialTheme.colorScheme.onBackground
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -514,7 +520,7 @@ internal fun PlayerBottomBarWireframe(enabled: Boolean) {
     val animConfig = LocalAnimationConfig.current
     val barColorState = animateColorAsState(
         targetValue = if (enabled) {
-            ZuneTheme.colors.softPink
+            if (isNocheVerdeSkin()) NocheVerdePalette.Accent.copy(alpha = 0.22f) else ZuneTheme.colors.softPink
         } else {
             MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
         },

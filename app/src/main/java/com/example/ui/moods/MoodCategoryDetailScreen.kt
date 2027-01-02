@@ -66,6 +66,9 @@ import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.FloatingZuneMiniPlayer
 import com.example.ui.home.MoodDetailUiState
 import com.example.ui.home.PlaybackUiState
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -92,9 +95,11 @@ fun MoodCategoryDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
-    val moodTint = remember(state.mood, zuneColors.isDark) {
+    val isNocheVerde = isNocheVerdeSkin()
+    val moodTint = remember(state.mood, zuneColors.isDark, isNocheVerde) {
         val mood = state.mood
         when {
+            isNocheVerde -> NocheVerdePalette.Accent
             mood?.stripeColorArgb != null && mood.stripeColorArgb != 0L -> {
                 Color((0xFF000000L or (mood.stripeColorArgb and 0x00FFFFFFL)))
             }
@@ -102,10 +107,10 @@ fun MoodCategoryDetailScreen(
             else -> ZunePalette.Magenta
         }
     }
-    val topGlowBrush = remember(moodTint, zuneColors.isDark) {
+    val topGlowBrush = remember(moodTint, zuneColors.isDark, isNocheVerde) {
         Brush.verticalGradient(
             colors = listOf(
-                moodTint.copy(alpha = if (zuneColors.isDark) 0.24f else 0.16f),
+                if (isNocheVerde) Color.Transparent else moodTint.copy(alpha = if (zuneColors.isDark) 0.24f else 0.16f),
                 Color.Transparent
             )
         )
@@ -242,10 +247,10 @@ private fun MoodDetailEditorialHeader(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.mood_detail_eyebrow),
-                    fontFamily = ZuneMonoFontFamily,
+                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 10.sp,
-                    letterSpacing = 1.4.sp,
+                    letterSpacing = if (isNocheVerdeSkin()) 0.8.sp else 1.4.sp,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
@@ -346,23 +351,33 @@ private fun MoodCuratedPlaylistCard(
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
-    val cardShape = RoundedCornerShape(20.dp)
-    val fallbackBrush = remember(fallbackIndex) {
-        val palettes = listOf(
-            listOf(Color(0xFFB8006D), Color(0xFFFF6B35)),
-            listOf(Color(0xFF3E4EB8), Color(0xFF00B4D8)),
-            listOf(Color(0xFF1F7A6E), Color(0xFF72C472)),
-            listOf(Color(0xFF7B2CBF), Color(0xFFE040FB)),
-            listOf(Color(0xFFC85A17), Color(0xFFF4B942)),
-            listOf(Color(0xFF283845), Color(0xFF6B8E9B))
-        )
+    val isNocheVerde = isNocheVerdeSkin()
+    val cardShape = RoundedCornerShape(if (isNocheVerde) 12.dp else 20.dp)
+    val fallbackBrush = remember(fallbackIndex, isNocheVerde) {
+        val palettes = if (isNocheVerde) {
+            listOf(
+                listOf(Color(0xFF1F3D2B), Color(0xFF121212)),
+                listOf(Color(0xFF233845), Color(0xFF1A1A1A)),
+                listOf(Color(0xFF2A2A2A), Color(0xFF181818)),
+                listOf(Color(0xFF1B3A34), Color(0xFF121212))
+            )
+        } else {
+            listOf(
+                listOf(Color(0xFFB8006D), Color(0xFFFF6B35)),
+                listOf(Color(0xFF3E4EB8), Color(0xFF00B4D8)),
+                listOf(Color(0xFF1F7A6E), Color(0xFF72C472)),
+                listOf(Color(0xFF7B2CBF), Color(0xFFE040FB)),
+                listOf(Color(0xFFC85A17), Color(0xFFF4B942)),
+                listOf(Color(0xFF283845), Color(0xFF6B8E9B))
+            )
+        }
         Brush.linearGradient(palettes[fallbackIndex % palettes.size])
     }
 
     Surface(
         shape = cardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, zuneColors.hairlineDivider.copy(alpha = 0.7f)),
+        color = if (isNocheVerde) NocheVerdePalette.Pill else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = if (isNocheVerde) null else BorderStroke(1.dp, zuneColors.hairlineDivider.copy(alpha = 0.7f)),
         modifier = modifier
             .clip(cardShape)
             .clickable(onClick = onClick)
@@ -408,16 +423,16 @@ private fun MoodCuratedPlaylistCard(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .size(32.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.62f)),
+                        .background(if (isNocheVerde) NocheVerdePalette.Accent else Color.Black.copy(alpha = 0.62f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                        tint = if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }

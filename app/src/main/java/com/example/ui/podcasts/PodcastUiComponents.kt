@@ -56,6 +56,9 @@ import com.example.domain.model.PodcastEpisodeProgress
 import com.example.domain.model.PodcastShow
 import com.example.domain.model.Track
 import com.example.ui.components.rememberZuneImageRequest
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZuneMonoFontFamily
@@ -155,7 +158,7 @@ fun LazyListScope.podcastsHomeTabItems(
                 CircularProgressIndicator(
                     modifier = Modifier.size(28.dp),
                     strokeWidth = 2.4.dp,
-                    color = ZuneTheme.colors.accentColor.deepColor
+                    color = if (isNocheVerdeSkin()) NocheVerdePalette.Accent else ZuneTheme.colors.accentColor.deepColor
                 )
             }
         }
@@ -271,7 +274,7 @@ internal fun SearchPodcastsTabContent(
                 CircularProgressIndicator(
                     modifier = Modifier.size(30.dp),
                     strokeWidth = 2.6.dp,
-                    color = ZuneTheme.colors.accentColor.deepColor
+                    color = if (isNocheVerdeSkin()) NocheVerdePalette.Accent else ZuneTheme.colors.accentColor.deepColor
                 )
             }
         }
@@ -459,7 +462,8 @@ internal fun PodcastContinueCard(
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
-    val accent = zuneColors.accentColor.deepColor
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else zuneColors.accentColor.deepColor
     val request = rememberZuneImageRequest(
         data = progress.artworkUrl,
         width = 64.dp,
@@ -569,7 +573,7 @@ internal fun PodcastContinueCard(
                 }
                 Text(
                     text = timeText,
-                    fontFamily = ZuneMonoFontFamily,
+                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                     fontSize = 11.sp,
                     color = zuneColors.mutedMeta,
                     maxLines = 1
@@ -586,7 +590,7 @@ internal fun PodcastContinueCard(
                         contentDescription = stringResource(
                             if (isPlaying) R.string.content_desc_pause else R.string.content_desc_play
                         ),
-                        tint = Color.White,
+                        tint = if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White,
                         modifier = Modifier.size(17.dp)
                     )
                 }
@@ -605,7 +609,8 @@ internal fun PodcastEpisodeRow(
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
-    val accent = zuneColors.accentColor.deepColor
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else zuneColors.accentColor.deepColor
     val request = rememberZuneImageRequest(
         data = episode.artworkUrl,
         width = 56.dp,
@@ -617,7 +622,7 @@ internal fun PodcastEpisodeRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(
-                if (isActive) accent.copy(alpha = 0.08f) else Color.Transparent
+                if (isActive && !isNocheVerde) accent.copy(alpha = 0.08f) else Color.Transparent
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 10.dp)
@@ -699,7 +704,7 @@ internal fun PodcastEpisodeRow(
                     }
                     Text(
                         text = stringResource(R.string.podcasts_resume_label),
-                        fontFamily = ZuneMonoFontFamily,
+                        fontFamily = skinFontFamily(ZuneMonoFontFamily),
                         fontSize = 10.sp,
                         color = accent
                     )
@@ -719,7 +724,11 @@ internal fun PodcastEpisodeRow(
                 contentDescription = stringResource(
                     if (isPlaying) R.string.content_desc_pause else R.string.content_desc_play
                 ),
-                tint = if (isActive) Color.White else MaterialTheme.colorScheme.onBackground,
+                tint = if (isActive) {
+                    if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White
+                } else {
+                    MaterialTheme.colorScheme.onBackground
+                },
                 modifier = Modifier.size(19.dp)
             )
         }
@@ -768,7 +777,8 @@ internal fun PodcastRetryCard(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accent = ZuneTheme.colors.accentColor.deepColor
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else ZuneTheme.colors.accentColor.deepColor
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -788,7 +798,10 @@ internal fun PodcastRetryCard(
         Button(
             onClick = onRetry,
             shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(containerColor = accent),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White
+            ),
             modifier = Modifier.testTag("podcasts_retry_button")
         ) {
             Icon(

@@ -269,6 +269,7 @@ private fun ZuneAppRoot(
                             val homeUiState by zuneViewModel.uiState.collectAsStateWithLifecycle()
                             val homePrefs by zuneViewModel.activeUserPreferences.collectAsStateWithLifecycle()
                             val podcastsHomeState by podcastsViewModel.homeState.collectAsStateWithLifecycle()
+                            val nvChartBundle by zuneViewModel.nvHomeChartBundle.collectAsStateWithLifecycle()
                             var isNowPlayingOpen by rememberSaveable { mutableStateOf(false) }
                             var nowPlayingOpenRequestId by rememberSaveable { mutableIntStateOf(0) }
 
@@ -389,7 +390,9 @@ private fun ZuneAppRoot(
                                 }
                             },
                             onToggleFollowPodcastShow = podcastsViewModel::toggleFollowShow,
-                            onPlayPodcastEpisode = podcastsViewModel::playEpisode
+                            onPlayPodcastEpisode = podcastsViewModel::playEpisode,
+                            nvChartBundle = nvChartBundle,
+                            onEnsureNvHomeDataLoaded = zuneViewModel::ensureNocheVerdeHomeSuggestionsLoaded
                         )
                         }
 
@@ -411,6 +414,8 @@ private fun ZuneAppRoot(
                             val homePrefs by zuneViewModel.userPreferences.collectAsStateWithLifecycle()
                             val podcastsSearchState by podcastsViewModel.searchState.collectAsStateWithLifecycle()
                             val podcastsHomeState by podcastsViewModel.homeState.collectAsStateWithLifecycle()
+                            val nvChartBundle by zuneViewModel.nvHomeChartBundle.collectAsStateWithLifecycle()
+                            val nvCategoryCoverUrls by zuneViewModel.nvCategoryCoverUrls.collectAsStateWithLifecycle()
                             var isNowPlayingOpen by rememberSaveable { mutableStateOf(false) }
                             var nowPlayingOpenRequestId by rememberSaveable { mutableIntStateOf(0) }
 
@@ -510,8 +515,8 @@ private fun ZuneAppRoot(
                                     moodMoments = uiState.moodMoments,
                                     isLoadingMoods = uiState.isLoadingMoodCategories,
                                     moodsError = uiState.moodCategoriesError,
-                                    hasGlobalCharts = uiState.globalChartPlaylists.isNotEmpty(),
-                                    globalChartsArtworkUri = uiState.globalChartPlaylists
+                                    hasGlobalCharts = uiState.globalChartPlaylists.isNotEmpty() || nvChartBundle.playlists.isNotEmpty(),
+                                    globalChartsArtworkUri = (nvChartBundle.playlists + uiState.globalChartPlaylists)
                                         .firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
                                     musicArtworkUri = (uiState.mostPlayedTracks + uiState.recentlyPlayed)
                                         .firstOrNull { it.isRemote && !it.artworkUri.isNullOrBlank() }?.artworkUri,
@@ -543,7 +548,10 @@ private fun ZuneAppRoot(
                                         zuneViewModel.selectTab(HomeTab.LOCAL)
                                         navController.popBackStack(HomeRoute, inclusive = false)
                                     },
-                                    onRetryMoods = { zuneViewModel.loadMoodCategories(forceRefresh = true) }
+                                    onRetryMoods = { zuneViewModel.loadMoodCategories(forceRefresh = true) },
+                                    onEnsureMoodsLoaded = { zuneViewModel.loadMoodCategories(forceRefresh = false) },
+                                    categoryCoverUrls = nvCategoryCoverUrls,
+                                    onRequestCategoryCover = zuneViewModel::requestNocheVerdeCategoryCover
                                 )
                             } else {
                                 null
@@ -1312,7 +1320,11 @@ private fun ZuneNowPlayingHostOverlay(
                         onDisconnectCast = zuneViewModel::disconnectCast,
                         onSkipBackward15s = zuneViewModel::skipBackward15s,
                         onSkipForward30s = zuneViewModel::skipForward30s,
-                        onCyclePlaybackSpeed = zuneViewModel::cyclePlaybackSpeed
+                        onCyclePlaybackSpeed = zuneViewModel::cyclePlaybackSpeed,
+                        onSetPodcastVideoMode = zuneViewModel::setPodcastVideoMode,
+                        onAttachVideoTextureView = zuneViewModel::attachVideoTextureView,
+                        onClearVideoTextureView = zuneViewModel::clearVideoTextureView,
+                        onSetPodcastVideoForeground = zuneViewModel::setPodcastVideoForeground
                     )
                 } else {
                     NowPlayingScreen(
@@ -1347,7 +1359,11 @@ private fun ZuneNowPlayingHostOverlay(
                         onDisconnectCast = zuneViewModel::disconnectCast,
                         onSkipBackward15s = zuneViewModel::skipBackward15s,
                         onSkipForward30s = zuneViewModel::skipForward30s,
-                        onCyclePlaybackSpeed = zuneViewModel::cyclePlaybackSpeed
+                        onCyclePlaybackSpeed = zuneViewModel::cyclePlaybackSpeed,
+                        onSetPodcastVideoMode = zuneViewModel::setPodcastVideoMode,
+                        onAttachVideoTextureView = zuneViewModel::attachVideoTextureView,
+                        onClearVideoTextureView = zuneViewModel::clearVideoTextureView,
+                        onSetPodcastVideoForeground = zuneViewModel::setPodcastVideoForeground
                     )
                 }
             }

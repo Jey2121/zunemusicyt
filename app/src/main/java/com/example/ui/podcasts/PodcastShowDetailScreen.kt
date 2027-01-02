@@ -53,7 +53,9 @@ import com.example.domain.model.PodcastEpisodeProgress
 import com.example.domain.model.PodcastShow
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.PlaybackUiState
+import com.example.ui.skins.NocheVerdePalette
 import com.example.ui.skins.ZuneAdaptiveBottomBar
+import com.example.ui.skins.isNocheVerdeSkin
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneEditorialTitleFamily
 import com.example.ui.theme.ZuneTheme
@@ -78,7 +80,8 @@ fun PodcastShowDetailScreen(
 ) {
     val show = state.show
     val zuneColors = ZuneTheme.colors
-    val accent = zuneColors.accentColor.deepColor
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else zuneColors.accentColor.deepColor
     val activeTrackId = playback.currentTrack?.id
     val isPlaying = playback.isPlaying
 
@@ -129,8 +132,8 @@ fun PodcastShowDetailScreen(
                     }
                     Text(
                         text = show?.title.orEmpty(),
-                        fontFamily = ZuneEditorialTitleFamily,
-                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = if (isNocheVerde) ZuneBodyFontFamily else ZuneEditorialTitleFamily,
+                        fontWeight = if (isNocheVerde) FontWeight.Bold else FontWeight.SemiBold,
                         fontSize = 18.sp,
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
@@ -255,7 +258,8 @@ private fun PodcastShowHeader(
     isFollowed: Boolean,
     onToggleFollow: () -> Unit
 ) {
-    val accent = ZuneTheme.colors.accentColor.deepColor
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else ZuneTheme.colors.accentColor.deepColor
     val request = rememberZuneImageRequest(
         data = show.artworkUrl,
         width = 128.dp,
@@ -349,14 +353,17 @@ private fun PodcastShowHeader(
                 Button(
                     onClick = onToggleFollow,
                     shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent,
+                        contentColor = if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White
+                    ),
                     modifier = Modifier.testTag("podcast_follow_button")
                 ) {
                     Text(
                         text = stringResource(R.string.podcasts_follow),
                         fontFamily = ZuneBodyFontFamily,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White
+                        color = if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White
                     )
                 }
             }

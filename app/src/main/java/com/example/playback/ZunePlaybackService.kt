@@ -1,10 +1,12 @@
 package com.example.playback
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -12,6 +14,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.DrawableRes
@@ -78,6 +81,7 @@ import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
 import com.example.data.repository.PodcastRepository
 import com.example.domain.model.ResolvedAudioStream
+import com.example.domain.model.ResolvedPodcastVideoStream
 import com.example.domain.model.SponsorSegment
 import com.example.domain.model.Track
 import com.example.domain.model.TrackSource
@@ -160,8 +164,25 @@ class ZunePlaybackService : MediaLibraryService() {
     private var streamRenewalJob: Job? = null
     private var activeSetMediaItemsJob: Job? = null
     private var podcastProgressJob: Job? = null
+    private var podcastVideoProbeJob: Job? = null
     private var lastActivePodcastTrack: Track? = null
     private var lastActivePodcastDurationMs: Long = 0L
+    @Volatile
+    private var podcastVideoModeActive: Boolean = false
+    @Volatile
+    private var isPodcastVideoInBackground: Boolean = false
+    @Volatile
+    private var isPodcastVideoScreenOff: Boolean = false
+    @Volatile
+    private var swappingPodcastVideoTrackId: String? = null
+    @Volatile
+    private var swappingPodcastVideoUntilMs: Long = 0L
+    @Volatile
+    private var activePodcastVideoMediaId: String? = null
+    @Volatile
+    private var activePodcastVideoHasVideo: Boolean = false
+    private val podcastVideoStreamsCache = BoundedLruCache<String, ResolvedPodcastVideoStream>(16)
+    private var screenStateReceiver: BroadcastReceiver? = null
     private var activeSetMediaItemsFuture: SettableFuture<MediaSession.MediaItemsWithStartPosition>? = null
     private var activePrefetchJob: Job? = null
     private var preferredAudioDeviceJob: Job? = null
@@ -354,6 +375,7 @@ class ZunePlaybackService : MediaLibraryService() {
             onDownloadInterruptedByNetwork = ::onTempDownloadInterruptedByNetwork
         )
         registerNetworkCallback()
+        registerScreenStateReceiver()
 
         val player = createExoPlayer()
         exoPlayer = player
@@ -471,8 +493,143 @@ class ZunePlaybackService : MediaLibraryService() {
             putString(SESSION_EXTRA_CONTEXT_TYPE, ctx.type)
             putString(SESSION_EXTRA_CONTEXT_ID, ctx.id)
             putString(SESSION_EXTRA_CONTEXT_TITLE, ctx.title)
+            putString(SESSION_EXTRA_PODCAST_VIDEO_MEDIA_ID, activePodcastVideoMediaId)
+            putBoolean(SESSION_EXTRA_PODCAST_HAS_VIDEO, activePodcastVideoHasVideo)
+            putBoolean(SESSION_EXTRA_PODCAST_VIDEO_MODE, podcastVideoModeActive)
         }
         mediaLibrarySession?.setSessionExtras(extras)
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenStateReceiver != null) return
+        val powerManager = getSystemService(PowerManager::class.java)
+        isPodcastVideoScreenOff = powerManager?.isInteractive == false
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        isPodcastVideoScreenOff = true
+                        syncPodcastVideoRenderingState()
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        isPodcastVideoScreenOff = false
+                        syncPodcastVideoRenderingState()
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            registerReceiver(receiver, filter)
+            screenStateReceiver = receiver
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        val receiver = screenStateReceiver ?: return
+        screenStateReceiver = null
+        runCatching { unregisterReceiver(receiver) }
+    }
+
+    private fun shouldRenderPodcastVideoNow(): Boolean =
+        podcastVideoModeActive && !isPodcastVideoInBackground && !isPodcastVideoScreenOff
+
+    private fun syncPodcastVideoRenderingState() {
+        val local = exoPlayer ?: return
+        val allowVideo = shouldRenderPodcastVideoNow()
+        if (!allowVideo) {
+            runCatching { local.clearVideoSurface() }
+        }
+        val isVideoDisabled = local.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)
+        if (isVideoDisabled == allowVideo) {
+            local.trackSelectionParameters = local.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !allowVideo)
+                .build()
+        }
+    }
+
+    private fun probePodcastVideoAvailability(track: Track) {
+        val videoId = track.videoId?.takeIf { it.isNotBlank() } ?: return
+        podcastVideoProbeJob?.cancel()
+        podcastVideoProbeJob = serviceScope.launch {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            if (prefs.isOfflineMode || !isNetworkOnline || isServiceDestroyed) return@launch
+            val resolved = withContext(Dispatchers.IO) {
+                youTubeMusicClient.resolveProgressivePodcastVideoStream(videoId).getOrNull()
+            }
+            if (!isActive || isServiceDestroyed) return@launch
+            if (!matchesActiveCurrentItem(trackId = track.id, videoId = videoId)) return@launch
+            if (resolved != null && resolved.streamUrl.isNotBlank()) {
+                podcastVideoStreamsCache[videoId] = resolved
+                activePodcastVideoMediaId = track.id
+                activePodcastVideoHasVideo = true
+            } else {
+                activePodcastVideoMediaId = track.id
+                activePodcastVideoHasVideo = false
+                if (podcastVideoModeActive) {
+                    podcastVideoModeActive = false
+                    syncPodcastVideoRenderingState()
+                }
+            }
+            pushSessionExtras()
+        }
+    }
+
+    private fun setPodcastVideoMode(enabled: Boolean) {
+        val local = exoPlayer ?: return
+        if (activePlayer !== local) return
+        val currentIndex = local.currentMediaItemIndex
+        val currentItem = local.currentMediaItem ?: return
+        val track = currentItem.toTrack()
+        if (!track.isPodcastEpisode) return
+        val videoId = track.videoId?.takeIf { it.isNotBlank() } ?: return
+        if (enabled && !activePodcastVideoHasVideo) return
+
+        if (enabled == podcastVideoModeActive) {
+            syncPodcastVideoRenderingState()
+            pushSessionExtras()
+            return
+        }
+
+        val savedPositionMs = local.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = local.playWhenReady || local.isPlaying
+        val savedSpeed = local.playbackParameters
+        val targetUri = if (enabled) {
+            ZuneStreamUri.buildPodcastVideoUri(videoId)
+        } else {
+            ZuneStreamUri.buildVirtualUri(videoId)
+        }
+
+        val replacementBuilder = currentItem.buildUpon()
+            .setUri(targetUri)
+            .setCustomCacheKey(if (enabled) "vid:$videoId" else videoId)
+        if (enabled) {
+            replacementBuilder.setMimeType("video/mp4")
+        } else {
+            replacementBuilder.setMimeType(null)
+        }
+        val replacementItem = replacementBuilder.build()
+
+        podcastVideoModeActive = enabled
+        activePodcastVideoMediaId = track.id
+        swappingPodcastVideoTrackId = track.id
+        swappingPodcastVideoUntilMs = SystemClock.elapsedRealtime() + 1_500L
+        if (enabled) {
+            isPodcastVideoInBackground = false
+            val pm = getSystemService(PowerManager::class.java)
+            isPodcastVideoScreenOff = pm?.isInteractive == false
+        }
+
+        syncPodcastVideoRenderingState()
+        local.replaceMediaItem(currentIndex, replacementItem)
+        local.seekTo(currentIndex, savedPositionMs)
+        local.setPlaybackParameters(savedSpeed)
+        local.playWhenReady = wasPlaying
+        local.prepare()
+        pushSessionExtras()
     }
 
     private fun observePreferredAudioDeviceForExoPlayer() {
@@ -1096,7 +1253,7 @@ class ZunePlaybackService : MediaLibraryService() {
         }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !shouldRenderPodcastVideoNow())
             .setMaxAudioBitrate(maxAudioBitrateBps)
             .build()
     }
@@ -1202,8 +1359,11 @@ class ZunePlaybackService : MediaLibraryService() {
         offlineBufferWatchJob?.cancel()
         tempPreloadNextJob?.cancel()
         podcastProgressJob?.cancel()
+        podcastVideoProbeJob?.cancel()
+        podcastVideoStreamsCache.clear()
         persistCurrentPodcastProgressNow(activePlayer ?: exoPlayer)
         unregisterNetworkCallback()
+        unregisterScreenStateReceiver()
         if (::tempAudioCache.isInitialized) {
             tempAudioCache.release()
         }
@@ -1250,6 +1410,7 @@ class ZunePlaybackService : MediaLibraryService() {
             context = this,
             httpDataSourceFactory = okHttpDataSourceFactory,
             resolveStreamBlocking = ::resolveStreamBlockingForDataSource,
+            resolvePodcastVideoBlocking = ::resolvePodcastVideoBlockingForDataSource,
             resolveCatalogStreamBlocking = ::resolveCatalogStreamBlockingForDataSource,
             tempAudioCache = tempAudioCache,
             isNetworkOnline = { isNetworkOnline },
@@ -1465,6 +1626,44 @@ class ZunePlaybackService : MediaLibraryService() {
                 SERVICE_LOG_TAG,
                 "Excepción resolución bloqueante [$videoId, active=$isActiveItem]: $diag"
             )
+            null
+        }
+    }
+
+    private fun resolvePodcastVideoBlockingForDataSource(
+        videoId: String,
+        forceRefresh: Boolean
+    ): ResolvedAudioStream? {
+        if (!forceRefresh) {
+            podcastVideoStreamsCache[videoId]?.let { cached ->
+                if (!cached.isExpired() && cached.streamUrl.isNotBlank()) {
+                    return cached.toResolvedAudioStream()
+                }
+                podcastVideoStreamsCache.remove(videoId)
+            }
+        } else {
+            podcastVideoStreamsCache.remove(videoId)
+        }
+        if (isServiceDestroyed) return null
+        return try {
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS) {
+                    if (isServiceDestroyed) return@withTimeoutOrNull null
+                    val resolved = youTubeMusicClient
+                        .resolveProgressivePodcastVideoStream(videoId, forceRefresh = forceRefresh)
+                        .getOrNull()
+                    if (resolved != null && resolved.streamUrl.isNotBlank()) {
+                        podcastVideoStreamsCache[videoId] = resolved
+                        resolved.toResolvedAudioStream()
+                    } else {
+                        null
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e(SERVICE_LOG_TAG, "Error resolviendo video de podcast [$videoId]: ${e.message}")
             null
         }
     }
@@ -1873,13 +2072,15 @@ class ZunePlaybackService : MediaLibraryService() {
             expiredStreamRetryCounts[retryKey] = attempts + 1
 
             val savedPositionMs = player.currentPosition.coerceAtLeast(0L)
+            val isUnresolvedStreamError = error.cause is StreamResolutionException
             renewExpiredStreamAndResume(
                 player = player,
                 mediaItemIndex = currentIndex,
                 track = track,
                 videoId = videoId,
                 savedPositionMs = savedPositionMs,
-                switchCodecPreference = true
+                switchCodecPreference = true,
+                preferAlternativeUpload = isUnresolvedStreamError
             )
         }
 
@@ -1955,9 +2156,33 @@ class ZunePlaybackService : MediaLibraryService() {
                     podcastRepository.saveEpisodeProgress(prevPodcast, prevPos, prevDur)
                 }
             }
+            val isSamePodcastVideoSwap = track.id == swappingPodcastVideoTrackId &&
+                SystemClock.elapsedRealtime() <= swappingPodcastVideoUntilMs
+            if (isSamePodcastVideoSwap) {
+                swappingPodcastVideoTrackId = null
+                swappingPodcastVideoUntilMs = 0L
+            } else {
+                swappingPodcastVideoTrackId = null
+                swappingPodcastVideoUntilMs = 0L
+                podcastVideoProbeJob?.cancel()
+                val hadPodcastVideoState = podcastVideoModeActive ||
+                    activePodcastVideoHasVideo ||
+                    activePodcastVideoMediaId != null
+                podcastVideoModeActive = false
+                activePodcastVideoHasVideo = false
+                activePodcastVideoMediaId = null
+                if (hadPodcastVideoState) {
+                    syncPodcastVideoRenderingState()
+                    pushSessionExtras()
+                }
+            }
+
             if (track.isPodcastEpisode) {
                 lastActivePodcastTrack = track
                 lastActivePodcastDurationMs = track.durationMs
+                if (!isSamePodcastVideoSwap && !track.videoId.isNullOrBlank() && isNetworkOnline) {
+                    probePodcastVideoAvailability(track)
+                }
             } else {
                 lastActivePodcastTrack = null
                 lastActivePodcastDurationMs = 0L
@@ -2655,6 +2880,7 @@ class ZunePlaybackService : MediaLibraryService() {
 
     private fun resolveTempCacheKey(item: MediaItem?): String? {
         if (item == null) return null
+        if (ZuneStreamUri.isPodcastVideoUri(item.localConfiguration?.uri)) return null
         val track = item.toTrack()
         if (!track.isRemote) return null
         return track.videoId?.takeIf { it.isNotBlank() }
@@ -2808,7 +3034,8 @@ class ZunePlaybackService : MediaLibraryService() {
         track: Track,
         videoId: String,
         savedPositionMs: Long,
-        switchCodecPreference: Boolean = false
+        switchCodecPreference: Boolean = false,
+        preferAlternativeUpload: Boolean = false
     ) {
         streamRenewalJob?.cancel()
         streamRenewalJob = serviceScope.launch {
@@ -2822,18 +3049,52 @@ class ZunePlaybackService : MediaLibraryService() {
             }
 
             recentForceRefreshAtMs[videoId] = SystemClock.elapsedRealtime()
-            val freshResult = withContext(Dispatchers.IO) {
-                youTubeMusicClient.refreshExpiredAudioStream(
-                    videoIdOrUrl = videoId,
-                    preferOpus = prefs.preferOpusAudio,
-                    forceAlternateFormat = switchCodecPreference,
-                    qualityPreset = prefs.audioQuality
-                ).onFailure { err ->
-                    if (err is CancellationException) throw err
+            val prevDiagnostic = playbackCache.getStreamDiagnostic(track.id, videoId).orEmpty()
+            val failedRecently = recentFailedResolutionAtMs[videoId]?.let { failedAt ->
+                (SystemClock.elapsedRealtime() - failedAt) < FAILED_RESOLUTION_COOLDOWN_MS
+            } == true
+            val isUnavailableTrack = prevDiagnostic.contains("unavailable", ignoreCase = true) ||
+                prevDiagnostic.contains("unplayable", ignoreCase = true) ||
+                prevDiagnostic.contains("no disponible", ignoreCase = true)
+            val shouldSearchAlternative = preferAlternativeUpload &&
+                (failedRecently || isUnavailableTrack) &&
+                track.title.isNotBlank() &&
+                track.artist.isNotBlank()
+
+            val resolvedPair: Pair<Track, ResolvedAudioStream>? = withContext(Dispatchers.IO) {
+                if (shouldSearchAlternative) {
+                    repository.resolveAlternativeOfficialStream(
+                        track = track,
+                        failedVideoId = videoId,
+                        preferOpus = prefs.preferOpusAudio,
+                        qualityPreset = prefs.audioQuality
+                    ).onFailure { err ->
+                        if (err is CancellationException) throw err
+                    }.getOrNull()
+                } else if (preferAlternativeUpload && failedRecently && isUnavailableTrack) {
+                    null
+                } else {
+                    youTubeMusicClient.refreshExpiredAudioStream(
+                        videoIdOrUrl = videoId,
+                        preferOpus = prefs.preferOpusAudio,
+                        forceAlternateFormat = switchCodecPreference,
+                        qualityPreset = prefs.audioQuality
+                    ).onFailure { err ->
+                        if (err is CancellationException) throw err
+                    }.getOrNull()?.let { stream ->
+                        track.copy(
+                            videoId = stream.videoId,
+                            streamUrl = stream.streamUrl,
+                            mimeType = stream.mimeType,
+                            audioFormat = stream.audioFormat,
+                            bitrateKbps = stream.bitrateKbps,
+                            durationMs = if (track.durationMs > 0L) track.durationMs else stream.durationMs
+                        ) to stream
+                    }
                 }
             }
 
-            val freshStream = freshResult.getOrNull()
+            val freshStream = resolvedPair?.second
             if (freshStream == null || freshStream.streamUrl.isBlank()) {
                 playbackCache.invalidateStream(videoId)
                 youTubeMusicClient.clearCachedHeaders(videoId)
@@ -2843,10 +3104,17 @@ class ZunePlaybackService : MediaLibraryService() {
                 }
                 return@launch
             }
-            recentFailedResolutionAtMs.remove(videoId)
+            val resolvedTrack = resolvedPair.first
+            val resolvedVideoId = freshStream.videoId.ifBlank { videoId }
+            if (resolvedVideoId == videoId) {
+                recentFailedResolutionAtMs.remove(videoId)
+            } else {
+                recentFailedResolutionAtMs.remove(resolvedVideoId)
+                playbackCache.clearStreamDiagnostic(track.id, videoId, resolvedVideoId)
+            }
             playbackCache.putStream(freshStream)
             if (freshStream.sponsorSegments.isNotEmpty()) {
-                activeSponsorSegmentsByVideoId[videoId] = freshStream.sponsorSegments
+                activeSponsorSegmentsByVideoId[resolvedVideoId] = freshStream.sponsorSegments
             }
 
             val activePlayer = exoPlayer ?: return@launch
@@ -2858,7 +3126,8 @@ class ZunePlaybackService : MediaLibraryService() {
                 return@launch
             }
 
-            val refreshedTrack = track.copy(
+            val refreshedTrack = resolvedTrack.copy(
+                videoId = resolvedVideoId,
                 streamUrl = freshStream.streamUrl,
                 mimeType = freshStream.mimeType,
                 audioFormat = freshStream.audioFormat,
@@ -3313,6 +3582,8 @@ class ZunePlaybackService : MediaLibraryService() {
                 .add(SessionCommand(COMMAND_UPDATE_TRACK_METADATA, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SET_PLAYBACK_SPEED, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SET_SHUFFLE_ORDER, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SET_PODCAST_VIDEO_MODE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SET_PODCAST_VIDEO_FOREGROUND, Bundle.EMPTY))
                 .build()
 
             val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
@@ -3437,6 +3708,23 @@ class ZunePlaybackService : MediaLibraryService() {
                             local.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, 0L))
                         }
                     }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                COMMAND_SET_PODCAST_VIDEO_MODE -> {
+                    val enabled = args.getBoolean(EXTRA_PODCAST_VIDEO_ENABLED, false)
+                    setPodcastVideoMode(enabled)
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                COMMAND_SET_PODCAST_VIDEO_FOREGROUND -> {
+                    val isForeground = args.getBoolean(EXTRA_PODCAST_VIDEO_FOREGROUND, true)
+                    isPodcastVideoInBackground = !isForeground
+                    if (isForeground) {
+                        val pm = getSystemService(PowerManager::class.java)
+                        isPodcastVideoScreenOff = pm?.isInteractive == false
+                    }
+                    syncPodcastVideoRenderingState()
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 
@@ -6587,6 +6875,10 @@ class ZunePlaybackService : MediaLibraryService() {
         const val COMMAND_UPDATE_TRACK_METADATA = "com.example.zune.COMMAND_UPDATE_TRACK_METADATA"
         const val COMMAND_SET_PLAYBACK_SPEED = "com.example.zune.COMMAND_SET_PLAYBACK_SPEED"
         const val COMMAND_SET_SHUFFLE_ORDER = "com.example.zune.COMMAND_SET_SHUFFLE_ORDER"
+        const val COMMAND_SET_PODCAST_VIDEO_MODE = "com.example.zune.COMMAND_SET_PODCAST_VIDEO_MODE"
+        const val COMMAND_SET_PODCAST_VIDEO_FOREGROUND = "com.example.zune.COMMAND_SET_PODCAST_VIDEO_FOREGROUND"
+        const val EXTRA_PODCAST_VIDEO_ENABLED = "zune_podcast_video_enabled"
+        const val EXTRA_PODCAST_VIDEO_FOREGROUND = "zune_podcast_video_foreground"
         const val EXTRA_SHUFFLE_ORDER = "zune_shuffle_order"
         const val EXTRA_PLAYBACK_SPEED = "zune_playback_speed"
         const val EXTRA_META_TRACK_ID = "zune_meta_track_id"
@@ -6605,6 +6897,9 @@ class ZunePlaybackService : MediaLibraryService() {
         const val SESSION_EXTRA_CONTEXT_TYPE = "zune_playback_context_type"
         const val SESSION_EXTRA_CONTEXT_ID = "zune_playback_context_id"
         const val SESSION_EXTRA_CONTEXT_TITLE = "zune_playback_context_title"
+        const val SESSION_EXTRA_PODCAST_VIDEO_MEDIA_ID = "zune_podcast_video_media_id"
+        const val SESSION_EXTRA_PODCAST_HAS_VIDEO = "zune_podcast_has_video"
+        const val SESSION_EXTRA_PODCAST_VIDEO_MODE = "zune_podcast_video_mode"
 
         private const val AUTO_EXTRA_CONTENT_STYLE_SUPPORTED =
             "android.media.browse.CONTENT_STYLE_SUPPORTED"

@@ -25,6 +25,7 @@ import com.example.data.lyrics.ZuneLyricsRepository
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import com.example.data.remote.metadata.MetadataChartBundle
 import com.example.data.repository.HomeFeedCacheSnapshot
 import com.example.data.repository.HybridMusicRepository
 import com.example.data.repository.HybridPlaylist
@@ -92,6 +93,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -226,7 +229,10 @@ data class PlaybackUiState(
     val playbackContextId: String? = null,
     val playbackContextTitle: String? = null,
     val playbackSpeed: Float = 1.0f,
-    val shuffledOrderIndices: List<Int> = emptyList()
+    val shuffledOrderIndices: List<Int> = emptyList(),
+    val podcastHasVideo: Boolean = false,
+    val isPodcastVideoMode: Boolean = false,
+    val podcastVideoAspectRatio: Float = 16f / 9f
 ) {
     val progress: Float
         get() = if (durationMs > 0L) {
@@ -1413,11 +1419,19 @@ class ZuneViewModel @Inject constructor(
     }
 
     fun selectTab(tab: HomeTab) {
-        _uiState.update { it.copy(selectedTab = tab) }
-        viewModelScope.launch {
-            preferencesDataStore.setInitialHomeTab(tab.name)
+        val effectiveTab = if (
+            tab == HomeTab.MOMENTOS &&
+            userPreferences.value.skin == com.example.ui.skins.ZuneSkin.NOCHE_VERDE
+        ) {
+            HomeTab.MUSIC
+        } else {
+            tab
         }
-        if (tab == HomeTab.MUSIC) {
+        _uiState.update { it.copy(selectedTab = effectiveTab) }
+        viewModelScope.launch {
+            preferencesDataStore.setInitialHomeTab(effectiveTab.name)
+        }
+        if (effectiveTab == HomeTab.MUSIC) {
             val current = _uiState.value
             if (current.isOnline &&
                 current.globalChartPlaylists.isEmpty() &&
@@ -1425,9 +1439,9 @@ class ZuneViewModel @Inject constructor(
             ) {
                 loadGlobalChartsPlaylists(forceRefresh = true)
             }
-        } else if (tab == HomeTab.LOCAL && checkAudioPermission()) {
+        } else if (effectiveTab == HomeTab.LOCAL && checkAudioPermission()) {
             refreshLocalLibrary()
-        } else if (tab == HomeTab.MOMENTOS) {
+        } else if (effectiveTab == HomeTab.MOMENTOS) {
             val current = _uiState.value
             if (current.moodMoments.isEmpty() && !current.isLoadingMoodCategories) {
                 loadMoodCategories(forceRefresh = true)
@@ -1681,6 +1695,90 @@ class ZuneViewModel @Inject constructor(
                 }
             )
         }
+    }
+
+    // --- Estado solo en memoria exclusivo para Noche Verde (sin caché nueva en disco ni impacto en Clásico) ---
+    private val _nvHomeChartBundle = MutableStateFlow(MetadataChartBundle())
+    val nvHomeChartBundle: StateFlow<MetadataChartBundle> = _nvHomeChartBundle.asStateFlow()
+    private var nvHomeChartJob: Job? = null
+    private var hasLoadedNvHomeChart = false
+
+    private val _nvCategoryCoverUrls = MutableStateFlow<Map<String, String>>(emptyMap())
+    val nvCategoryCoverUrls: StateFlow<Map<String, String>> = _nvCategoryCoverUrls.asStateFlow()
+    private val nvCategoryCoverAttempted = mutableSetOf<String>()
+    private val nvUsedCategoryCoverUrls = mutableSetOf<String>()
+    private val nvCategoryCoverSemaphore = Semaphore(permits = 2)
+
+    fun ensureNocheVerdeHomeSuggestionsLoaded() {
+        val current = _uiState.value
+        if (isLocalOnlyMode()) {
+            nvHomeChartJob?.cancel()
+            return
+        }
+        if (current.globalChartPlaylists.isEmpty() && !current.isLoadingGlobalCharts) {
+            loadGlobalChartsPlaylists(forceRefresh = false)
+        }
+        if (hasLoadedNvHomeChart || nvHomeChartJob?.isActive == true) {
+            return
+        }
+        nvHomeChartJob = viewModelScope.launch {
+            repository.fetchMetadataChart(limit = 20).onSuccess { bundle ->
+                hasLoadedNvHomeChart = true
+                _nvHomeChartBundle.value = bundle
+            }
+        }
+    }
+
+    fun requestNocheVerdeCategoryCover(
+        mood: MoodMoment,
+        reservedUrls: Set<String> = emptySet()
+    ) {
+        if (isLocalOnlyMode()) return
+        val moodId = mood.id.trim()
+        if (moodId.isEmpty() || mood.browseId.isBlank() || CatalogIds.isChartsMoodId(mood.browseId)) return
+        if (!mood.primaryArtworkUri.isNullOrBlank()) return
+        synchronized(nvCategoryCoverAttempted) {
+            if (reservedUrls.isNotEmpty()) {
+                reservedUrls.forEach { raw ->
+                    normalizeCategoryCoverUrl(raw)?.let { nvUsedCategoryCoverUrls.add(it) }
+                }
+            }
+            if (moodId in nvCategoryCoverAttempted || _nvCategoryCoverUrls.value.containsKey(moodId)) {
+                return
+            }
+            nvCategoryCoverAttempted.add(moodId)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            nvCategoryCoverSemaphore.withPermit {
+                val content = repository.fetchMoodCategoryPlaylists(mood).getOrNull() ?: return@withPermit
+                val candidateUrls = content.sections
+                    .flatMap { it.playlists }
+                    .mapNotNull { it.artworkUri?.trim()?.takeIf { uri -> uri.isNotBlank() } }
+                if (candidateUrls.isEmpty()) return@withPermit
+
+                val chosenUrl = synchronized(nvCategoryCoverAttempted) {
+                    val picked = candidateUrls.firstOrNull { url ->
+                        val norm = normalizeCategoryCoverUrl(url)
+                        norm != null && norm !in nvUsedCategoryCoverUrls
+                    }
+                    if (picked != null) {
+                        normalizeCategoryCoverUrl(picked)?.let { nvUsedCategoryCoverUrls.add(it) }
+                    }
+                    picked
+                }
+                if (chosenUrl != null) {
+                    _nvCategoryCoverUrls.update { current ->
+                        if (current.containsKey(moodId)) current else current + (moodId to chosenUrl)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun normalizeCategoryCoverUrl(url: String): String? {
+        val clean = url.trim()
+        if (clean.isEmpty()) return null
+        return clean.substringBefore('?').lowercase(Locale.ROOT)
     }
 
     /**
@@ -3945,6 +4043,22 @@ class ZuneViewModel @Inject constructor(
         playerController.setPlaybackSpeed(nextSpeed)
     }
 
+    fun setPodcastVideoMode(enabled: Boolean) {
+        playerController.setPodcastVideoMode(enabled)
+    }
+
+    fun setPodcastVideoForeground(isForeground: Boolean) {
+        playerController.setPodcastVideoForeground(isForeground)
+    }
+
+    fun attachVideoTextureView(textureView: android.view.TextureView) {
+        playerController.attachVideoTextureView(textureView)
+    }
+
+    fun clearVideoTextureView(textureView: android.view.TextureView) {
+        playerController.clearVideoTextureView(textureView)
+    }
+
     fun skipToPrevious() {
         playerController.skipToPrevious()
     }
@@ -4206,6 +4320,9 @@ class ZuneViewModel @Inject constructor(
 
     fun setSkin(skin: com.example.ui.skins.ZuneSkin) {
         viewModelScope.launch { preferencesDataStore.setSkin(skin) }
+        if (skin == com.example.ui.skins.ZuneSkin.NOCHE_VERDE && _uiState.value.selectedTab == HomeTab.MOMENTOS) {
+            selectTab(HomeTab.MUSIC)
+        }
     }
 
     fun setThemeMode(mode: ZuneThemeMode) {

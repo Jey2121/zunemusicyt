@@ -88,6 +88,7 @@ import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.OfflineLibraryEntry
 import com.example.domain.model.Track
+import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.components.withOccurrenceKeys
 import com.example.ui.home.AddToPlaylistPickerSheet
@@ -98,6 +99,12 @@ import com.example.ui.home.MoodPlaylistDetailUiState
 import com.example.ui.home.PlaybackUiState
 import com.example.ui.home.PlaylistDownloadProgressState
 import com.example.ui.home.findSavedPlaylistInLibrary
+import com.example.ui.skins.NocheVerdeConfirmDialog
+import com.example.ui.skins.NocheVerdeDetailHeader
+import com.example.ui.skins.NocheVerdeDetailTopBar
+import com.example.ui.skins.NocheVerdeFlatTrackRow
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -207,10 +214,12 @@ fun MoodPlaylistDetailScreen(
     }
 
     val zuneColors = ZuneTheme.colors
-    val headerGlowBrush = remember(zuneColors.isDark) {
+    val isNocheVerde = isNocheVerdeSkin()
+    val openTrackOptions = LocalTrackOptionsOpener.current
+    val headerGlowBrush = remember(zuneColors.isDark, isNocheVerde) {
         Brush.verticalGradient(
             colors = listOf(
-                ZunePalette.Magenta.copy(alpha = if (zuneColors.isDark) 0.22f else 0.12f),
+                if (isNocheVerde) Color.Transparent else ZunePalette.Magenta.copy(alpha = if (zuneColors.isDark) 0.22f else 0.12f),
                 Color.Transparent
             )
         )
@@ -256,85 +265,155 @@ fun MoodPlaylistDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item(key = "playlist_detail_top_bar", contentType = "top_bar") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
-                            border = BorderStroke(1.dp, zuneColors.hairlineDivider)
+                    if (isNocheVerde) {
+                        NocheVerdeDetailTopBar(
+                            onBack = onNavigateBack,
+                            backTestTag = "mood_playlist_back_button"
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(
-                                onClick = onNavigateBack,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("mood_playlist_back_button")
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, zuneColors.hairlineDivider)
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = stringResource(R.string.content_desc_back),
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
+                                IconButton(
+                                    onClick = onNavigateBack,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("mood_playlist_back_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = stringResource(R.string.content_desc_back),
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
                 item(key = "playlist_detail_hero", contentType = "playlist_hero") {
-                    CuratedPlaylistHeroHeader(
-                        title = state.title,
-                        subtitle = state.subtitle,
-                        artworkUri = state.artworkUri,
-                        trackCount = state.tracks.size,
-                        totalDurationMs = state.totalDurationMs,
-                        hasTracks = state.tracks.isNotEmpty(),
-                        canToggleSave = !state.isLoading && state.title.isNotBlank(),
-                        isSaved = isPlaylistSaved,
-                        downloadState = downloadButtonState,
-                        canTriggerDownloadAction = !state.isLoading && canTriggerDownloadAction,
-                        onPlayAll = {
-                            state.tracks.firstOrNull()?.let { first ->
-                                onPlayTrack(first, state.tracks)
+                    val onDownloadAction: () -> Unit = {
+                        when (downloadButtonState) {
+                            is PlaylistDownloadButtonState.Idle -> {
+                                onDownloadPlaylistOffline(
+                                    currentPlaylistKey,
+                                    state.title,
+                                    state.tracks,
+                                    state.artworkUri
+                                )
                             }
-                        },
-                        onShufflePlay = {
-                            val shuffled = state.tracks.shuffled()
-                            shuffled.firstOrNull()?.let { first ->
-                                onPlayTrack(first, shuffled)
+                            is PlaylistDownloadButtonState.Downloaded -> {
+                                showDeletePlaylistDownloadsDialog = true
                             }
-                        },
-                        onToggleSavePlaylist = onToggleSavePlaylist,
-                        onDownloadActionClick = {
-                            when (downloadButtonState) {
-                                is PlaylistDownloadButtonState.Idle -> {
-                                    onDownloadPlaylistOffline(
-                                        currentPlaylistKey,
-                                        state.title,
-                                        state.tracks,
-                                        state.artworkUri
-                                    )
-                                }
-                                is PlaylistDownloadButtonState.Downloaded -> {
-                                    showDeletePlaylistDownloadsDialog = true
-                                }
-                                is PlaylistDownloadButtonState.Downloading -> {
-                                    onCancelPlaylistDownload()
-                                }
+                            is PlaylistDownloadButtonState.Downloading -> {
+                                onCancelPlaylistDownload()
                             }
                         }
-                    )
+                    }
+                    if (isNocheVerde) {
+                        val metaLine = if (state.tracks.isNotEmpty()) {
+                            if (state.totalDurationMs > 0L) {
+                                stringResource(
+                                    R.string.mood_playlist_tracks_summary,
+                                    state.tracks.size,
+                                    Track.formatDurationMs(state.totalDurationMs)
+                                )
+                            } else {
+                                stringResource(R.string.mood_playlist_tracks_only, state.tracks.size)
+                            }
+                        } else null
+                        val dlProgressText = (downloadButtonState as? PlaylistDownloadButtonState.Downloading)?.let { dl ->
+                            stringResource(
+                                R.string.mood_playlist_downloading_progress,
+                                dl.completedCount,
+                                dl.totalCount
+                            )
+                        }
+                        NocheVerdeDetailHeader(
+                            artworkUri = state.artworkUri,
+                            title = state.title,
+                            subtitle = state.subtitle.takeIf { it.isNotBlank() },
+                            metaLine = metaLine,
+                            titleTestTag = "mood_playlist_title",
+                            showFavorite = !state.isLoading && state.title.isNotBlank(),
+                            isFavorite = isPlaylistSaved,
+                            canToggleFavorite = !state.isLoading && state.title.isNotBlank(),
+                            favoriteContentDescription = stringResource(
+                                if (isPlaylistSaved) R.string.mood_playlist_remove_saved else R.string.mood_playlist_save
+                            ),
+                            favoriteTestTag = "mood_playlist_save_button",
+                            onToggleFavorite = onToggleSavePlaylist,
+                            showDownload = canTriggerDownloadAction || state.tracks.isNotEmpty(),
+                            isDownloaded = downloadButtonState is PlaylistDownloadButtonState.Downloaded,
+                            isDownloading = downloadButtonState is PlaylistDownloadButtonState.Downloading,
+                            downloadProgressText = dlProgressText,
+                            canTriggerDownload = !state.isLoading && canTriggerDownloadAction,
+                            downloadTestTag = "mood_playlist_download_button",
+                            onDownloadClick = onDownloadAction,
+                            showShuffle = true,
+                            shuffleEnabled = state.tracks.isNotEmpty(),
+                            shuffleTestTag = "mood_playlist_shuffle_button",
+                            onShuffleClick = {
+                                val shuffled = state.tracks.shuffled()
+                                shuffled.firstOrNull()?.let { first ->
+                                    onPlayTrack(first, shuffled)
+                                }
+                            },
+                            showPlay = true,
+                            playEnabled = state.tracks.isNotEmpty(),
+                            playTestTag = "mood_playlist_play_all_button",
+                            onPlayClick = {
+                                state.tracks.firstOrNull()?.let { first ->
+                                    onPlayTrack(first, state.tracks)
+                                }
+                            }
+                        )
+                    } else {
+                        CuratedPlaylistHeroHeader(
+                            title = state.title,
+                            subtitle = state.subtitle,
+                            artworkUri = state.artworkUri,
+                            trackCount = state.tracks.size,
+                            totalDurationMs = state.totalDurationMs,
+                            hasTracks = state.tracks.isNotEmpty(),
+                            canToggleSave = !state.isLoading && state.title.isNotBlank(),
+                            isSaved = isPlaylistSaved,
+                            downloadState = downloadButtonState,
+                            canTriggerDownloadAction = !state.isLoading && canTriggerDownloadAction,
+                            onPlayAll = {
+                                state.tracks.firstOrNull()?.let { first ->
+                                    onPlayTrack(first, state.tracks)
+                                }
+                            },
+                            onShufflePlay = {
+                                val shuffled = state.tracks.shuffled()
+                                shuffled.firstOrNull()?.let { first ->
+                                    onPlayTrack(first, shuffled)
+                                }
+                            },
+                            onToggleSavePlaylist = onToggleSavePlaylist,
+                            onDownloadActionClick = onDownloadAction
+                        )
+                    }
                 }
 
-                item(key = "playlist_detail_divider", contentType = "divider") {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        thickness = 1.dp,
-                        color = zuneColors.hairlineDivider.copy(alpha = 0.75f)
-                    )
+                if (!isNocheVerde) {
+                    item(key = "playlist_detail_divider", contentType = "divider") {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            thickness = 1.dp,
+                            color = zuneColors.hairlineDivider.copy(alpha = 0.75f)
+                        )
+                    }
                 }
 
                 when {
@@ -398,23 +477,39 @@ fun MoodPlaylistDetailScreen(
                         ) { index, entry ->
                             val track = entry.item
                             val isCurrent = track.id == playback.currentTrack?.id
-                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                CompactHybridTrackRow(
-                                    track = track,
-                                    fallbackStyleIndex = index,
+                            if (isNocheVerde) {
+                                val isDl = track.id in downloadedById ||
+                                    (track.videoId != null && track.videoId in downloadedByVideoId)
+                                NocheVerdeFlatTrackRow(
+                                    title = track.title,
+                                    subtitle = track.artist,
+                                    artworkUri = track.artworkUri,
                                     isActive = isCurrent,
                                     isPlaying = isCurrent && playback.isPlaying,
-                                    extraBadge = null,
-                                    showTechnicalMeta = false,
-                                    onPlay = { onPlayTrack(track, state.tracks) },
-                                    onEnqueue = { onEnqueueTrack(track) },
-                                    onAddToPlaylist = { pendingTrackForPlaylist = track },
-                                    onDownloadOffline = if (track.isRemote) {
-                                        { onDownloadTrackOffline(track) }
-                                    } else null,
-                                    onDeleteDownload = null,
-                                    onToggleFavorite = { onToggleFavorite(track.id) }
+                                    isDownloaded = isDl,
+                                    onClick = { onPlayTrack(track, state.tracks) },
+                                    onMoreClick = { openTrackOptions(track) },
+                                    testTag = "mood_playlist_track_${track.id}"
                                 )
+                            } else {
+                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    CompactHybridTrackRow(
+                                        track = track,
+                                        fallbackStyleIndex = index,
+                                        isActive = isCurrent,
+                                        isPlaying = isCurrent && playback.isPlaying,
+                                        extraBadge = null,
+                                        showTechnicalMeta = false,
+                                        onPlay = { onPlayTrack(track, state.tracks) },
+                                        onEnqueue = { onEnqueueTrack(track) },
+                                        onAddToPlaylist = { pendingTrackForPlaylist = track },
+                                        onDownloadOffline = if (track.isRemote) {
+                                            { onDownloadTrackOffline(track) }
+                                        } else null,
+                                        onDeleteDownload = null,
+                                        onToggleFavorite = { onToggleFavorite(track.id) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -442,50 +537,68 @@ fun MoodPlaylistDetailScreen(
     }
 
     if (showDeletePlaylistDownloadsDialog && downloadedIdsInPlaylist.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { showDeletePlaylistDownloadsDialog = false },
-            modifier = Modifier.testTag("delete_playlist_downloads_confirm_dialog"),
-            title = {
-                Text(
-                    text = stringResource(R.string.mood_playlist_delete_downloads_title),
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.mood_playlist_delete_downloads_message),
-                    fontFamily = ZuneBodyFontFamily
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeletePlaylistDownloadsDialog = false
-                        onDeletePlaylistDownloads(state.title, downloadedIdsInPlaylist)
-                    },
-                    modifier = Modifier.testTag("delete_playlist_downloads_confirm_button")
-                ) {
+        if (isNocheVerde) {
+            NocheVerdeConfirmDialog(
+                title = stringResource(R.string.mood_playlist_delete_downloads_title),
+                message = stringResource(R.string.mood_playlist_delete_downloads_message),
+                confirmLabel = stringResource(R.string.dialog_confirm_delete),
+                dismissLabel = stringResource(R.string.dialog_cancel),
+                isDestructive = true,
+                confirmTestTag = "delete_playlist_downloads_confirm_button",
+                dismissTestTag = "delete_playlist_downloads_cancel_button",
+                onConfirm = {
+                    showDeletePlaylistDownloadsDialog = false
+                    onDeletePlaylistDownloads(state.title, downloadedIdsInPlaylist)
+                },
+                onDismiss = { showDeletePlaylistDownloadsDialog = false },
+                modifier = Modifier.testTag("delete_playlist_downloads_confirm_dialog")
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showDeletePlaylistDownloadsDialog = false },
+                modifier = Modifier.testTag("delete_playlist_downloads_confirm_dialog"),
+                title = {
                     Text(
-                        text = stringResource(R.string.dialog_confirm_delete),
+                        text = stringResource(R.string.mood_playlist_delete_downloads_title),
                         fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error
+                        fontWeight = FontWeight.SemiBold
                     )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showDeletePlaylistDownloadsDialog = false },
-                    modifier = Modifier.testTag("delete_playlist_downloads_cancel_button")
-                ) {
+                },
+                text = {
                     Text(
-                        text = stringResource(R.string.dialog_cancel),
+                        text = stringResource(R.string.mood_playlist_delete_downloads_message),
                         fontFamily = ZuneBodyFontFamily
                     )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showDeletePlaylistDownloadsDialog = false
+                            onDeletePlaylistDownloads(state.title, downloadedIdsInPlaylist)
+                        },
+                        modifier = Modifier.testTag("delete_playlist_downloads_confirm_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dialog_confirm_delete),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showDeletePlaylistDownloadsDialog = false },
+                        modifier = Modifier.testTag("delete_playlist_downloads_cancel_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dialog_cancel),
+                            fontFamily = ZuneBodyFontFamily
+                        )
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 }
 

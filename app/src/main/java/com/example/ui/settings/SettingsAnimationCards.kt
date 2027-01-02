@@ -44,6 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.LocalIsObscuredByPlayer
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneEditorialTitleFamily
@@ -75,10 +78,10 @@ internal fun SettingsAnimationSpeedSection(
     val badgeText = if (animationsEnabled) formattedSpeed else offLabel
 
     val zuneColors = ZuneTheme.colors
-    val inactiveTrackColor = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    } else {
-        Color(0xFFECEBEF)
+    val inactiveTrackColor = when {
+        isNocheVerdeSkin() -> NocheVerdePalette.ProgressTrack
+        zuneColors.isDark -> MaterialTheme.colorScheme.surfaceContainerHighest
+        else -> Color(0xFFECEBEF)
     }
 
     Column(
@@ -178,7 +181,7 @@ internal fun SettingsAnimationSpeedSection(
                 )
                 Text(
                     text = formattedSpeed,
-                    fontFamily = ZuneMonoFontFamily,
+                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.5.sp,
                     color = if (animationsEnabled) {
@@ -252,10 +255,10 @@ private fun AnimationSpeedLivePreviewBox(
 ) {
     val zuneColors = ZuneTheme.colors
     val activeAccent = MaterialTheme.colorScheme.primary
-    val previewSurface = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    } else {
-        Color(0xFFF7F6F8)
+    val previewSurface = when {
+        isNocheVerdeSkin() -> NocheVerdePalette.Pill
+        zuneColors.isDark -> MaterialTheme.colorScheme.surfaceContainerLow
+        else -> Color(0xFFF7F6F8)
     }
     val trackBaseColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
     val previewDescription = stringResource(R.string.settings_animations_preview_desc)

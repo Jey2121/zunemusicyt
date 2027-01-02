@@ -1240,7 +1240,7 @@ internal fun NocheVerdeImportPlaylistDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        containerColor = NocheVerdePalette.MiniPlayerSurface,
+        containerColor = NocheVerdePalette.Pill,
         titleContentColor = NocheVerdePalette.OnBackground,
         textContentColor = NocheVerdePalette.MutedMeta,
         title = {
@@ -1353,7 +1353,7 @@ internal fun NocheVerdeEditPlaylistDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = NocheVerdePalette.MiniPlayerSurface,
+        containerColor = NocheVerdePalette.Pill,
         titleContentColor = NocheVerdePalette.OnBackground,
         title = {
             Text(
@@ -1438,7 +1438,7 @@ internal fun NocheVerdeDeletePlaylistDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = NocheVerdePalette.MiniPlayerSurface,
+        containerColor = NocheVerdePalette.Pill,
         titleContentColor = NocheVerdePalette.OnBackground,
         textContentColor = NocheVerdePalette.MutedMeta,
         title = {

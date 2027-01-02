@@ -1,5 +1,6 @@
 package com.example.ui.skins
 
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -120,6 +121,8 @@ import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.domain.model.Track
 import com.example.playback.LocalPlaybackPositionFlow
 import com.example.ui.components.LocalTrackOptionsOpener
+import com.example.ui.components.PodcastAudioVideoToggle
+import com.example.ui.components.PodcastVideoSurface
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.LyricsUiState
 import com.example.ui.home.PlaybackUiState
@@ -129,7 +132,6 @@ import com.example.ui.nowplaying.ZuneSyncedLyricsPanel
 import com.example.ui.nowplaying.audioOutputCompactIconFor
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.ZuneBodyFontFamily
-import com.example.ui.theme.ZuneMonoFontFamily
 import java.util.Locale
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -183,6 +185,10 @@ fun NocheVerdeNowPlayingScreen(
     onSkipBackward15s: () -> Unit,
     onSkipForward30s: () -> Unit,
     onCyclePlaybackSpeed: () -> Unit,
+    onSetPodcastVideoMode: (Boolean) -> Unit = {},
+    onAttachVideoTextureView: (TextureView) -> Unit = {},
+    onClearVideoTextureView: (TextureView) -> Unit = {},
+    onSetPodcastVideoForeground: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val track = playback.currentTrack ?: return
@@ -383,19 +389,42 @@ fun NocheVerdeNowPlayingScreen(
             .testTag("noche_verde_now_playing_screen")
     ) {
         val lyricsZoneHeight = (maxHeight * 0.50f).coerceIn(240.dp, 460.dp)
+        val showPodcastVideoToggle = track.isPodcastEpisode && playback.podcastHasVideo
+        val showPodcastVideoSurface = showPodcastVideoToggle && playback.isPodcastVideoMode
 
-        // 1. Portada a pantalla completa edge-to-edge
-        NocheVerdeFullBleedArtwork(
-            track = track,
-            modifier = Modifier.fillMaxSize()
-        )
+        // 1. Portada a pantalla completa edge-to-edge o superficie de video para podcast
+        if (showPodcastVideoSurface) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(NocheVerdePalette.Background)
+                    .statusBarsPadding()
+                    .padding(top = 64.dp, bottom = 276.dp, start = 16.dp, end = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                PodcastVideoSurface(
+                    aspectRatio = playback.podcastVideoAspectRatio,
+                    onAttachTextureView = onAttachVideoTextureView,
+                    onClearTextureView = onClearVideoTextureView,
+                    onForegroundChanged = onSetPodcastVideoForeground,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                )
+            }
+        } else {
+            NocheVerdeFullBleedArtwork(
+                track = track,
+                modifier = Modifier.fillMaxSize()
+            )
 
-        // 2. Degradado inferior para alto contraste
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(bottomGradientBrush)
-        )
+            // 2. Degradado inferior para alto contraste
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bottomGradientBrush)
+            )
+        }
 
         // 3. Degradado superior sutil para legibilidad de chevron y menú
         Box(
@@ -432,7 +461,7 @@ fun NocheVerdeNowPlayingScreen(
             }
         }
 
-        // 5. Barra superior minimalista: cerrar (izquierda) y tres puntos (derecha)
+        // 5. Barra superior minimalista: cerrar (izquierda), Audio/Video opcional (centro) y tres puntos (derecha)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -451,6 +480,12 @@ fun NocheVerdeNowPlayingScreen(
                     contentDescription = stringResource(R.string.skin_nv_player_close),
                     tint = Color.White,
                     modifier = Modifier.size(30.dp)
+                )
+            }
+            if (showPodcastVideoToggle) {
+                PodcastAudioVideoToggle(
+                    isVideoMode = playback.isPodcastVideoMode,
+                    onSelectVideoMode = onSetPodcastVideoMode
                 )
             }
             IconButton(
@@ -692,34 +727,17 @@ fun NocheVerdeNowPlayingScreen(
     }
 
     if (showDeleteDownloadConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteDownloadConfirm = false },
-            containerColor = NocheVerdePalette.MiniPlayerSurface,
-            titleContentColor = NocheVerdePalette.OnBackground,
-            textContentColor = NocheVerdePalette.MutedMeta,
-            title = { Text(stringResource(R.string.skin_nv_player_download_delete_title)) },
-            text = { Text(stringResource(R.string.skin_nv_player_download_delete_body, track.title)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteDownloadConfirm = false
-                        menuState.onDeleteDownload(track)
-                    }
-                ) {
-                    Text(
-                        text = stringResource(R.string.skin_nv_player_download_delete_confirm),
-                        color = NocheVerdePalette.Error
-                    )
-                }
+        NocheVerdeConfirmDialog(
+            title = stringResource(R.string.skin_nv_player_download_delete_title),
+            message = stringResource(R.string.skin_nv_player_download_delete_body, track.title),
+            confirmLabel = stringResource(R.string.skin_nv_player_download_delete_confirm),
+            dismissLabel = stringResource(R.string.skin_nv_player_download_delete_cancel),
+            isDestructive = true,
+            onConfirm = {
+                showDeleteDownloadConfirm = false
+                menuState.onDeleteDownload(track)
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteDownloadConfirm = false }) {
-                    Text(
-                        text = stringResource(R.string.skin_nv_player_download_delete_cancel),
-                        color = NocheVerdePalette.OnBackground
-                    )
-                }
-            }
+            onDismiss = { showDeleteDownloadConfirm = false }
         )
     }
 }
@@ -918,7 +936,7 @@ private fun NocheVerdeElapsedTimeText(
     }
     Text(
         text = formatted,
-        fontFamily = ZuneMonoFontFamily,
+        fontFamily = ZuneBodyFontFamily,
         fontSize = 11.5.sp,
         color = Color.White.copy(alpha = 0.74f),
         modifier = Modifier.testTag("now_playing_elapsed_time")
@@ -945,7 +963,7 @@ private fun NocheVerdeRemainingTimeText(
     }
     Text(
         text = formatted,
-        fontFamily = ZuneMonoFontFamily,
+        fontFamily = ZuneBodyFontFamily,
         fontSize = 11.5.sp,
         color = Color.White.copy(alpha = 0.74f),
         modifier = Modifier.testTag("now_playing_total_time")
@@ -1115,7 +1133,7 @@ private fun NocheVerdePodcastTransportControls(
         ) {
             Text(
                 text = formattedSpeed,
-                fontFamily = ZuneMonoFontFamily,
+                fontFamily = ZuneBodyFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.5.sp,
                 color = if (playbackSpeed > 1.01f) NocheVerdePalette.OnAccent else Color.White
@@ -1135,7 +1153,7 @@ private fun NocheVerdePodcastTransportControls(
                 )
                 Text(
                     text = "15",
-                    fontFamily = ZuneMonoFontFamily,
+                    fontFamily = ZuneBodyFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 8.5.sp,
                     color = Color.White,

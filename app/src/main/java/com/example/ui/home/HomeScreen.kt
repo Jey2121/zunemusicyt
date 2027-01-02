@@ -210,6 +210,8 @@ fun HomeScreen(
     onOpenPodcastShow: (com.example.domain.model.PodcastShow) -> Unit = {},
     onToggleFollowPodcastShow: (com.example.domain.model.PodcastShow) -> Unit = {},
     onPlayPodcastEpisode: (com.example.domain.model.PodcastEpisode, List<com.example.domain.model.PodcastEpisode>) -> Unit = { _, _ -> },
+    nvChartBundle: com.example.data.remote.metadata.MetadataChartBundle = com.example.data.remote.metadata.MetadataChartBundle(),
+    onEnsureNvHomeDataLoaded: () -> Unit = {},
     isObscuredByPlayer: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -224,17 +226,18 @@ fun HomeScreen(
         onClearStatusMessage()
     }
 
-    val activeTab = if (!uiState.isOnline && uiState.selectedTab == HomeTab.PODCASTS) {
-        HomeTab.LOCAL
-    } else {
-        uiState.selectedTab
+    val isNocheVerde = LocalZuneSkin.current == ZuneSkin.NOCHE_VERDE
+    val activeTab = when {
+        isNocheVerde && uiState.selectedTab == HomeTab.MOMENTOS -> HomeTab.MUSIC
+        !uiState.isOnline && uiState.selectedTab == HomeTab.PODCASTS -> HomeTab.LOCAL
+        else -> uiState.selectedTab
     }
 
-    LaunchedEffect(uiState.isOnline, uiState.selectedTab) {
-        if (!uiState.isOnline && uiState.selectedTab == HomeTab.PODCASTS) {
-            onSelectTab(HomeTab.LOCAL)
-        } else if (uiState.isOnline && uiState.selectedTab == HomeTab.PODCASTS) {
-            onEnsurePodcastsLoaded(false)
+    LaunchedEffect(isNocheVerde, uiState.isOnline, uiState.selectedTab) {
+        when {
+            isNocheVerde && uiState.selectedTab == HomeTab.MOMENTOS -> onSelectTab(HomeTab.MUSIC)
+            !uiState.isOnline && uiState.selectedTab == HomeTab.PODCASTS -> onSelectTab(HomeTab.LOCAL)
+            uiState.isOnline && uiState.selectedTab == HomeTab.PODCASTS -> onEnsurePodcastsLoaded(false)
         }
     }
 
@@ -362,7 +365,9 @@ fun HomeScreen(
                 onImportPlaylist = onImportPlaylist,
                 onEditPlaylist = onEditPlaylist,
                 onDeletePlaylist = onDeletePlaylist,
-                onPlayPlaylist = onPlayPlaylist
+                onPlayPlaylist = onPlayPlaylist,
+                nvChartBundle = nvChartBundle,
+                onEnsureNvHomeDataLoaded = onEnsureNvHomeDataLoaded
             )
         } else {
             val homeListState = rememberLazyListState()

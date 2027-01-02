@@ -92,6 +92,9 @@ import com.example.ui.collection.collectGroupedDownloadedTrackKeys
 import com.example.ui.collection.formatCollectionTotalDuration
 import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.rememberZuneImageRequest
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -1824,10 +1827,17 @@ fun CreateHybridPlaylistSheet(
     var description by rememberSaveable { mutableStateOf("") }
     val selectedTrackIds = remember { mutableStateListOf<String>() }
 
+    val isNocheVerde = isNocheVerdeSkin()
+    val sheetBg = if (isNocheVerde) NocheVerdePalette.ElevatedSurface else MaterialTheme.colorScheme.surface
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.Magenta
+    val selectedRowBg = if (isNocheVerde) NocheVerdePalette.Accent.copy(alpha = 0.16f) else ZuneTheme.colors.softPink
+    val saveBg = if (isNocheVerde) NocheVerdePalette.Accent else Color(0xFFB8006D)
+    val saveInk = if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = sheetBg
     ) {
         Column(
             modifier = Modifier
@@ -1852,8 +1862,9 @@ fun CreateHybridPlaylistSheet(
                 singleLine = true,
                 label = { Text(stringResource(R.string.playlists_name_hint)) },
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ZunePalette.Magenta,
-                    cursorColor = ZunePalette.Magenta
+                    focusedBorderColor = accent,
+                    focusedLabelColor = accent,
+                    cursorColor = accent
                 )
             )
 
@@ -1864,8 +1875,9 @@ fun CreateHybridPlaylistSheet(
                 singleLine = true,
                 label = { Text(stringResource(R.string.playlists_desc_hint)) },
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ZunePalette.Magenta,
-                    cursorColor = ZunePalette.Magenta
+                    focusedBorderColor = accent,
+                    focusedLabelColor = accent,
+                    cursorColor = accent
                 )
             )
 
@@ -1893,7 +1905,7 @@ fun CreateHybridPlaylistSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (checked) ZuneTheme.colors.softPink else Color.Transparent)
+                                .background(if (checked) selectedRowBg else Color.Transparent)
                                 .clickable {
                                     if (checked) selectedTrackIds.remove(track.id)
                                     else selectedTrackIds.add(track.id)
@@ -1905,7 +1917,7 @@ fun CreateHybridPlaylistSheet(
                             Icon(
                                 imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                                 contentDescription = null,
-                                tint = if (checked) ZunePalette.Magenta else ZuneTheme.colors.mutedMeta,
+                                tint = if (checked) accent else ZuneTheme.colors.mutedMeta,
                                 modifier = Modifier.size(20.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -1919,7 +1931,7 @@ fun CreateHybridPlaylistSheet(
                                 )
                                 Text(
                                     text = "${track.artist} · ${if (track.isLocal) "LOCAL" else "YT MUSIC"}",
-                                    fontFamily = ZuneMonoFontFamily,
+                                    fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                     fontSize = 10.5.sp,
                                     color = ZuneTheme.colors.mutedMeta,
                                     maxLines = 1,
@@ -1928,7 +1940,7 @@ fun CreateHybridPlaylistSheet(
                             }
                             Text(
                                 text = track.formattedDuration,
-                                fontFamily = ZuneMonoFontFamily,
+                                fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                 fontSize = 11.sp,
                                 color = ZuneTheme.colors.mutedMeta
                             )
@@ -1946,8 +1958,8 @@ fun CreateHybridPlaylistSheet(
                 enabled = name.isNotBlank(),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFB8006D),
-                    contentColor = Color.White
+                    containerColor = saveBg,
+                    contentColor = saveInk
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1977,10 +1989,15 @@ fun AddToPlaylistPickerSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val isNocheVerde = isNocheVerdeSkin()
+    val sheetBg = if (isNocheVerde) NocheVerdePalette.ElevatedSurface else MaterialTheme.colorScheme.surface
+    val newBtnBg = if (isNocheVerde) NocheVerdePalette.Pill else ZuneTheme.colors.softPink
+    val newBtnInk = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.DeepMagenta
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = sheetBg
     ) {
         Column(
             modifier = Modifier
@@ -2031,7 +2048,7 @@ fun AddToPlaylistPickerSheet(
                             )
                             Text(
                                 text = stringResource(R.string.home_tracks_count, playlist.trackCount),
-                                fontFamily = ZuneMonoFontFamily,
+                                fontFamily = skinFontFamily(ZuneMonoFontFamily),
                                 fontSize = 12.sp,
                                 color = ZuneTheme.colors.mutedMeta
                             )
@@ -2047,8 +2064,8 @@ fun AddToPlaylistPickerSheet(
                 },
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = ZuneTheme.colors.softPink,
-                    contentColor = ZunePalette.DeepMagenta
+                    containerColor = newBtnBg,
+                    contentColor = newBtnInk
                 ),
                 modifier = Modifier
                     .fillMaxWidth()

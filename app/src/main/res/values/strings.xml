@@ -92,6 +92,7 @@
 
     <!-- Paso 4: Momentos, Playlists y Local -->
     <string name="moments_section_title">Estados de ánimo y momentos</string>
+    <string name="moments_section_genres_fallback">Géneros</string>
     <string name="moments_playing_prefix">En rotación · %1$s</string>
     <string name="moments_loading_categories">Cargando estados de ánimo de YouTube Music…</string>
     <string name="moments_error_title">No se pudieron cargar los momentos</string>
@@ -339,7 +340,7 @@
     <string name="skin_nv_search_browse_all">Explorar todo</string>
     <string name="skin_nv_search_more_for_you">Momentos y géneros</string>
     <string name="skin_nv_search_card_podcasts">Podcasts</string>
-    <string name="skin_nv_search_card_global_hits">Éxitos globales</string>
+    <string name="skin_nv_search_card_global_hits">Éxitos Globales</string>
     <string name="skin_nv_search_card_local">Tu música local</string>
     <string name="skin_nv_search_card_music">Música</string>
     <string name="skin_nv_search_retry">Reintentar</string>
@@ -610,4 +611,9 @@
     <string name="content_desc_forward_30">Adelantar 30 segundos</string>
     <string name="content_desc_playback_speed">Velocidad de reproducción</string>
     <string name="content_desc_remove_progress">Quitar de continuar escuchando</string>
+    <string name="podcast_mode_audio">Audio</string>
+    <string name="podcast_mode_video">Video</string>
+    <string name="content_desc_podcast_mode_audio">Cambiar a modo solo audio</string>
+    <string name="content_desc_podcast_mode_video">Cambiar a modo video</string>
+    <string name="content_desc_podcast_video_player">Video del episodio de podcast</string>
 </resources>

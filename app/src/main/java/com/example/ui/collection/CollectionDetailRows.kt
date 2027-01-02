@@ -48,6 +48,11 @@ import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.AnimatedZuneEqualizer
 import com.example.ui.home.EditorialArtworkCanvas
+import com.example.ui.skins.NocheVerdeFlatTrackRow
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.NocheVerdePillButton
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -73,9 +78,27 @@ internal fun CollectionTrackRow(
     onOpenOptions: (() -> Unit)? = null
 ) {
     val zuneColors = ZuneTheme.colors
+    val isNocheVerde = isNocheVerdeSkin()
     val haptic = LocalHapticFeedback.current
     val fallbackOpenTrackOptions = LocalTrackOptionsOpener.current
     val openOptions: () -> Unit = onOpenOptions ?: { fallbackOpenTrackOptions(track) }
+
+    if (isNocheVerde) {
+        NocheVerdeFlatTrackRow(
+            title = track.title,
+            subtitle = track.artist,
+            artworkUri = track.artworkUri,
+            isActive = isActive,
+            isPlaying = isPlaying,
+            onClick = onClick,
+            onLongClick = openOptions,
+            onMoreClick = openOptions,
+            testTag = "collection_track_row_${track.id}",
+            menuTestTag = "collection_track_menu_${track.id}"
+        )
+        return
+    }
+
     val artworkRequest = rememberZuneImageRequest(data = track.artworkUri, width = 54.dp)
 
     val rowBackground = if (isActive) zuneColors.softPink else Color.Transparent
@@ -244,14 +267,14 @@ internal fun CollectionPlaylistRow(
                 )
                 Surface(
                     shape = CircleShape,
-                    color = zuneColors.softPink
+                    color = if (isNocheVerdeSkin()) NocheVerdePalette.Pill else zuneColors.softPink
                 ) {
                     Text(
                         text = badgeText,
-                        fontFamily = ZuneMonoFontFamily,
+                        fontFamily = skinFontFamily(ZuneMonoFontFamily),
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = zuneColors.accentMagenta,
+                        color = if (isNocheVerdeSkin()) NocheVerdePalette.Accent else zuneColors.accentMagenta,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
@@ -399,14 +422,19 @@ internal fun CollectionArtistRow(
             .joinToString("") { it.first().uppercaseChar().toString() }
             .ifEmpty { "Z" }
     }
-    val fallbackBrush = remember(artist.accentHex) {
-        Brush.linearGradient(
-            listOf(
-                Color(0xFF1D1423),
-                Color(artist.accentHex).copy(alpha = 0.82f),
-                Color(0xFF120B16)
+    val isNocheVerde = isNocheVerdeSkin()
+    val fallbackBrush = remember(artist.accentHex, isNocheVerde) {
+        if (isNocheVerde) {
+            Brush.linearGradient(listOf(NocheVerdePalette.Pill, NocheVerdePalette.ElevatedSurface))
+        } else {
+            Brush.linearGradient(
+                listOf(
+                    Color(0xFF1D1423),
+                    Color(artist.accentHex).copy(alpha = 0.82f),
+                    Color(0xFF120B16)
+                )
             )
-        )
+        }
     }
 
     Row(
@@ -501,13 +529,18 @@ internal fun CollectionGenreRow(
 ) {
     val zuneColors = ZuneTheme.colors
     val artworkRequest = rememberZuneImageRequest(data = genre.artworkUri, width = 54.dp)
-    val genreGradient = remember(genre.accentHex) {
-        Brush.linearGradient(
-            listOf(
-                Color(genre.accentHex),
-                ZunePalette.Orange
+    val isNocheVerde = isNocheVerdeSkin()
+    val genreGradient = remember(genre.accentHex, isNocheVerde) {
+        if (isNocheVerde) {
+            Brush.linearGradient(listOf(NocheVerdePalette.Pill, NocheVerdePalette.ElevatedSurface))
+        } else {
+            Brush.linearGradient(
+                listOf(
+                    Color(genre.accentHex),
+                    ZunePalette.Orange
+                )
             )
-        )
+        }
     }
 
     Row(
@@ -589,13 +622,14 @@ internal fun CollectionEmptyStateCard(
     onActionClick: (() -> Unit)? = null
 ) {
     val zuneColors = ZuneTheme.colors
+    val isNocheVerde = isNocheVerdeSkin()
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 12.dp),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.75.dp, zuneColors.hairlineDivider)
+        shape = RoundedCornerShape(if (isNocheVerde) 14.dp else 22.dp),
+        color = if (isNocheVerde) NocheVerdePalette.Pill else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = if (isNocheVerde) null else BorderStroke(0.75.dp, zuneColors.hairlineDivider)
     ) {
         Column(
             modifier = Modifier
@@ -611,21 +645,29 @@ internal fun CollectionEmptyStateCard(
                 color = zuneColors.mutedMeta
             )
             if (actionLabel != null && onActionClick != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(zuneColors.accentHorizontalGradient)
-                        .clickable(onClick = onActionClick)
-                        .padding(horizontal = 18.dp, vertical = 11.dp)
-                        .testTag("collection_empty_action_button")
-                ) {
-                    Text(
-                        text = actionLabel,
-                        fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.5.sp,
-                        color = Color.White
+                if (isNocheVerde) {
+                    NocheVerdePillButton(
+                        label = actionLabel,
+                        onClick = onActionClick,
+                        modifier = Modifier.testTag("collection_empty_action_button")
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(zuneColors.accentHorizontalGradient)
+                            .clickable(onClick = onActionClick)
+                            .padding(horizontal = 18.dp, vertical = 11.dp)
+                            .testTag("collection_empty_action_button")
+                    ) {
+                        Text(
+                            text = actionLabel,
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp,
+                            color = Color.White
+                        )
+                    }
                 }
             }
         }

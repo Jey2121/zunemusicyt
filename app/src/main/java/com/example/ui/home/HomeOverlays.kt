@@ -52,6 +52,9 @@ import com.example.R
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.domain.model.Track
 import com.example.ui.components.rememberZuneImageRequest
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
+import com.example.ui.skins.skinFontFamily
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -73,11 +76,13 @@ fun HomeQuickSearchSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.Magenta
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = if (isNocheVerde) NocheVerdePalette.ElevatedSurface else MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
@@ -111,7 +116,7 @@ fun HomeQuickSearchSheet(
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = ZunePalette.Magenta
+                        tint = accent
                     )
                 },
                 trailingIcon = {
@@ -119,7 +124,7 @@ fun HomeQuickSearchSheet(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = ZunePalette.Magenta
+                            color = accent
                         )
                     } else if (query.isNotEmpty()) {
                         IconButton(onClick = { onQueryChange("") }) {
@@ -131,8 +136,8 @@ fun HomeQuickSearchSheet(
                     }
                 },
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ZunePalette.Magenta,
-                    cursorColor = ZunePalette.Magenta
+                    focusedBorderColor = accent,
+                    cursorColor = accent
                 )
             )
 
@@ -154,7 +159,8 @@ fun HomeQuickSearchSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(
-                                if (isCurrent) ZuneTheme.colors.softPink
+                                if (isCurrent && !isNocheVerde) ZuneTheme.colors.softPink
+                                else if (isNocheVerde) NocheVerdePalette.ElevatedSurface
                                 else MaterialTheme.colorScheme.surface
                             )
                             .clickable {
@@ -195,7 +201,7 @@ fun HomeQuickSearchSheet(
                                 fontFamily = ZuneBodyFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.5.sp,
-                                color = if (isCurrent) ZunePalette.Magenta else MaterialTheme.colorScheme.onSurface,
+                                color = if (isCurrent) accent else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -211,7 +217,7 @@ fun HomeQuickSearchSheet(
 
                         Text(
                             text = track.formattedDuration,
-                            fontFamily = ZuneMonoFontFamily,
+                            fontFamily = skinFontFamily(ZuneMonoFontFamily),
                             fontSize = 12.sp,
                             color = ZuneTheme.colors.mutedMeta
                         )
@@ -235,11 +241,13 @@ fun HomeQuickSettingsSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isNocheVerde = isNocheVerdeSkin()
+    val accent = if (isNocheVerde) NocheVerdePalette.Accent else ZunePalette.Magenta
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = if (isNocheVerde) NocheVerdePalette.ElevatedSurface else MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
@@ -280,9 +288,9 @@ fun HomeQuickSettingsSheet(
                         } else {
                             preferences.userEmail.ifBlank { "YOUTUBE MUSIC ACTIVO" }
                         },
-                        fontFamily = ZuneMonoFontFamily,
+                        fontFamily = skinFontFamily(ZuneMonoFontFamily),
                         fontSize = 11.5.sp,
-                        color = ZunePalette.Magenta
+                        color = accent
                     )
                 }
             }
@@ -369,7 +377,7 @@ fun HomeQuickSettingsSheet(
                     onDismiss()
                     onResetSession()
                 },
-                border = BorderStroke(1.dp, ZunePalette.Magenta.copy(alpha = 0.5f)),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -377,7 +385,7 @@ fun HomeQuickSettingsSheet(
             ) {
                 Text(
                     text = stringResource(R.string.home_settings_logout),
-                    color = ZunePalette.Magenta
+                    color = accent
                 )
             }
         }

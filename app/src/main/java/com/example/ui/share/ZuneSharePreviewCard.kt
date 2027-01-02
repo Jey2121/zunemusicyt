@@ -57,6 +57,8 @@ import com.example.domain.model.Track
 import com.example.ui.components.ZuneLogoMark
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.EditorialArtworkCanvas
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneThemeMode
@@ -473,11 +475,17 @@ internal fun ZuneSharePreviewCard(
                                 .width(28.dp)
                                 .height(2.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(ZunePalette.Magenta, ZunePalette.Orange)
-                                    )
-                                )
+                                .let { base ->
+                                    if (isNocheVerdeSkin()) {
+                                        base.background(NocheVerdePalette.Accent)
+                                    } else {
+                                        base.background(
+                                            Brush.horizontalGradient(
+                                                listOf(ZunePalette.Magenta, ZunePalette.Orange)
+                                            )
+                                        )
+                                    }
+                                }
                         )
 
                         Column(

@@ -59,6 +59,9 @@ import com.example.R
 import com.example.data.repository.HybridPlaylist
 import com.example.ui.components.rememberZuneImageRequest
 import com.example.ui.home.EditorialArtworkCanvas
+import com.example.ui.skins.NocheVerdeConfirmDialog
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.isNocheVerdeSkin
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZunePalette
 import com.example.ui.theme.ZuneTheme
@@ -106,19 +109,28 @@ internal fun CollectionItemOptionsSheet(
     var showDeleteConfirmDialog by remember(target) { mutableStateOf(false) }
 
     val zuneColors = ZuneTheme.colors
-    val sheetContainerColor = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    } else {
-        MaterialTheme.colorScheme.surface
+    val isNocheVerde = isNocheVerdeSkin()
+    val sheetContainerColor = when {
+        isNocheVerde -> NocheVerdePalette.ElevatedSurface
+        zuneColors.isDark -> MaterialTheme.colorScheme.surfaceContainerLow
+        else -> MaterialTheme.colorScheme.surface
     }
-    val itemCardColor = if (zuneColors.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val itemCardColor = when {
+        isNocheVerde -> NocheVerdePalette.Pill
+        zuneColors.isDark -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
-    val itemBorderColor = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.72f else 0.9f)
-    val zuneAccentBrush = remember {
-        Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+    val itemBorderColor = if (isNocheVerde) {
+        Color.Transparent
+    } else {
+        zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.72f else 0.9f)
+    }
+    val zuneAccentBrush = remember(isNocheVerde) {
+        if (isNocheVerde) {
+            Brush.horizontalGradient(listOf(NocheVerdePalette.Divider, NocheVerdePalette.Divider))
+        } else {
+            Brush.horizontalGradient(listOf(ZunePalette.Magenta, ZunePalette.Orange))
+        }
     }
 
     val headerTitle = when (target) {
@@ -200,14 +212,18 @@ internal fun CollectionItemOptionsSheet(
                                 .joinToString("") { it.first().uppercaseChar().toString() }
                                 .ifEmpty { "Z" }
                         }
-                        val fallbackBrush = remember(target.artist.accentHex) {
-                            Brush.linearGradient(
-                                listOf(
-                                    Color(0xFF1D1423),
-                                    Color(target.artist.accentHex).copy(alpha = 0.85f),
-                                    Color(0xFF120B16)
+                        val fallbackBrush = remember(target.artist.accentHex, isNocheVerde) {
+                            if (isNocheVerde) {
+                                Brush.linearGradient(listOf(NocheVerdePalette.Pill, NocheVerdePalette.ElevatedSurface))
+                            } else {
+                                Brush.linearGradient(
+                                    listOf(
+                                        Color(0xFF1D1423),
+                                        Color(target.artist.accentHex).copy(alpha = 0.85f),
+                                        Color(0xFF120B16)
+                                    )
                                 )
-                            )
+                            }
                         }
                         Box(
                             modifier = Modifier
@@ -288,13 +304,13 @@ internal fun CollectionItemOptionsSheet(
                 }
             }
 
-            // Acento editorial Zune (#EC008C -> #F7941D)
+            // Acento editorial (divisor plano en Noche Verde, degradado en Clásico)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(2.dp)
+                    .height(if (isNocheVerde) 1.dp else 2.dp)
                     .clip(CircleShape)
-                    .background(zuneAccentBrush, alpha = 0.55f)
+                    .background(zuneAccentBrush, alpha = if (isNocheVerde) 1f else 0.55f)
             )
 
             // 2. Acciones contextuales según el tipo de elemento de Colección
@@ -438,58 +454,81 @@ internal fun CollectionItemOptionsSheet(
             is CollectionItemSheetTarget.Artist ->
                 stringResource(R.string.collection_delete_artist_message, target.artist.name)
         }
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirmDialog = false },
-            containerColor = sheetContainerColor,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.testTag("collection_delete_confirm_dialog"),
-            title = {
-                Text(
-                    text = dialogTitle,
-                    fontFamily = ZuneBodyFontFamily,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Text(
-                    text = dialogMessage,
-                    fontFamily = ZuneBodyFontFamily
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirmDialog = false
-                        when (target) {
-                            is CollectionItemSheetTarget.Playlist -> onDeletePlaylist(target.playlist)
-                            is CollectionItemSheetTarget.Album -> onRemoveAlbum(target.album)
-                            is CollectionItemSheetTarget.Artist -> onRemoveArtist(target.artist)
-                        }
-                        onDismiss()
-                    },
-                    modifier = Modifier.testTag("collection_delete_confirm_button")
-                ) {
+        if (isNocheVerde) {
+            NocheVerdeConfirmDialog(
+                title = dialogTitle,
+                message = dialogMessage,
+                confirmLabel = stringResource(R.string.collection_action_delete),
+                dismissLabel = stringResource(R.string.dialog_cancel),
+                isDestructive = true,
+                confirmTestTag = "collection_delete_confirm_button",
+                dismissTestTag = "collection_delete_cancel_button",
+                onConfirm = {
+                    showDeleteConfirmDialog = false
+                    when (target) {
+                        is CollectionItemSheetTarget.Playlist -> onDeletePlaylist(target.playlist)
+                        is CollectionItemSheetTarget.Album -> onRemoveAlbum(target.album)
+                        is CollectionItemSheetTarget.Artist -> onRemoveArtist(target.artist)
+                    }
+                    onDismiss()
+                },
+                onDismiss = { showDeleteConfirmDialog = false },
+                modifier = Modifier.testTag("collection_delete_confirm_dialog")
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showDeleteConfirmDialog = false },
+                containerColor = sheetContainerColor,
+                titleContentColor = MaterialTheme.colorScheme.onSurface,
+                textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("collection_delete_confirm_dialog"),
+                title = {
                     Text(
-                        text = stringResource(R.string.collection_action_delete),
+                        text = dialogTitle,
                         fontFamily = ZuneBodyFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error
+                        fontWeight = FontWeight.SemiBold
                     )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showDeleteConfirmDialog = false },
-                    modifier = Modifier.testTag("collection_delete_cancel_button")
-                ) {
+                },
+                text = {
                     Text(
-                        text = stringResource(R.string.dialog_cancel),
+                        text = dialogMessage,
                         fontFamily = ZuneBodyFontFamily
                     )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showDeleteConfirmDialog = false
+                            when (target) {
+                                is CollectionItemSheetTarget.Playlist -> onDeletePlaylist(target.playlist)
+                                is CollectionItemSheetTarget.Album -> onRemoveAlbum(target.album)
+                                is CollectionItemSheetTarget.Artist -> onRemoveArtist(target.artist)
+                            }
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("collection_delete_confirm_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.collection_action_delete),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showDeleteConfirmDialog = false },
+                        modifier = Modifier.testTag("collection_delete_cancel_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dialog_cancel),
+                            fontFamily = ZuneBodyFontFamily
+                        )
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 }
 

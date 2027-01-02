@@ -42,16 +42,28 @@ data class CatalogVirtualLookup(
  */
 object ZuneStreamUri {
     const val SCHEME = "zune-ytm"
+    const val SCHEME_PODCAST_VIDEO = "zune-ytm-vid"
     const val SCHEME_LEGACY_CATALOG = "zune-dz"
     const val SCHEME_SPOTIFY = "zune-sp"
 
     fun buildVirtualUri(videoId: String): String = "$SCHEME://${videoId.trim()}"
 
+    fun buildPodcastVideoUri(videoId: String): String = "$SCHEME_PODCAST_VIDEO://${videoId.trim()}"
+
     fun isVirtualUri(uri: Uri?): Boolean =
         uri?.scheme.equals(SCHEME, ignoreCase = true)
 
+    fun isPodcastVideoUri(uri: Uri?): Boolean =
+        uri?.scheme.equals(SCHEME_PODCAST_VIDEO, ignoreCase = true)
+
     fun extractVideoId(uri: Uri?): String? {
         if (!isVirtualUri(uri)) return null
+        return uri?.host?.takeIf { it.isNotBlank() }
+            ?: uri?.path?.trim('/')?.takeIf { it.isNotBlank() }
+    }
+
+    fun extractPodcastVideoId(uri: Uri?): String? {
+        if (!isPodcastVideoUri(uri)) return null
         return uri?.host?.takeIf { it.isNotBlank() }
             ?: uri?.path?.trim('/')?.takeIf { it.isNotBlank() }
     }
@@ -141,6 +153,10 @@ class ZuneStreamDataSourceFactory(
         forceRefresh: Boolean,
         alternateFormat: Boolean
     ) -> ResolvedAudioStream?,
+    private val resolvePodcastVideoBlocking: (
+        videoId: String,
+        forceRefresh: Boolean
+    ) -> ResolvedAudioStream? = { _, _ -> null },
     private val resolveCatalogStreamBlocking: (
         lookup: CatalogVirtualLookup
     ) -> ResolvedAudioStream? = { null },
@@ -157,6 +173,7 @@ class ZuneStreamDataSourceFactory(
             localDelegate = baseDataSourceFactory.createDataSource(),
             httpDelegate = httpDataSourceFactory.createDataSource(),
             resolveStreamBlocking = resolveStreamBlocking,
+            resolvePodcastVideoBlocking = resolvePodcastVideoBlocking,
             resolveCatalogStreamBlocking = resolveCatalogStreamBlocking,
             tempAudioCache = tempAudioCache,
             isNetworkOnline = isNetworkOnline,
@@ -183,6 +200,10 @@ private class ZuneDynamicAudioDataSource(
         forceRefresh: Boolean,
         alternateFormat: Boolean
     ) -> ResolvedAudioStream?,
+    private val resolvePodcastVideoBlocking: (
+        videoId: String,
+        forceRefresh: Boolean
+    ) -> ResolvedAudioStream?,
     private val resolveCatalogStreamBlocking: (
         lookup: CatalogVirtualLookup
     ) -> ResolvedAudioStream?,
@@ -207,6 +228,7 @@ private class ZuneDynamicAudioDataSource(
 
     // Estado de streaming remoto continuo con rangos acotados y autorrecuperación 403/410
     private var remoteMode: Boolean = false
+    private var activeIsPodcastVideo: Boolean = false
     private var activeVideoId: String? = null
     private var activeStream: ResolvedAudioStream? = null
     private var originalDataSpec: DataSpec? = null
@@ -245,6 +267,23 @@ private class ZuneDynamicAudioDataSource(
                 originalSpec = dataSpec,
                 videoId = resolved.videoId,
                 stream = resolved
+            )
+        }
+
+        // 2b. Video progresivo de podcast (`zune-ytm-vid://<videoId>`): bypass total de caché temporal de audio
+        val podcastVideoId = ZuneStreamUri.extractPodcastVideoId(uri)
+        if (podcastVideoId != null) {
+            if (!isNetworkOnline()) {
+                throw OfflineIncompleteStreamException("Sin conexión a internet para el video $podcastVideoId")
+            }
+            val resolvedVideo = resolvePodcastVideoBlocking(podcastVideoId, false)
+                ?: throw StreamResolutionException("No se pudo resolver el video progresivo para $podcastVideoId")
+            return openResolvedStream(
+                originalSpec = dataSpec,
+                videoId = podcastVideoId,
+                stream = resolvedVideo,
+                bypassTempCache = true,
+                isPodcastVideo = true
             )
         }
 
@@ -319,7 +358,9 @@ private class ZuneDynamicAudioDataSource(
     private fun openResolvedStream(
         originalSpec: DataSpec,
         videoId: String,
-        stream: ResolvedAudioStream
+        stream: ResolvedAudioStream,
+        bypassTempCache: Boolean = false,
+        isPodcastVideo: Boolean = false
     ): Long {
         if (stream.streamUrl.isBlank() || TrackMediaMapper.isBlockedPreviewAudioUrl(stream.streamUrl)) {
             throw StreamResolutionException("Stream resuelto inválido o bloqueado para $videoId")
@@ -339,7 +380,7 @@ private class ZuneDynamicAudioDataSource(
 
         val cache = tempAudioCache
         val isHls = isHlsStream(stream)
-        if (cache != null && !isHls && videoId.isNotBlank()) {
+        if (!bypassTempCache && cache != null && !isHls && videoId.isNotBlank()) {
             val existing = cache.getEntry(videoId)
             val frozenQuality = existing?.qualityPreset ?: currentQualityPreset()
             val entry = cache.ensureDownloadStarted(
@@ -353,6 +394,7 @@ private class ZuneDynamicAudioDataSource(
         }
 
         remoteMode = true
+        activeIsPodcastVideo = isPodcastVideo
         activeVideoId = videoId
         activeStream = stream
         originalDataSpec = originalSpec
@@ -618,7 +660,11 @@ private class ZuneDynamicAudioDataSource(
         val videoId = activeVideoId ?: return false
         if (recoveryAttempts >= MAX_IN_STREAM_RECOVERIES) return false
         recoveryAttempts++
-        val fresh = resolveStreamBlocking(videoId, true, true) ?: return false
+        val fresh = if (activeIsPodcastVideo) {
+            resolvePodcastVideoBlocking(videoId, true)
+        } else {
+            resolveStreamBlocking(videoId, true, true)
+        } ?: return false
         activeStream = fresh
         val freshLength = fresh.contentLengthBytes?.takeIf { it > 0L }
         if (freshLength != null && knownTotalLength == C.LENGTH_UNSET.toLong()) {
@@ -756,6 +802,7 @@ private class ZuneDynamicAudioDataSource(
         tempOriginalSpec = null
         tempVideoId = null
         remoteMode = false
+        activeIsPodcastVideo = false
         activeVideoId = null
         activeStream = null
         originalDataSpec = null
