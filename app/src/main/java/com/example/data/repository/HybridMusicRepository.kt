@@ -305,6 +305,9 @@ class HybridMusicRepository @Inject constructor(
     private val unmatchedTrackIdsLock = Any()
     @Volatile
     private var unmatchedTrackIdsCache: LinkedHashSet<String>? = null
+    private val spotifyVideoIdResetMutex = Mutex()
+    @Volatile
+    private var spotifyVideoIdResetChecked = false
     private val legacyMigrationJob = AtomicReference<Job?>(null)
     @Volatile
     private var legacyMigrationAttempted = false
@@ -475,7 +478,70 @@ class HybridMusicRepository @Inject constructor(
         }
     }
 
+    private suspend fun ensureOneTimeSpotifyVideoIdReset(): Boolean = withContext(Dispatchers.IO) {
+        if (spotifyVideoIdResetChecked) return@withContext false
+        if (spotifyMatchPrefs.getBoolean(KEY_SPOTIFY_VIDEO_IDS_RESET_V1, false)) {
+            spotifyVideoIdResetChecked = true
+            return@withContext false
+        }
+        spotifyVideoIdResetMutex.withLock {
+            if (spotifyVideoIdResetChecked) return@withContext false
+            if (spotifyMatchPrefs.getBoolean(KEY_SPOTIFY_VIDEO_IDS_RESET_V1, false)) {
+                spotifyVideoIdResetChecked = true
+                return@withContext false
+            }
+            var playlistTracksCleared = 0
+            var historyTracksCleared = 0
+            var mappingRowsDeleted = 0
+            runCatchingCancellable {
+                val playlistSpotifyEntries = playlistDao.getAllSpotifyTrackEntriesOnce()
+                val historySpotifyEntries = historyDao.getAllSpotifyTracksOnce()
+                val keysToDelete = LinkedHashSet<String>()
+                playlistSpotifyEntries.forEach { entry ->
+                    catalogToYouTubeVideoCache.remove(entry.trackId)
+                    val sig = ArtistNameNormalizer.buildStreamMatchSignature(entry.artist, entry.title)
+                    if (sig.isNotEmpty()) catalogSignatureToYouTubeVideoCache.remove(sig)
+                    keysToDelete.addAll(buildMappingKeys(entry.trackId, entry.title, entry.artist))
+                }
+                historySpotifyEntries.forEach { entry ->
+                    catalogToYouTubeVideoCache.remove(entry.trackId)
+                    val sig = ArtistNameNormalizer.buildStreamMatchSignature(entry.artist, entry.title)
+                    if (sig.isNotEmpty()) catalogSignatureToYouTubeVideoCache.remove(sig)
+                    keysToDelete.addAll(buildMappingKeys(entry.trackId, entry.title, entry.artist))
+                }
+                keysToDelete.chunked(400).forEach { chunk ->
+                    videoIdMappingDao.deleteByKeys(chunk)
+                }
+                mappingRowsDeleted = videoIdMappingDao.deleteAllSpotifyPrefixedMappings()
+                playlistTracksCleared = playlistDao.clearAllSpotifyTrackVideoIds()
+                historyTracksCleared = historyDao.clearAllSpotifyTrackVideoIds()
+                synchronized(unmatchedTrackIdsLock) {
+                    val set = loadUnmatchedTrackIdsLocked()
+                    val removed = set.removeAll { it.startsWith(SpotifyCatalogIds.TRACK_PREFIX) }
+                    if (removed) {
+                        spotifyMatchPrefs.edit()
+                            .putStringSet(KEY_UNMATCHED_TRACK_IDS, HashSet(set))
+                            .apply()
+                    }
+                }
+                spotifyMatchPrefs.edit()
+                    .putBoolean(KEY_SPOTIFY_VIDEO_IDS_RESET_V1, true)
+                    .apply()
+                spotifyVideoIdResetChecked = true
+                Log.i(
+                    "HybridMusicRepo",
+                    "Limpieza única sp_ completada: playlistTracks=$playlistTracksCleared, historyTracks=$historyTracksCleared, mappingPrefixedDeleted=$mappingRowsDeleted, mappingKeys=${keysToDelete.size}"
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w("HybridMusicRepo", "No se pudo completar la limpieza única sp_: ${err.message}")
+            }
+            spotifyVideoIdResetChecked
+        }
+    }
+
     private suspend fun tryStartPersistedPendingSpotifyPlaylist() {
+        ensureOneTimeSpotifyVideoIdReset()
         if (isBackgroundMatchRateLimited() || isBackgroundMatchEnvironmentBusy()) return
         val candidates = runCatchingCancellable {
             playlistDao.getSpotifyPlaylistsNeedingEnrichmentOnce()
@@ -3001,9 +3067,10 @@ class HybridMusicRepository @Inject constructor(
 
     /**
      * Inicia el auto-enriquecimiento en segundo plano de pistas `sp_` usando exclusivamente
-     * YouTube Music (`youtubei/v1/search`, anónimo, filtro de canciones) en lotes de 4 pistas
-     * en paralelo sobre `Dispatchers.IO`. Actualiza carátula cuadrada en alta resolución
-     * (`=w544-h544-l90-rj`), título oficial, artista(s), álbum, duración y `videoId` en Room.
+     * YouTube Music (`youtubei/v1/search`, anónimo, filtro de canciones), una canción a la vez
+     * con 2 segundos de espera entre cada una sobre `Dispatchers.IO`. Actualiza carátula cuadrada
+     * en alta resolución (`=w544-h544-l90-rj`), título oficial, artista(s), álbum, duración y
+     * `videoId` en Room solo cuando hay coincidencia real de título y artista.
      */
     private fun schedulePlaylistVideoIdMatching(
         playlistId: Long,
@@ -3037,6 +3104,7 @@ class HybridMusicRepository @Inject constructor(
             var stoppedByRateLimit = false
             var stoppedByActivity = false
             try {
+                ensureOneTimeSpotifyVideoIdReset()
                 val persisted = runCatchingCancellable {
                     playlistDao.getBySourceBrowseId(request.sourceBrowseId)
                 }.getOrNull() ?: run {
@@ -3058,8 +3126,7 @@ class HybridMusicRepository @Inject constructor(
                     return@launch
                 }
 
-                val batches = tracksToEnrich.chunked(SPOTIFY_ENRICH_BATCH_SIZE)
-                for (batchIndex in batches.indices) {
+                for (index in tracksToEnrich.indices) {
                     if (isBackgroundMatchRateLimited()) {
                         stoppedByRateLimit = true
                         return@launch
@@ -3069,64 +3136,47 @@ class HybridMusicRepository @Inject constructor(
                         return@launch
                     }
 
-                    val batch = batches[batchIndex]
-                    val rateLimitedInBatch = java.util.concurrent.atomic.AtomicBoolean(false)
-                    coroutineScope {
-                        batch.map { track ->
-                            async(Dispatchers.IO) {
-                                if (isBackgroundMatchRateLimited()) {
-                                    rateLimitedInBatch.set(true)
-                                    return@async
-                                }
-                                var hitRateLimit = false
-                                var hadTransientError = false
-                                val enriched = runCatchingCancellable {
-                                    enrichSpotifyTrackFromYouTubeMusic(
-                                        sourceTrack = track,
-                                        onRateLimitDetected = { err ->
-                                            hitRateLimit = true
-                                            rateLimitedInBatch.set(true)
-                                            recordBackgroundMatchRateLimit(err)
-                                        },
-                                        onTransientError = {
-                                            hadTransientError = true
-                                        }
-                                    )
-                                }.onFailure { err ->
-                                    if (err is CancellationException) throw err
-                                    if (isRateLimitOrCaptchaError(err)) {
-                                        hitRateLimit = true
-                                        rateLimitedInBatch.set(true)
-                                        recordBackgroundMatchRateLimit(err)
-                                    } else {
-                                        hadTransientError = true
-                                        Log.w(
-                                            "HybridMusicRepo",
-                                            "Error enriqueciendo '${track.title}' en YT Music: ${err.message}"
-                                        )
-                                    }
-                                }.getOrNull()
-
-                                if (hitRateLimit || isBackgroundMatchRateLimited()) {
-                                    rateLimitedInBatch.set(true)
-                                    return@async
-                                }
-                                if (enriched != null) {
-                                    clearTrackUnmatched(track.id)
-                                } else if (!hadTransientError) {
-                                    // Sin coincidencia real: no repetir en cada arranque.
-                                    markTrackUnmatched(track.id)
-                                }
+                    val track = tracksToEnrich[index]
+                    var hitRateLimit = false
+                    var hadTransientError = false
+                    val enriched = runCatchingCancellable {
+                        enrichSpotifyTrackFromYouTubeMusic(
+                            sourceTrack = track,
+                            onRateLimitDetected = { err ->
+                                hitRateLimit = true
+                                recordBackgroundMatchRateLimit(err)
+                            },
+                            onTransientError = {
+                                hadTransientError = true
                             }
-                        }.awaitAll()
-                    }
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        if (isRateLimitOrCaptchaError(err)) {
+                            hitRateLimit = true
+                            recordBackgroundMatchRateLimit(err)
+                        } else {
+                            hadTransientError = true
+                            Log.w(
+                                "HybridMusicRepo",
+                                "Error enriqueciendo '${track.title}' en YT Music: ${err.message}"
+                            )
+                        }
+                    }.getOrNull()
 
-                    if (rateLimitedInBatch.get() || isBackgroundMatchRateLimited()) {
+                    if (hitRateLimit || isBackgroundMatchRateLimited()) {
                         stoppedByRateLimit = true
                         return@launch
                     }
-                    if (batchIndex < batches.lastIndex) {
-                        delay(SPOTIFY_ENRICH_BATCH_DELAY_MS)
+                    if (enriched != null) {
+                        clearTrackUnmatched(track.id)
+                    } else if (!hadTransientError) {
+                        // Sin coincidencia real: no repetir en cada arranque.
+                        markTrackUnmatched(track.id)
+                    }
+
+                    if (index < tracksToEnrich.lastIndex) {
+                        delay(SPOTIFY_ENRICH_ITEM_DELAY_MS)
                     }
                 }
                 completedNormally = true
@@ -3167,8 +3217,9 @@ class HybridMusicRepository @Inject constructor(
         )
     }
 
-    private suspend fun enrichSpotifyTrackFromYouTubeMusic(
+    private suspend fun findBestSpotifyYouTubeMatch(
         sourceTrack: Track,
+        excludeVideoIds: Set<String> = emptySet(),
         onRateLimitDetected: ((Throwable) -> Unit)? = null,
         onTransientError: (() -> Unit)? = null
     ): Track? {
@@ -3199,14 +3250,26 @@ class HybridMusicRepository @Inject constructor(
 
         val candidates = searchResult.getOrNull().orEmpty().filter { cand ->
             val vid = cand.videoId?.trim()
-            !vid.isNullOrBlank() && YOUTUBE_VIDEO_ID_PATTERN.matches(vid)
+            !vid.isNullOrBlank() &&
+                YOUTUBE_VIDEO_ID_PATTERN.matches(vid) &&
+                vid !in excludeVideoIds
         }
         if (candidates.isEmpty()) return null
 
-        val matched = selectBestYouTubeMatch(sourceTrack = sourceTrack, candidates = candidates)
+        return selectBestYouTubeMatch(sourceTrack = sourceTrack, candidates = candidates)
             ?: selectSafeRelaxedYouTubeMatch(sourceTrack = sourceTrack, candidates = candidates)
-            ?: candidates.firstOrNull { !it.videoId.isNullOrBlank() }
-            ?: return null
+    }
+
+    private suspend fun enrichSpotifyTrackFromYouTubeMusic(
+        sourceTrack: Track,
+        onRateLimitDetected: ((Throwable) -> Unit)? = null,
+        onTransientError: (() -> Unit)? = null
+    ): Track? {
+        val matched = findBestSpotifyYouTubeMatch(
+            sourceTrack = sourceTrack,
+            onRateLimitDetected = onRateLimitDetected,
+            onTransientError = onTransientError
+        ) ?: return null
 
         val enriched = mergeSpotifyTrackWithYouTubeMetadata(
             sourceTrack = sourceTrack,
@@ -4195,6 +4258,15 @@ class HybridMusicRepository @Inject constructor(
         if (isCatalogTrackId(cleanTrackId)) {
             runCatchingCancellable { playlistDao.clearCatalogTrackVideoId(cleanTrackId) }
         }
+        if (track.isSpotifyCatalog) {
+            return@withContext resolveSpotifyTrackSingleSearchStream(
+                track = track.copy(videoId = null, streamUrl = null),
+                preferOpus = preferOpus,
+                qualityPreset = qualityPreset,
+                excludeVideoIds = excluded,
+                timeoutMs = PARALLEL_RESOLUTION_TIMEOUT_MS
+            )
+        }
         resolveYouTubeStreamParallelRace(
             track = track.copy(videoId = null, streamUrl = null),
             preferOpus = preferOpus,
@@ -4202,6 +4274,104 @@ class HybridMusicRepository @Inject constructor(
             excludeVideoIds = excluded,
             timeoutMs = PARALLEL_RESOLUTION_TIMEOUT_MS
         )
+    }
+
+    /**
+     * Para pistas de catálogo de Spotify (`sp_`), realiza una **única** búsqueda en YouTube Music
+     * exigiendo coincidencia real de título y artista (sin respaldo `firstOrNull`) y utiliza el
+     * mismo `videoId` ganador para audio, carátula y metadatos.
+     */
+    private suspend fun resolveSpotifyTrackSingleSearchStream(
+        track: Track,
+        preferOpus: Boolean = true,
+        qualityPreset: AudioQualityPreset = AudioQualityPreset.HIGH,
+        excludeVideoIds: Set<String> = emptySet(),
+        timeoutMs: Long = PARALLEL_RESOLUTION_TIMEOUT_MS
+    ): Result<Pair<Track, ResolvedAudioStream>> = withContext(Dispatchers.IO) {
+        activePlaybackSearchCount.incrementAndGet()
+        notifyUserActivityForBackgroundMatching("playback_search")
+        try {
+            var rateLimitErr: Throwable? = null
+            var hadTransientError = false
+            val matched = findBestSpotifyYouTubeMatch(
+                sourceTrack = track,
+                excludeVideoIds = excludeVideoIds,
+                onRateLimitDetected = { err ->
+                    rateLimitErr = err
+                    recordBackgroundMatchRateLimit(err)
+                },
+                onTransientError = { hadTransientError = true }
+            )
+            if (rateLimitErr != null) {
+                return@withContext Result.failure(
+                    IllegalStateException("Límite 429/reCaptcha al buscar '${track.title}'", rateLimitErr)
+                )
+            }
+            val matchedVideoId = matched?.videoId?.trim()
+                ?.takeIf { YOUTUBE_VIDEO_ID_PATTERN.matches(it) && it !in excludeVideoIds }
+                ?: run {
+                    if (!hadTransientError && excludeVideoIds.isEmpty()) {
+                        markTrackUnmatched(track.id)
+                    }
+                    return@withContext Result.failure(
+                        IllegalStateException("Sin coincidencia de título y artista para '${track.title}'")
+                    )
+                }
+
+            val streamResult = youTubeMusicClient.resolveDirectAudioStream(
+                videoIdOrUrl = matchedVideoId,
+                preferOpus = preferOpus,
+                includeSponsorSegments = false,
+                qualityPreset = qualityPreset,
+                timeoutMs = timeoutMs
+            )
+            val streamErr = streamResult.exceptionOrNull()
+            if (streamErr is CancellationException) throw streamErr
+            if (isRateLimitOrCaptchaError(streamErr)) {
+                recordBackgroundMatchRateLimit(streamErr)
+            }
+            val stream = streamResult.getOrNull()
+            if (stream == null ||
+                stream.streamUrl.isBlank() ||
+                TrackMediaMapper.isBlockedPreviewAudioUrl(stream.streamUrl)
+            ) {
+                val errSummary = if (stream != null) {
+                    "URL vacía o bloqueada"
+                } else {
+                    YouTubeMusicClient.summarizeStreamError(streamErr)
+                }
+                return@withContext Result.failure(
+                    IllegalStateException("Stream no disponible para $matchedVideoId: $errSummary")
+                )
+            }
+
+            val enriched = mergeSpotifyTrackWithYouTubeMetadata(
+                sourceTrack = track,
+                matched = matched,
+                resolvedVideoId = stream.videoId
+            ).copy(
+                streamUrl = stream.streamUrl,
+                mimeType = stream.mimeType,
+                audioFormat = stream.audioFormat,
+                bitrateKbps = stream.bitrateKbps,
+                durationMs = matched.durationMs.takeIf { it > 0L }
+                    ?: stream.durationMs.takeIf { it > 0L }
+                    ?: track.durationMs
+            )
+            clearTrackUnmatched(track.id)
+            persistEnrichedSpotifyTrackMetadata(
+                sourceTrack = track,
+                enriched = enriched
+            )
+            Log.i(
+                "ZuneStreamDiag",
+                "SPOTIFY single-search [${track.title}] vid=${stream.videoId}"
+            )
+            Result.success(enriched to stream)
+        } finally {
+            activePlaybackSearchCount.decrementAndGet()
+            scheduleIdleResumeIfPending()
+        }
     }
 
     private fun selectSafeRelaxedYouTubeMatch(sourceTrack: Track, candidates: List<Track>): Track? {
@@ -4400,7 +4570,7 @@ class HybridMusicRepository @Inject constructor(
             isInvalidTrackTitle(track.title, track.id) ||
                 (track.isLegacyCatalog && isInvalidArtistPlaceholder(track.artist))
             )
-        val effectiveTrack = if (needsRemoteHydration) {
+        val baseEffectiveTrack = if (needsRemoteHydration) {
             val hydrated = withTimeoutOrNull(PARALLEL_RESOLUTION_TIMEOUT_MS) {
                 getCachedCatalogTrackById(track.id).getOrNull()
             }
@@ -4421,8 +4591,19 @@ class HybridMusicRepository @Inject constructor(
             track
         }
 
-        // Orden de búsqueda: memoria -> Room (Dispatchers.IO) -> internet (carrera de 3 niveles).
-        // La obtención del audio siempre es en vivo desde YouTube Music.
+        val didResetSpotifyIds = if (track.isSpotifyCatalog) {
+            ensureOneTimeSpotifyVideoIdReset()
+        } else {
+            false
+        }
+        val effectiveTrack = if (didResetSpotifyIds) {
+            baseEffectiveTrack.copy(videoId = null)
+        } else {
+            baseEffectiveTrack
+        }
+
+        // Orden de búsqueda: memoria -> Room (Dispatchers.IO) -> internet.
+        // Para pistas sp_, una sola búsqueda estricta alimenta audio, carátula y metadatos.
         val trackToResolve = if (effectiveTrack.videoId.isNullOrBlank()) {
             val mappedVideoId = getCachedMappedYouTubeVideoId(effectiveTrack)
                 ?: lookupPersistedVideoId(effectiveTrack)
@@ -4436,6 +4617,13 @@ class HybridMusicRepository @Inject constructor(
                     }
                 }
                 effectiveTrack.copy(videoId = mappedVideoId)
+            } else if (effectiveTrack.isSpotifyCatalog) {
+                return resolveSpotifyTrackSingleSearchStream(
+                    track = effectiveTrack,
+                    preferOpus = preferOpus,
+                    qualityPreset = qualityPreset,
+                    timeoutMs = PARALLEL_RESOLUTION_TIMEOUT_MS
+                )
             } else {
                 return resolveYouTubeStreamParallelRace(
                     track = effectiveTrack,
@@ -4515,13 +4703,23 @@ class HybridMusicRepository @Inject constructor(
                     runCatchingCancellable { playlistDao.clearCatalogTrackVideoId(cleanId) }
                 }
             }
-            return resolveYouTubeStreamParallelRace(
-                track = effectiveTrack.copy(videoId = null, streamUrl = null),
-                preferOpus = preferOpus,
-                qualityPreset = qualityPreset,
-                excludeVideoIds = setOf(failedVideoId),
-                timeoutMs = PARALLEL_RESOLUTION_TIMEOUT_MS
-            )
+            return if (effectiveTrack.isSpotifyCatalog) {
+                resolveSpotifyTrackSingleSearchStream(
+                    track = effectiveTrack.copy(videoId = null, streamUrl = null),
+                    preferOpus = preferOpus,
+                    qualityPreset = qualityPreset,
+                    excludeVideoIds = setOf(failedVideoId),
+                    timeoutMs = PARALLEL_RESOLUTION_TIMEOUT_MS
+                )
+            } else {
+                resolveYouTubeStreamParallelRace(
+                    track = effectiveTrack.copy(videoId = null, streamUrl = null),
+                    preferOpus = preferOpus,
+                    qualityPreset = qualityPreset,
+                    excludeVideoIds = setOf(failedVideoId),
+                    timeoutMs = PARALLEL_RESOLUTION_TIMEOUT_MS
+                )
+            }
         }
 
         return primaryResult.map { (ytTrack, stream) -> ytTrack to stream }
@@ -4966,13 +5164,13 @@ class HybridMusicRepository @Inject constructor(
         private const val EMBEDDED_ART_CACHE_DIR = "zune_embedded_art"
         private const val MAX_OFFLINE_META_CACHE = 256
         private const val MAX_CATALOG_VIDEO_MAP_CACHE = 512
-        private const val SPOTIFY_ENRICH_BATCH_SIZE = 4
-        private const val SPOTIFY_ENRICH_BATCH_DELAY_MS = 350L
+        private const val SPOTIFY_ENRICH_ITEM_DELAY_MS = 2_000L
         private const val BACKGROUND_MATCH_IDLE_RESUME_DELAY_MS = 10_000L
         private const val BACKGROUND_MATCH_RATE_LIMIT_COOLDOWN_MS = 15L * 60L * 1000L
         private const val SPOTIFY_MATCH_PREFS_NAME = "zune_spotify_match_prefs"
         private const val KEY_RATE_LIMIT_UNTIL_MS = "rate_limit_until_epoch_ms"
         private const val KEY_UNMATCHED_TRACK_IDS = "unmatched_track_ids"
+        private const val KEY_SPOTIFY_VIDEO_IDS_RESET_V1 = "spotify_video_ids_reset_v1"
         private const val MAX_UNMATCHED_TRACK_IDS = 500
         private const val MAX_ARTIST_AVATAR_CACHE = 128
         private const val ARTIST_AVATAR_DISK_CACHE_FILE = "artist_avatars_cache.json"

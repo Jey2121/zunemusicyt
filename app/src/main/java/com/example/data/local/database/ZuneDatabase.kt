@@ -294,6 +294,12 @@ interface PlaylistDao {
             "WHERE id = :playlistId AND (coverArtworkUri IS NULL OR coverArtworkUri = '')"
     )
     suspend fun updatePlaylistCoverIfBlank(playlistId: Long, coverUri: String, updatedAt: Long)
+
+    @Query("SELECT * FROM playlist_tracks WHERE trackId LIKE 'sp\\_%' ESCAPE '\\'")
+    suspend fun getAllSpotifyTrackEntriesOnce(): List<PlaylistTrackEntity>
+
+    @Query("UPDATE playlist_tracks SET videoId = NULL WHERE trackId LIKE 'sp\\_%' ESCAPE '\\'")
+    suspend fun clearAllSpotifyTrackVideoIds(): Int
 }
 
 /**
@@ -438,6 +444,12 @@ interface HistoryDao {
         artworkUri: String?,
         videoId: String?
     )
+
+    @Query("SELECT * FROM recently_played_history WHERE trackId LIKE 'sp\\_%' ESCAPE '\\'")
+    suspend fun getAllSpotifyTracksOnce(): List<RecentlyPlayedEntity>
+
+    @Query("UPDATE recently_played_history SET videoId = NULL WHERE trackId LIKE 'sp\\_%' ESCAPE '\\'")
+    suspend fun clearAllSpotifyTrackVideoIds(): Int
 }
 
 /**
@@ -609,6 +621,9 @@ interface VideoIdMappingDao {
 
     @Query("DELETE FROM video_id_mapping WHERE `key` IN (:keys)")
     suspend fun deleteByKeys(keys: List<String>)
+
+    @Query("DELETE FROM video_id_mapping WHERE `key` LIKE 'sp\\_%' ESCAPE '\\'")
+    suspend fun deleteAllSpotifyPrefixedMappings(): Int
 
     @Query(
         """

@@ -1503,7 +1503,7 @@ class ZunePlaybackService : MediaLibraryService() {
 
                 val lookupStartNs = System.nanoTime()
                 var failureReason: String? = null
-                val validStream = withTimeoutOrNull(BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS) {
+                val resolvedPair = withTimeoutOrNull(BLOCKING_STREAM_RESOLUTION_TIMEOUT_MS) {
                     if (isServiceDestroyed) return@withTimeoutOrNull null
                     repository.resolveStreamForPlayback(
                         track = lookupTrack,
@@ -1517,12 +1517,14 @@ class ZunePlaybackService : MediaLibraryService() {
                     ).onFailure { err ->
                         if (err is CancellationException) throw err
                         failureReason = YouTubeMusicClient.summarizeStreamError(err)
-                    }.getOrNull()?.second
-                }?.takeIf {
-                    it.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedPreviewAudioUrl(it.streamUrl)
+                    }.getOrNull()
+                }?.takeIf { (_, stream) ->
+                    stream.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedPreviewAudioUrl(stream.streamUrl)
                 }
+                val validStream = resolvedPair?.second
 
-                if (validStream != null) {
+                if (resolvedPair != null && validStream != null) {
+                    val enrichedTrack = resolvedPair.first
                     recentFailedResolutionAtMs.remove(lookup.trackId)
                     playbackCache.clearStreamDiagnostic(lookup.trackId, validStream.videoId)
                     if (!validStream.streamUrl.startsWith("file://") && !validStream.streamUrl.startsWith("content://")) {
@@ -1536,6 +1538,9 @@ class ZunePlaybackService : MediaLibraryService() {
                     playbackCache.putStream(validStream)
                     if (validStream.sponsorSegments.isNotEmpty()) {
                         activeSponsorSegmentsByVideoId[validStream.videoId] = validStream.sponsorSegments
+                    }
+                    if (lookupTrack.isSpotifyCatalog) {
+                        applyResolvedTrackMetadataInPlace(enrichedTrack)
                     }
                 } else {
                     val elapsedMs = (System.nanoTime() - lookupStartNs) / 1_000_000L
@@ -2198,7 +2203,7 @@ class ZunePlaybackService : MediaLibraryService() {
                         isPrioritySelection = false
                     )
                         .getOrNull()
-                        ?.let { (_, stream) ->
+                        ?.let { (enrichedTrack, stream) ->
                             if (stream.streamUrl.isNotBlank() &&
                                 !TrackMediaMapper.isBlockedPreviewAudioUrl(stream.streamUrl)
                             ) {
@@ -2217,6 +2222,9 @@ class ZunePlaybackService : MediaLibraryService() {
                                 playbackCache.putStream(stream)
                                 if (stream.sponsorSegments.isNotEmpty()) {
                                     activeSponsorSegmentsByVideoId[stream.videoId] = stream.sponsorSegments
+                                }
+                                if (lookupNextTrack.isSpotifyCatalog) {
+                                    applyResolvedTrackMetadataInPlace(enrichedTrack)
                                 }
                             }
                         }
@@ -2624,7 +2632,7 @@ class ZunePlaybackService : MediaLibraryService() {
                     qualityPreset = prefs.audioQuality,
                     allowOnlineResolution = true,
                     isPrioritySelection = false
-                ).getOrNull()?.let { (_, stream) ->
+                ).getOrNull()?.let { (enrichedTrack, stream) ->
                     if (stream.streamUrl.isNotBlank() && !TrackMediaMapper.isBlockedPreviewAudioUrl(stream.streamUrl)) {
                         if (nextTrack.isLegacyCatalog || nextTrack.isSpotifyCatalog) {
                             playbackCache.putMappedYouTubeVideoId(
@@ -2635,6 +2643,9 @@ class ZunePlaybackService : MediaLibraryService() {
                             )
                         }
                         playbackCache.putStream(stream)
+                        if (nextTrack.isSpotifyCatalog) {
+                            applyResolvedTrackMetadataInPlace(enrichedTrack)
+                        }
                         stream.videoId
                     } else {
                         null
@@ -3121,6 +3132,76 @@ class ZunePlaybackService : MediaLibraryService() {
         }.toMutableList()
     }
 
+    private fun applyResolvedTrackMetadataInPlace(resolvedTrack: Track) {
+        if (isServiceDestroyed) return
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            if (isServiceDestroyed) return@launch
+            val activePlayer = mediaLibrarySession?.player ?: return@launch
+            applyTrackMetadataUpdate(
+                player = activePlayer,
+                trackId = resolvedTrack.id,
+                newTitle = resolvedTrack.title.trim(),
+                newArtist = resolvedTrack.artist.trim(),
+                newAlbum = resolvedTrack.album.trim(),
+                newArtworkUri = resolvedTrack.artworkUri?.trim()?.takeIf { it.isNotBlank() },
+                newVideoId = resolvedTrack.videoId?.trim()?.takeIf { it.isNotBlank() },
+                newDurationMs = resolvedTrack.durationMs
+            )
+        }
+    }
+
+    private fun applyTrackMetadataUpdate(
+        player: Player,
+        trackId: String,
+        newTitle: String,
+        newArtist: String,
+        newAlbum: String,
+        newArtworkUri: String?,
+        newVideoId: String?,
+        newDurationMs: Long
+    ) {
+        for (index in 0 until player.mediaItemCount) {
+            val existing = player.getMediaItemAt(index)
+            val existingTrackId = existing.mediaMetadata.extras
+                ?.getString(TrackMediaMapper.EXTRA_TRACK_ID)
+                ?: existing.mediaId
+            if (existingTrackId != trackId) continue
+            val currentMeta = existing.mediaMetadata
+            val resolvedTitle = newTitle.ifBlank { currentMeta.title?.toString().orEmpty() }
+            val resolvedArtist = newArtist.ifBlank { currentMeta.artist?.toString().orEmpty() }
+            val resolvedAlbum = newAlbum.ifBlank { currentMeta.albumTitle?.toString().orEmpty() }
+            val resolvedArtwork = newArtworkUri?.let { Uri.parse(it) } ?: currentMeta.artworkUri
+            val updatedExtras = Bundle(currentMeta.extras ?: Bundle.EMPTY).apply {
+                if (!newArtworkUri.isNullOrBlank()) {
+                    putString(TrackMediaMapper.EXTRA_ARTWORK_URI, newArtworkUri)
+                }
+                if (!newVideoId.isNullOrBlank()) {
+                    putString(TrackMediaMapper.EXTRA_VIDEO_ID, newVideoId)
+                }
+                if (newDurationMs > 0L) {
+                    putLong(TrackMediaMapper.EXTRA_DURATION_MS, newDurationMs)
+                }
+            }
+            val changed = resolvedTitle != currentMeta.title?.toString().orEmpty() ||
+                resolvedArtist != currentMeta.artist?.toString().orEmpty() ||
+                resolvedAlbum != currentMeta.albumTitle?.toString().orEmpty() ||
+                resolvedArtwork?.toString() != currentMeta.artworkUri?.toString() ||
+                (newVideoId != null && newVideoId != currentMeta.extras?.getString(TrackMediaMapper.EXTRA_VIDEO_ID))
+            if (!changed) continue
+            val updatedMeta = currentMeta.buildUpon()
+                .setTitle(resolvedTitle)
+                .setArtist(resolvedArtist)
+                .setAlbumTitle(resolvedAlbum)
+                .setArtworkUri(resolvedArtwork)
+                .setExtras(updatedExtras)
+                .build()
+            val updatedItem = existing.buildUpon()
+                .setMediaMetadata(updatedMeta)
+                .build()
+            player.replaceMediaItem(index, updatedItem)
+        }
+    }
+
     private inner class ZuneLibrarySessionCallback : MediaLibrarySession.Callback {
 
         override fun onConnect(
@@ -3227,52 +3308,16 @@ class ZunePlaybackService : MediaLibraryService() {
                 COMMAND_UPDATE_TRACK_METADATA -> {
                     val trackId = args.getString(EXTRA_META_TRACK_ID)?.trim().orEmpty()
                     if (trackId.isNotEmpty()) {
-                        val newTitle = args.getString(EXTRA_META_TITLE)?.trim().orEmpty()
-                        val newArtist = args.getString(EXTRA_META_ARTIST)?.trim().orEmpty()
-                        val newAlbum = args.getString(EXTRA_META_ALBUM)?.trim().orEmpty()
-                        val newArtworkUri = args.getString(EXTRA_META_ARTWORK_URI)?.trim()?.takeIf { it.isNotBlank() }
-                        val newVideoId = args.getString(EXTRA_META_VIDEO_ID)?.trim()?.takeIf { it.isNotBlank() }
-                        val newDurationMs = args.getLong(EXTRA_META_DURATION_MS, 0L)
-                        for (index in 0 until player.mediaItemCount) {
-                            val existing = player.getMediaItemAt(index)
-                            val existingTrackId = existing.mediaMetadata.extras
-                                ?.getString(TrackMediaMapper.EXTRA_TRACK_ID)
-                                ?: existing.mediaId
-                            if (existingTrackId != trackId) continue
-                            val currentMeta = existing.mediaMetadata
-                            val resolvedTitle = newTitle.ifBlank { currentMeta.title?.toString().orEmpty() }
-                            val resolvedArtist = newArtist.ifBlank { currentMeta.artist?.toString().orEmpty() }
-                            val resolvedAlbum = newAlbum.ifBlank { currentMeta.albumTitle?.toString().orEmpty() }
-                            val resolvedArtwork = newArtworkUri?.let { Uri.parse(it) } ?: currentMeta.artworkUri
-                            val updatedExtras = Bundle(currentMeta.extras ?: Bundle.EMPTY).apply {
-                                if (!newArtworkUri.isNullOrBlank()) {
-                                    putString(TrackMediaMapper.EXTRA_ARTWORK_URI, newArtworkUri)
-                                }
-                                if (!newVideoId.isNullOrBlank()) {
-                                    putString(TrackMediaMapper.EXTRA_VIDEO_ID, newVideoId)
-                                }
-                                if (newDurationMs > 0L) {
-                                    putLong(TrackMediaMapper.EXTRA_DURATION_MS, newDurationMs)
-                                }
-                            }
-                            val changed = resolvedTitle != currentMeta.title?.toString().orEmpty() ||
-                                resolvedArtist != currentMeta.artist?.toString().orEmpty() ||
-                                resolvedAlbum != currentMeta.albumTitle?.toString().orEmpty() ||
-                                resolvedArtwork?.toString() != currentMeta.artworkUri?.toString() ||
-                                (newVideoId != null && newVideoId != currentMeta.extras?.getString(TrackMediaMapper.EXTRA_VIDEO_ID))
-                            if (!changed) continue
-                            val updatedMeta = currentMeta.buildUpon()
-                                .setTitle(resolvedTitle)
-                                .setArtist(resolvedArtist)
-                                .setAlbumTitle(resolvedAlbum)
-                                .setArtworkUri(resolvedArtwork)
-                                .setExtras(updatedExtras)
-                                .build()
-                            val updatedItem = existing.buildUpon()
-                                .setMediaMetadata(updatedMeta)
-                                .build()
-                            player.replaceMediaItem(index, updatedItem)
-                        }
+                        applyTrackMetadataUpdate(
+                            player = player,
+                            trackId = trackId,
+                            newTitle = args.getString(EXTRA_META_TITLE)?.trim().orEmpty(),
+                            newArtist = args.getString(EXTRA_META_ARTIST)?.trim().orEmpty(),
+                            newAlbum = args.getString(EXTRA_META_ALBUM)?.trim().orEmpty(),
+                            newArtworkUri = args.getString(EXTRA_META_ARTWORK_URI)?.trim()?.takeIf { it.isNotBlank() },
+                            newVideoId = args.getString(EXTRA_META_VIDEO_ID)?.trim()?.takeIf { it.isNotBlank() },
+                            newDurationMs = args.getLong(EXTRA_META_DURATION_MS, 0L)
+                        )
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }

@@ -3736,25 +3736,8 @@ class ZuneViewModel @Inject constructor(
         }
 
         // Prioridad absoluta: cancela cualquier resolución previa/emparejamiento de fondo y dispara setMediaItems + prepare() + play()
+        // Para pistas sp_, ZunePlaybackService realiza una sola búsqueda y aplica el mismo videoId a audio, carátula y metadatos.
         repository.cancelPendingStreamResolution()
-        if (track.isSpotifyCatalog && (track.videoId.isNullOrBlank() || track.artworkUri.isNullOrBlank())) {
-            _uiState.update { state ->
-                state.copy(statusMessage = "Cargando \"${track.title}\"…")
-            }
-            viewModelScope.launch(Dispatchers.IO) {
-                val enriched = repository.enrichSpotifyTrackOnDemand(track)
-                if (enriched != null) {
-                    playerController.updateTrackMetadata(enriched)
-                    _uiState.update { state ->
-                        if (state.statusMessage == "Cargando \"${track.title}\"…") {
-                            state.copy(statusMessage = null)
-                        } else {
-                            state
-                        }
-                    }
-                }
-            }
-        }
         playerController.playTrack(track, effectiveQueue)
 
         lastRecordedPlaybackTrackId = track.id
