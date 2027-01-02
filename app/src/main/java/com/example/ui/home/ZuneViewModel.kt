@@ -3548,6 +3548,11 @@ class ZuneViewModel @Inject constructor(
     }
 
     fun onSearchQueryChanged(query: String) {
+        // Evita reabrir la tarjeta si el teclado emite el mismo texto tras cerrarla con Atrás/tocar fuera.
+        if (query == _uiState.value.searchQuery && !_uiState.value.isShowingSearchSuggestions) {
+            return
+        }
+
         val trimmed = query.trim()
         val offlineMode = isLocalOnlyMode()
         val favoriteIds = _uiState.value.favoriteTracks.map { it.id }.toSet()
@@ -3582,25 +3587,65 @@ class ZuneViewModel @Inject constructor(
         }
 
         _uiState.update { state ->
-            state.copy(
-                searchQuery = query,
-                isSearching = false,
-                isLoadingSecondarySearch = false,
-                searchFailed = false,
-                isShowingSearchSuggestions = trimmed.isNotEmpty() && !offlineMode,
-                isLoadingSuggestions = trimmed.isNotEmpty() && !offlineMode,
-                searchSuggestionsFailed = false,
-                searchTextSuggestions = emptyList(),
-                searchSuggestedSong = null,
-                searchSuggestedArtists = emptyList(),
-                searchLocalResults = instantLocalTracks,
-                searchLocalPlaylists = instantLocalPlaylists,
-                searchResults = emptyList(),
-                searchRemotePlaylists = emptyList(),
-                searchArtists = offlineArtists
-            )
+            if (trimmed.isEmpty()) {
+                state.copy(
+                    searchQuery = query,
+                    isSearching = false,
+                    isLoadingSecondarySearch = false,
+                    searchFailed = false,
+                    isShowingSearchSuggestions = false,
+                    isLoadingSuggestions = false,
+                    searchSuggestionsFailed = false,
+                    searchTextSuggestions = emptyList(),
+                    searchSuggestedSong = null,
+                    searchSuggestedArtists = emptyList(),
+                    searchLocalResults = emptyList(),
+                    searchLocalPlaylists = emptyList(),
+                    searchResults = emptyList(),
+                    searchRemotePlaylists = emptyList(),
+                    searchArtists = emptyList()
+                )
+            } else {
+                // Mientras se escribe, conserva el contenido actual visible (sin reemplazar por spinner)
+                // y mantiene abierta la tarjeta flotante de sugerencias.
+                state.copy(
+                    searchQuery = query,
+                    isSearching = false,
+                    isLoadingSecondarySearch = false,
+                    searchFailed = false,
+                    isShowingSearchSuggestions = !offlineMode,
+                    isLoadingSuggestions = !offlineMode,
+                    searchSuggestionsFailed = false,
+                    searchSuggestedSong = null,
+                    searchSuggestedArtists = emptyList(),
+                    searchLocalResults = instantLocalTracks,
+                    searchLocalPlaylists = instantLocalPlaylists,
+                    searchArtists = if (offlineMode) offlineArtists else state.searchArtists
+                )
+            }
         }
         searchQueryFlow.value = query
+    }
+
+    /**
+     * Cierra la tarjeta flotante de sugerencias y cancela cualquier petición en curso
+     * para que no reaparezca hasta que el usuario vuelva a editar el texto.
+     */
+    fun dismissSearchSuggestions() {
+        activeSuggestionsJob?.cancel()
+        activeSuggestionsJob = null
+        activeSuggestionsGeneration.incrementAndGet()
+        _uiState.update { state ->
+            if (!state.isShowingSearchSuggestions && !state.isLoadingSuggestions && !state.searchSuggestionsFailed) {
+                state
+            } else {
+                state.copy(
+                    isShowingSearchSuggestions = false,
+                    isLoadingSuggestions = false,
+                    searchSuggestionsFailed = false
+                )
+            }
+        }
     }
 
     /**
@@ -5424,10 +5469,11 @@ class ZuneViewModel @Inject constructor(
                 repository.fetchSearchSuggestions(query)
             }
             if (generation != activeSuggestionsGeneration.get()) return@launch
+            if (!_uiState.value.isShowingSearchSuggestions) return@launch
 
             if (outcome == null) {
                 _uiState.update { state ->
-                    if (generation != activeSuggestionsGeneration.get()) state
+                    if (generation != activeSuggestionsGeneration.get() || !state.isShowingSearchSuggestions) state
                     else state.copy(
                         isLoadingSuggestions = false,
                         searchSuggestionsFailed = true,
@@ -5439,25 +5485,14 @@ class ZuneViewModel @Inject constructor(
                 return@launch
             }
 
-            val hydratedSong = outcome.topSong?.let { song ->
-                if (song.id in favoriteIds) song.copy(isFavorite = true) else song
-            }
-            val mappedArtists = outcome.artists.take(2).map { artist ->
-                SearchArtistResult(
-                    browseId = artist.browseId,
-                    name = artist.name,
-                    subtitle = artist.subtitle,
-                    avatarUrl = artist.avatarUrl
-                )
-            }
             _uiState.update { state ->
-                if (generation != activeSuggestionsGeneration.get()) state
+                if (generation != activeSuggestionsGeneration.get() || !state.isShowingSearchSuggestions) state
                 else state.copy(
                     isLoadingSuggestions = false,
                     searchSuggestionsFailed = false,
-                    searchTextSuggestions = outcome.textSuggestions.take(4),
-                    searchSuggestedSong = hydratedSong,
-                    searchSuggestedArtists = mappedArtists
+                    searchTextSuggestions = outcome.textSuggestions.take(5),
+                    searchSuggestedSong = null,
+                    searchSuggestedArtists = emptyList()
                 )
             }
         }

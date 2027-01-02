@@ -350,6 +350,7 @@ private fun ZuneAppRoot(
                             statusMessage = uiState.statusMessage,
                             onQueryChange = zuneViewModel::onSearchQueryChanged,
                             onSubmitSearch = zuneViewModel::submitSearch,
+                            onDismissSuggestions = zuneViewModel::dismissSearchSuggestions,
                             onRetrySuggestions = zuneViewModel::retrySuggestions,
                             onRetrySearch = zuneViewModel::retrySearch,
                             onSelectFilter = zuneViewModel::onSearchFilterChanged,

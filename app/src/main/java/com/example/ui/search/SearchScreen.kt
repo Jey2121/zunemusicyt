@@ -4,12 +4,20 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -133,6 +141,7 @@ fun SearchScreen(
     statusMessage: String? = null,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit = { onQueryChange(it) },
+    onDismissSuggestions: () -> Unit = {},
     onRetrySuggestions: () -> Unit = {},
     onRetrySearch: () -> Unit = {},
     onSelectFilter: (SearchSourceFilter) -> Unit,
@@ -210,6 +219,15 @@ fun SearchScreen(
     val isPlaying = playback.isPlaying
     val playWhenReady = playback.playWhenReady
     val totalPlaylistMatches = localPlaylistResults.size + remotePlaylistResults.size
+    val visibleTextSuggestions = remember(textSuggestions) { textSuggestions.take(5) }
+    val isSuggestionsCardVisible = query.isNotBlank() &&
+        isShowingSuggestions &&
+        !isOfflineMode &&
+        (visibleTextSuggestions.isNotEmpty() || hasSuggestionsError)
+
+    BackHandler(enabled = isSuggestionsCardVisible) {
+        onDismissSuggestions()
+    }
 
     LaunchedEffect(statusMessage) {
         val message = statusMessage ?: return@LaunchedEffect
@@ -261,70 +279,94 @@ fun SearchScreen(
                     .widthIn(max = 640.dp)
                     .statusBarsPadding()
             ) {
-                // Encabezado + barra de búsqueda con borde degradado Zune + filtros en píldora
+                // Encabezado + barra de búsqueda con borde degradado Zune (siempre visibles)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 14.dp),
+                        .padding(start = 20.dp, end = 20.dp, top = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Surface(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onBack)
-                                    .testTag("search_back_button"),
-                                shape = CircleShape,
-                                color = if (zuneColors.isDark) {
-                                    MaterialTheme.colorScheme.surfaceContainerLow
-                                } else {
-                                    Color(0xFFF3F3F6)
-                                }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                        contentDescription = stringResource(R.string.content_desc_back),
-                                        tint = MaterialTheme.colorScheme.onBackground,
-                                        modifier = Modifier.size(21.dp)
+                            .then(
+                                if (isSuggestionsCardVisible) {
+                                    Modifier.clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = onDismissSuggestions
                                     )
+                                } else {
+                                    Modifier
                                 }
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = {
+                                    if (isSuggestionsCardVisible) {
+                                        onDismissSuggestions()
+                                    } else {
+                                        onBack()
+                                    }
+                                })
+                                .testTag("search_back_button"),
+                            shape = CircleShape,
+                            color = if (zuneColors.isDark) {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            } else {
+                                Color(0xFFF3F3F6)
                             }
-
-                            Text(
-                                text = stringResource(R.string.search_screen_title),
-                                fontFamily = ZuneBodyFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 29.sp,
-                                letterSpacing = (-0.5).sp,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = stringResource(R.string.content_desc_back),
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
 
-                        ZuneGradientSearchBar(
-                            query = query,
-                            onQueryChange = onQueryChange,
-                            onSearchSubmit = {
-                                keyboardController?.hide()
-                                onSubmitSearch(query)
-                            },
-                            onVoiceSearchClick = launchVoiceSearch,
-                            focusRequester = focusRequester
+                        Text(
+                            text = stringResource(R.string.search_screen_title),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 29.sp,
+                            letterSpacing = (-0.5).sp,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
                     }
 
-                    // 4 Categorías funcionales: Canciones | Playlists | Artistas | Local
-                    if (!(query.isNotBlank() && isShowingSuggestions && !isOfflineMode)) {
+                    ZuneGradientSearchBar(
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        onSearchSubmit = {
+                            keyboardController?.hide()
+                            onSubmitSearch(query)
+                        },
+                        onVoiceSearchClick = {
+                            if (isSuggestionsCardVisible) onDismissSuggestions()
+                            launchVoiceSearch()
+                        },
+                        focusRequester = focusRequester
+                    )
+                }
+
+                // Contenedor inferior: pestañas y contenido SIEMPRE visibles; tarjeta flotante superpuesta encima.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // 4 Categorías funcionales: Canciones | Playlists | Artistas | Local
                         SearchCategoryChipBar(
                             selectedFilter = selectedFilter,
                             hasActiveQuery = query.isNotBlank(),
@@ -337,153 +379,168 @@ fun SearchScreen(
                                 onSelectFilter(nextFilter)
                             }
                         )
-                    }
-                }
 
-                HorizontalDivider(
-                    modifier = Modifier.fillMaxWidth(),
-                    thickness = 0.75.dp,
-                    color = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.75f else 0.65f)
-                )
+                        Spacer(modifier = Modifier.height(14.dp))
 
-                if (query.isBlank()) {
-                    SearchEmptySuggestionsPane(
-                        quickSuggestions = quickSuggestions,
-                        isOfflineMode = isOfflineMode,
-                        selectedFilter = selectedFilter,
-                        onSelectSuggestion = { term ->
-                            keyboardController?.hide()
-                            onSubmitSearch(term)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
-                } else if (isShowingSuggestions && !isOfflineMode) {
-                    SearchLiveSuggestionsPanel(
-                        isLoading = isLoadingSuggestions,
-                        hasError = hasSuggestionsError,
-                        textSuggestions = textSuggestions,
-                        suggestedSong = suggestedSong,
-                        suggestedArtists = suggestedArtists,
-                        activeTrackId = activeTrackId,
-                        isPlaying = isPlaying,
-                        onSelectSuggestion = { suggestion ->
-                            keyboardController?.hide()
-                            onSubmitSearch(suggestion)
-                        },
-                        onCompleteSuggestion = { suggestion ->
-                            onQueryChange(suggestion)
-                        },
-                        onPlaySuggestedSong = { song ->
-                            keyboardController?.hide()
-                            onPlayTrack(song, listOf(song))
-                        },
-                        onOpenArtist = { artist ->
-                            keyboardController?.hide()
-                            onOpenArtist(artist)
-                        },
-                        onEnqueueTrack = onEnqueueTrack,
-                        onAddToPlaylist = { pendingTrackForPlaylist = it },
-                        onDownloadOffline = onDownloadOffline,
-                        onToggleFavorite = onToggleFavorite,
-                        onRetry = onRetrySuggestions,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
-                } else {
-                    when (selectedFilter) {
-                        SearchSourceFilter.SONGS -> {
-                            SearchSongsTabContent(
-                                query = query,
-                                isSearching = isSearching,
-                                hasSearchError = hasSearchError,
+                        HorizontalDivider(
+                            modifier = Modifier.fillMaxWidth(),
+                            thickness = 0.75.dp,
+                            color = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.75f else 0.65f)
+                        )
+
+                        val showQuickChipsBehindCard = query.isBlank() || (
+                            isShowingSuggestions &&
+                                !isSearching &&
+                                !hasSearchError &&
+                                songResults.isEmpty() &&
+                                remotePlaylistResults.isEmpty() &&
+                                artistResults.isEmpty() &&
+                                localTrackResults.isEmpty()
+                            )
+                        if (showQuickChipsBehindCard) {
+                            SearchEmptySuggestionsPane(
+                                quickSuggestions = quickSuggestions,
                                 isOfflineMode = isOfflineMode,
-                                songResults = songResults,
-                                localTrackResults = localTrackResults,
-                                activeTrackId = activeTrackId,
-                                isPlaying = isPlaying,
-                                playWhenReady = playWhenReady,
-                                onPlayTrack = { track, queue ->
+                                selectedFilter = selectedFilter,
+                                onSelectSuggestion = { term ->
                                     keyboardController?.hide()
-                                    onPlayTrack(track, queue)
+                                    onSubmitSearch(term)
                                 },
-                                onEnqueueTrack = onEnqueueTrack,
-                                onAddToPlaylist = { pendingTrackForPlaylist = it },
-                                onDownloadOffline = onDownloadOffline,
-                                onToggleFavorite = onToggleFavorite,
-                                onSwitchToLocal = { onSelectFilter(SearchSourceFilter.LOCAL) },
-                                onRetrySearch = onRetrySearch,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
                             )
-                        }
+                        } else {
+                            when (selectedFilter) {
+                                SearchSourceFilter.SONGS -> {
+                                    SearchSongsTabContent(
+                                        query = query,
+                                        isSearching = isSearching,
+                                        hasSearchError = hasSearchError,
+                                        isOfflineMode = isOfflineMode,
+                                        songResults = songResults,
+                                        localTrackResults = localTrackResults,
+                                        activeTrackId = activeTrackId,
+                                        isPlaying = isPlaying,
+                                        playWhenReady = playWhenReady,
+                                        onPlayTrack = { track, queue ->
+                                            keyboardController?.hide()
+                                            onPlayTrack(track, queue)
+                                        },
+                                        onEnqueueTrack = onEnqueueTrack,
+                                        onAddToPlaylist = { pendingTrackForPlaylist = it },
+                                        onDownloadOffline = onDownloadOffline,
+                                        onToggleFavorite = onToggleFavorite,
+                                        onSwitchToLocal = { onSelectFilter(SearchSourceFilter.LOCAL) },
+                                        onRetrySearch = onRetrySearch,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                    )
+                                }
 
-                        SearchSourceFilter.PLAYLISTS -> {
-                            SearchPlaylistsTabContent(
-                                query = query,
-                                isSearching = isSearching || isLoadingSecondary,
-                                hasSearchError = hasSearchError,
-                                localPlaylists = localPlaylistResults,
-                                remotePlaylists = remotePlaylistResults,
-                                onOpenLocalPlaylist = { playlist ->
-                                    keyboardController?.hide()
-                                    onOpenLocalPlaylist(playlist)
-                                },
-                                onPlayLocalPlaylist = { playlist ->
-                                    keyboardController?.hide()
-                                    playlist.tracks.firstOrNull()?.let { lead ->
-                                        onPlayTrack(lead, playlist.tracks)
-                                    }
-                                },
-                                onOpenRemotePlaylist = { playlist ->
-                                    keyboardController?.hide()
-                                    onOpenRemotePlaylist(playlist)
-                                },
-                                onRetrySearch = onRetrySearch,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                            )
-                        }
+                                SearchSourceFilter.PLAYLISTS -> {
+                                    SearchPlaylistsTabContent(
+                                        query = query,
+                                        isSearching = isSearching || isLoadingSecondary,
+                                        hasSearchError = hasSearchError,
+                                        localPlaylists = localPlaylistResults,
+                                        remotePlaylists = remotePlaylistResults,
+                                        onOpenLocalPlaylist = { playlist ->
+                                            keyboardController?.hide()
+                                            onOpenLocalPlaylist(playlist)
+                                        },
+                                        onPlayLocalPlaylist = { playlist ->
+                                            keyboardController?.hide()
+                                            playlist.tracks.firstOrNull()?.let { lead ->
+                                                onPlayTrack(lead, playlist.tracks)
+                                            }
+                                        },
+                                        onOpenRemotePlaylist = { playlist ->
+                                            keyboardController?.hide()
+                                            onOpenRemotePlaylist(playlist)
+                                        },
+                                        onRetrySearch = onRetrySearch,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                    )
+                                }
 
-                        SearchSourceFilter.ARTISTS -> {
-                            SearchArtistsTabContent(
-                                query = query,
-                                isSearching = isSearching || isLoadingSecondary,
-                                hasSearchError = hasSearchError,
-                                artists = artistResults,
-                                onOpenArtist = { artist ->
-                                    keyboardController?.hide()
-                                    onOpenArtist(artist)
-                                },
-                                onRetrySearch = onRetrySearch,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                            )
-                        }
+                                SearchSourceFilter.ARTISTS -> {
+                                    SearchArtistsTabContent(
+                                        query = query,
+                                        isSearching = isSearching || isLoadingSecondary,
+                                        hasSearchError = hasSearchError,
+                                        artists = artistResults,
+                                        onOpenArtist = { artist ->
+                                            keyboardController?.hide()
+                                            onOpenArtist(artist)
+                                        },
+                                        onRetrySearch = onRetrySearch,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                    )
+                                }
 
-                        SearchSourceFilter.LOCAL -> {
-                            SearchLocalTabContent(
-                                query = query,
-                                localTracks = localTrackResults,
-                                activeTrackId = activeTrackId,
-                                isPlaying = isPlaying,
-                                onPlayTrack = { track, queue ->
-                                    keyboardController?.hide()
-                                    onPlayTrack(track, queue)
-                                },
-                                onEnqueueTrack = onEnqueueTrack,
-                                onAddToPlaylist = { pendingTrackForPlaylist = it },
-                                onToggleFavorite = onToggleFavorite,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                            )
+                                SearchSourceFilter.LOCAL -> {
+                                    SearchLocalTabContent(
+                                        query = query,
+                                        localTracks = localTrackResults,
+                                        activeTrackId = activeTrackId,
+                                        isPlaying = isPlaying,
+                                        onPlayTrack = { track, queue ->
+                                            keyboardController?.hide()
+                                            onPlayTrack(track, queue)
+                                        },
+                                        onEnqueueTrack = onEnqueueTrack,
+                                        onAddToPlaylist = { pendingTrackForPlaylist = it },
+                                        onToggleFavorite = onToggleFavorite,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                    )
+                                }
+                            }
                         }
+                    }
+
+                    // Captura toques fuera de la tarjeta flotante para cerrarla sin alterar el contenido.
+                    if (isSuggestionsCardVisible) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onDismissSuggestions
+                                )
+                                .testTag("search_suggestions_scrim")
+                        )
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isSuggestionsCardVisible,
+                        enter = fadeIn(tween(150)) + expandVertically(tween(180), expandFrom = Alignment.Top),
+                        exit = fadeOut(tween(120)) + shrinkVertically(tween(150), shrinkTowards = Alignment.Top),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 8.dp)
+                    ) {
+                        FloatingSearchSuggestionsCard(
+                            textSuggestions = visibleTextSuggestions,
+                            hasError = hasSuggestionsError,
+                            onSelectSuggestion = { suggestion ->
+                                keyboardController?.hide()
+                                onSubmitSearch(suggestion)
+                            },
+                            onCompleteSuggestion = { suggestion ->
+                                onQueryChange(suggestion)
+                            },
+                            onRetry = onRetrySuggestions
+                        )
                     }
                 }
             }
@@ -794,59 +851,88 @@ private fun SearchEmptySuggestionsPane(
 }
 
 @Composable
-private fun SearchLiveSuggestionsPanel(
-    isLoading: Boolean,
-    hasError: Boolean,
+private fun FloatingSearchSuggestionsCard(
     textSuggestions: List<String>,
-    suggestedSong: Track?,
-    suggestedArtists: List<SearchArtistResult>,
-    activeTrackId: String?,
-    isPlaying: Boolean,
+    hasError: Boolean,
     onSelectSuggestion: (String) -> Unit,
     onCompleteSuggestion: (String) -> Unit,
-    onPlaySuggestedSong: (Track) -> Unit,
-    onOpenArtist: (SearchArtistResult) -> Unit,
-    onEnqueueTrack: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit,
-    onDownloadOffline: (Track) -> Unit,
-    onToggleFavorite: (String) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val zuneColors = ZuneTheme.colors
-    val hasAnyContent = textSuggestions.isNotEmpty() || suggestedSong != null || suggestedArtists.isNotEmpty()
+    val cardColor = when (zuneColors.themeMode) {
+        ZuneThemeMode.LIGHT -> Color.White
+        ZuneThemeMode.SLATE -> MaterialTheme.colorScheme.surfaceContainerHigh
+        ZuneThemeMode.AMOLED -> Color(0xFF121216)
+    }
+    val cardBorder = BorderStroke(
+        width = 0.85.dp,
+        color = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.9f else 0.75f)
+    )
 
-    when {
-        isLoading && !hasAnyContent -> {
-            SearchCategoryLoadingIndicator(modifier)
-        }
-
-        hasError && !hasAnyContent -> {
-            SearchCategoryEmptyMessage(
-                message = stringResource(R.string.search_suggestions_error),
-                onRetry = onRetry,
-                modifier = modifier
-            )
-        }
-
-        else -> {
-            LazyColumn(
-                modifier = modifier.testTag("search_live_suggestions_list"),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("search_floating_suggestions_card"),
+        shape = RoundedCornerShape(22.dp),
+        color = cardColor,
+        tonalElevation = 4.dp,
+        shadowElevation = 10.dp,
+        border = cardBorder
+    ) {
+        if (hasError && textSuggestions.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                itemsIndexed(
-                    items = textSuggestions.take(4),
-                    key = { index, term -> "suggest_text_${index}_${term.lowercase(Locale.ROOT)}" },
-                    contentType = { _, _ -> "search_suggestion_text" }
-                ) { index, suggestion ->
+                Text(
+                    text = stringResource(R.string.search_suggestions_error),
+                    fontFamily = ZuneBodyFontFamily,
+                    fontSize = 13.5.sp,
+                    color = zuneColors.mutedMeta,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                )
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onRetry)
+                        .testTag("search_suggestions_retry_button"),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.search_retry),
+                            fontFamily = ZuneBodyFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+            ) {
+                textSuggestions.take(5).forEachIndexed { index, suggestion ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
                             .clickable(role = Role.Button, onClick = { onSelectSuggestion(suggestion) })
-                            .padding(start = 12.dp, end = 2.dp)
+                            .padding(start = 16.dp, end = 4.dp)
                             .testTag("search_suggestion_item_$index"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -855,13 +941,13 @@ private fun SearchLiveSuggestionsPanel(
                             imageVector = Icons.Rounded.Search,
                             contentDescription = null,
                             tint = zuneColors.mutedMeta,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                         Text(
                             text = suggestion,
                             fontFamily = ZuneBodyFontFamily,
                             fontWeight = FontWeight.Medium,
-                            fontSize = 15.sp,
+                            fontSize = 14.5.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -878,66 +964,6 @@ private fun SearchLiveSuggestionsPanel(
                                 modifier = Modifier.size(19.dp)
                             )
                         }
-                    }
-                }
-
-                if (textSuggestions.isNotEmpty() && (suggestedSong != null || suggestedArtists.isNotEmpty())) {
-                    item(key = "suggestions_divider", contentType = "divider") {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            thickness = 0.75.dp,
-                            color = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.7f else 0.6f)
-                        )
-                    }
-                }
-
-                suggestedSong?.let { song ->
-                    item(key = "suggest_song_header", contentType = "section_header") {
-                        SearchSectionLabel(
-                            text = stringResource(R.string.search_suggestions_top_song),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                    item(key = "suggest_top_song_${song.id}", contentType = "search_song_row") {
-                        val isCurrent = song.id == activeTrackId
-                        SearchResultRow(
-                            track = song,
-                            index = 0,
-                            isActive = isCurrent,
-                            isPlaying = isCurrent && isPlaying,
-                            onPlay = { onPlaySuggestedSong(song) },
-                            onEnqueue = { onEnqueueTrack(song) },
-                            onAddToPlaylist = { onAddToPlaylist(song) },
-                            onDownloadOffline = if (song.isRemote) {
-                                { onDownloadOffline(song) }
-                            } else null,
-                            onToggleFavorite = { onToggleFavorite(song.id) }
-                        )
-                    }
-                }
-
-                if (suggestedArtists.isNotEmpty()) {
-                    item(key = "suggest_artists_header", contentType = "section_header") {
-                        SearchSectionLabel(
-                            text = stringResource(R.string.search_suggestions_artists),
-                            modifier = Modifier.padding(
-                                start = 10.dp,
-                                end = 10.dp,
-                                top = if (suggestedSong != null) 12.dp else 4.dp,
-                                bottom = 4.dp
-                            )
-                        )
-                    }
-                    itemsIndexed(
-                        items = suggestedArtists.take(2),
-                        key = { index, artist -> "suggest_artist_${index}_${artist.browseId}" },
-                        contentType = { _, _ -> "search_artist_row" }
-                    ) { index, artist ->
-                        SearchArtistRow(
-                            artist = artist,
-                            index = index,
-                            onClick = { onOpenArtist(artist) }
-                        )
                     }
                 }
             }

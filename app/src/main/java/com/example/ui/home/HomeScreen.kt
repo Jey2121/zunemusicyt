@@ -1318,10 +1318,14 @@ private fun <T> SnappingColumnTrackPager(
             verticalAlignment = Alignment.Top,
             snapPosition = SnapPosition.Start,
             flingBehavior = snapFlingBehavior,
-            key = { colIndex -> columnKey(colIndex, columns[colIndex]) },
+            key = { colIndex ->
+                val column = columns.getOrNull(colIndex)
+                if (column != null) columnKey(colIndex, column) else "stale_col_$colIndex"
+            },
             modifier = Modifier.fillMaxWidth()
         ) { colIndex ->
-            columnContent(colIndex, columns[colIndex])
+            val column = columns.getOrNull(colIndex) ?: return@HorizontalPager
+            columnContent(colIndex, column)
         }
     }
 }

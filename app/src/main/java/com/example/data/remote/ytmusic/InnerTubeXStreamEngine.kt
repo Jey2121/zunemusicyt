@@ -1139,8 +1139,8 @@ class InnerTubeXStreamEngine @Inject constructor(
             Result.success(
                 InnerTubeOfficialSearchParser.parseSearchSuggestionsResponse(
                     rawJson = bodyText,
-                    maxTexts = 4,
-                    maxArtists = 2
+                    maxTexts = 5,
+                    maxArtists = 0
                 )
             )
         } catch (ce: CancellationException) {

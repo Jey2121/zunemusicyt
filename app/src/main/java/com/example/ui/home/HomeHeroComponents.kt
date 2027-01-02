@@ -215,12 +215,13 @@ fun HomeHeroCarousel(
         // Carrusel horizontal deslizable (Slide 1 = Muro limpio, Slides 2..11 = 10 Sugerencias inmersivas)
         HorizontalPager(
             state = pagerState,
-            key = { index -> pages[index].id },
+            key = { index -> pages.getOrNull(index)?.id ?: "stale_hero_$index" },
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("home_hero_pager")
         ) { pageIndex ->
-            when (val slide = pages[pageIndex]) {
+            val slide = pages.getOrNull(pageIndex) ?: return@HorizontalPager
+            when (slide) {
                 is HeroSlide.CoverWall -> {
                     DiagonalCoverWallSlide(
                         slide = slide,
