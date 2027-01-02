@@ -82,9 +82,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -118,6 +120,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun SearchScreen(
     query: String,
+    lastSubmittedQuery: String = "",
     selectedFilter: SearchSourceFilter,
     isSearching: Boolean,
     isLoadingSecondary: Boolean = false,
@@ -172,6 +175,18 @@ fun SearchScreen(
     val coroutineScope = rememberCoroutineScope()
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistSheet by rememberSaveable { mutableStateOf(false) }
+    var searchFieldValue by remember {
+        mutableStateOf(TextFieldValue(text = query, selection = TextRange(query.length)))
+    }
+
+    LaunchedEffect(query) {
+        if (query != searchFieldValue.text) {
+            searchFieldValue = TextFieldValue(
+                text = query,
+                selection = TextRange(query.length)
+            )
+        }
+    }
 
     val voicePrompt = stringResource(R.string.search_voice_prompt)
     val voiceUnavailableMessage = stringResource(R.string.search_voice_unavailable)
@@ -220,6 +235,7 @@ fun SearchScreen(
     val playWhenReady = playback.playWhenReady
     val totalPlaylistMatches = localPlaylistResults.size + remotePlaylistResults.size
     val visibleTextSuggestions = remember(textSuggestions) { textSuggestions.take(5) }
+    val hasUnsubmittedQuery = query.trim().isNotEmpty() && query.trim() != lastSubmittedQuery.trim()
     val isSuggestionsCardVisible = query.isNotBlank() &&
         isShowingSuggestions &&
         !isOfflineMode &&
@@ -343,11 +359,18 @@ fun SearchScreen(
                     }
 
                     ZuneGradientSearchBar(
-                        query = query,
-                        onQueryChange = onQueryChange,
+                        value = searchFieldValue,
+                        onValueChange = { nextValue ->
+                            searchFieldValue = nextValue
+                            onQueryChange(nextValue.text)
+                        },
+                        onClearClick = {
+                            searchFieldValue = TextFieldValue("")
+                            onQueryChange("")
+                        },
                         onSearchSubmit = {
                             keyboardController?.hide()
-                            onSubmitSearch(query)
+                            onSubmitSearch(searchFieldValue.text)
                         },
                         onVoiceSearchClick = {
                             if (isSuggestionsCardVisible) onDismissSuggestions()
@@ -389,7 +412,7 @@ fun SearchScreen(
                         )
 
                         val showQuickChipsBehindCard = query.isBlank() || (
-                            isShowingSuggestions &&
+                            (isShowingSuggestions || hasUnsubmittedQuery) &&
                                 !isSearching &&
                                 !hasSearchError &&
                                 songResults.isEmpty() &&
@@ -411,10 +434,15 @@ fun SearchScreen(
                                     .weight(1f)
                             )
                         } else {
+                            val resultsQuery = if (hasUnsubmittedQuery && lastSubmittedQuery.isNotBlank()) {
+                                lastSubmittedQuery
+                            } else {
+                                query
+                            }
                             when (selectedFilter) {
                                 SearchSourceFilter.SONGS -> {
                                     SearchSongsTabContent(
-                                        query = query,
+                                        query = resultsQuery,
                                         isSearching = isSearching,
                                         hasSearchError = hasSearchError,
                                         isOfflineMode = isOfflineMode,
@@ -441,7 +469,7 @@ fun SearchScreen(
 
                                 SearchSourceFilter.PLAYLISTS -> {
                                     SearchPlaylistsTabContent(
-                                        query = query,
+                                        query = resultsQuery,
                                         isSearching = isSearching || isLoadingSecondary,
                                         hasSearchError = hasSearchError,
                                         localPlaylists = localPlaylistResults,
@@ -469,7 +497,7 @@ fun SearchScreen(
 
                                 SearchSourceFilter.ARTISTS -> {
                                     SearchArtistsTabContent(
-                                        query = query,
+                                        query = resultsQuery,
                                         isSearching = isSearching || isLoadingSecondary,
                                         hasSearchError = hasSearchError,
                                         artists = artistResults,
@@ -486,7 +514,7 @@ fun SearchScreen(
 
                                 SearchSourceFilter.LOCAL -> {
                                     SearchLocalTabContent(
-                                        query = query,
+                                        query = resultsQuery,
                                         localTracks = localTrackResults,
                                         activeTrackId = activeTrackId,
                                         isPlaying = isPlaying,
@@ -537,7 +565,12 @@ fun SearchScreen(
                                 onSubmitSearch(suggestion)
                             },
                             onCompleteSuggestion = { suggestion ->
+                                searchFieldValue = TextFieldValue(
+                                    text = suggestion,
+                                    selection = TextRange(suggestion.length)
+                                )
                                 onQueryChange(suggestion)
+                                runCatching { focusRequester.requestFocus() }
                             },
                             onRetry = onRetrySuggestions
                         )
@@ -568,8 +601,9 @@ fun SearchScreen(
 
 @Composable
 private fun ZuneGradientSearchBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    onClearClick: () -> Unit,
     onSearchSubmit: () -> Unit,
     onVoiceSearchClick: () -> Unit,
     focusRequester: FocusRequester,
@@ -614,7 +648,7 @@ private fun ZuneGradientSearchBar(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart
         ) {
-            if (query.isEmpty()) {
+            if (value.text.isEmpty()) {
                 Text(
                     text = stringResource(R.string.search_input_placeholder),
                     fontFamily = ZuneBodyFontFamily,
@@ -626,8 +660,8 @@ private fun ZuneGradientSearchBar(
                 )
             }
             BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
+                value = value,
+                onValueChange = onValueChange,
                 singleLine = true,
                 textStyle = TextStyle(
                     fontFamily = ZuneBodyFontFamily,
@@ -645,13 +679,13 @@ private fun ZuneGradientSearchBar(
             )
         }
 
-        if (query.isNotEmpty()) {
+        if (value.text.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .size(36.dp)
                     .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = { onQueryChange("") })
+                    .clickable(role = Role.Button, onClick = onClearClick)
                     .testTag("search_clear_button"),
                 contentAlignment = Alignment.Center
             ) {

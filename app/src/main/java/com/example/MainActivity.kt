@@ -327,6 +327,7 @@ private fun ZuneAppRoot(
                                     ) {
                                         SearchScreen(
                             query = uiState.searchQuery,
+                            lastSubmittedQuery = uiState.lastSubmittedSearchQuery,
                             selectedFilter = uiState.searchFilter,
                             isSearching = uiState.isSearching,
                             isLoadingSecondary = uiState.isLoadingSecondarySearch,

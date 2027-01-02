@@ -398,6 +398,7 @@ data class HomeUiState(
     val isLoadingFeed: Boolean = true,
     val hasAudioPermission: Boolean = false,
     val searchQuery: String = "",
+    val lastSubmittedSearchQuery: String = "",
     val searchFilter: SearchSourceFilter = SearchSourceFilter.SONGS,
     val isSearching: Boolean = false,
     val isLoadingSecondarySearch: Boolean = false,
@@ -3590,6 +3591,7 @@ class ZuneViewModel @Inject constructor(
             if (trimmed.isEmpty()) {
                 state.copy(
                     searchQuery = query,
+                    lastSubmittedSearchQuery = "",
                     isSearching = false,
                     isLoadingSecondarySearch = false,
                     searchFailed = false,
@@ -3630,11 +3632,17 @@ class ZuneViewModel @Inject constructor(
     /**
      * Cierra la tarjeta flotante de sugerencias y cancela cualquier petición en curso
      * para que no reaparezca hasta que el usuario vuelva a editar el texto.
+     * Si el texto actual es distinto a la última búsqueda realizada, ejecuta la búsqueda de inmediato.
      */
     fun dismissSearchSuggestions() {
         activeSuggestionsJob?.cancel()
         activeSuggestionsJob = null
         activeSuggestionsGeneration.incrementAndGet()
+
+        val currentState = _uiState.value
+        val trimmed = currentState.searchQuery.trim()
+        val shouldSearch = trimmed.isNotEmpty() && trimmed != currentState.lastSubmittedSearchQuery
+
         _uiState.update { state ->
             if (!state.isShowingSearchSuggestions && !state.isLoadingSuggestions && !state.searchSuggestionsFailed) {
                 state
@@ -3645,6 +3653,10 @@ class ZuneViewModel @Inject constructor(
                     searchSuggestionsFailed = false
                 )
             }
+        }
+
+        if (shouldSearch) {
+            submitSearch(trimmed)
         }
     }
 
@@ -5421,6 +5433,7 @@ class ZuneViewModel @Inject constructor(
                         triggerSecondarySearchCallback = null
                         _uiState.update {
                             it.copy(
+                                lastSubmittedSearchQuery = "",
                                 isSearching = false,
                                 isLoadingSecondarySearch = false,
                                 searchFailed = false,
@@ -5512,6 +5525,7 @@ class ZuneViewModel @Inject constructor(
         if (offlineOnly) {
             _uiState.update { state ->
                 state.copy(
+                    lastSubmittedSearchQuery = query,
                     isSearching = false,
                     isLoadingSecondarySearch = false,
                     searchFailed = false,
@@ -5529,6 +5543,7 @@ class ZuneViewModel @Inject constructor(
         // Los resultados locales permanecen estrictamente en searchLocalResults, nunca como Resultado principal.
         _uiState.update { state ->
             state.copy(
+                lastSubmittedSearchQuery = query,
                 isSearching = true,
                 isLoadingSecondarySearch = true,
                 searchFailed = false,
