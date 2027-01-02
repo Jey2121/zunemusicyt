@@ -220,6 +220,11 @@
     <string name="now_playing_queue_title">Cola de reproducción</string>
     <string name="now_playing_queue_subtitle">%1$d pistas en cola</string>
     <string name="now_playing_queue_empty">No hay pistas en la cola.</string>
+    <string name="skin_nv_queue_title">Fila de reproducción</string>
+    <string name="skin_nv_queue_playing_from_prefix">Reproduciendo </string>
+    <string name="skin_nv_queue_shuffle_active_banner">Reproduciendo en modo aleatorio</string>
+    <string name="skin_nv_queue_shuffle_button">Modo aleatorio</string>
+    <string name="skin_nv_queue_drag_handle">Reordenar %1$s</string>
     <string name="now_playing_output_title">Salida de audio</string>
     <string name="now_playing_output_subtitle">Dispositivos locales, Bluetooth y Chromecast en tiempo real</string>
     <string name="now_playing_output_active">Activo</string>
@@ -388,6 +393,20 @@
     <string name="skin_nv_library_delete_confirm">Eliminar</string>
     <string name="skin_nv_library_pill_all">Tu biblioteca</string>
     <string name="skin_nv_library_pill_offline">Descargas y local</string>
+    <string name="skin_nv_podcasts_filter_for_you">Para ti</string>
+    <string name="skin_nv_podcasts_filter_episodes">Episodios</string>
+    <string name="skin_nv_podcasts_filter_shows">Tus programas</string>
+    <string name="skin_nv_podcasts_featured_eyebrow">Episodio para ti</string>
+    <string name="skin_nv_podcasts_continue_eyebrow">Continuar escuchando</string>
+    <string name="skin_nv_podcasts_more_continue">Seguir escuchando</string>
+    <string name="skin_nv_podcasts_my_shows">Tus programas</string>
+    <string name="skin_nv_podcasts_play_episode">Reproducir episodio</string>
+    <string name="skin_nv_podcasts_playing">Reproduciendo</string>
+    <string name="skin_nv_podcasts_resume_episode">Continuar episodio</string>
+    <string name="skin_nv_podcasts_remaining">Quedan %1$s</string>
+    <string name="skin_nv_podcasts_follow_show">Seguir programa %1$s</string>
+    <string name="skin_nv_podcasts_unfollow_show">Siguiendo a %1$s</string>
+    <string name="skin_nv_podcasts_more_in_section">Más en %1$s</string>
 
     <string name="settings_section_appearance">Apariencia</string>
     <string name="settings_accent_title">Color de acento</string>

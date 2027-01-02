@@ -208,6 +208,7 @@ fun HomeScreen(
     onResumePodcastProgress: (com.example.domain.model.PodcastEpisodeProgress) -> Unit = {},
     onRemovePodcastProgress: (String) -> Unit = {},
     onOpenPodcastShow: (com.example.domain.model.PodcastShow) -> Unit = {},
+    onToggleFollowPodcastShow: (com.example.domain.model.PodcastShow) -> Unit = {},
     onPlayPodcastEpisode: (com.example.domain.model.PodcastEpisode, List<com.example.domain.model.PodcastEpisode>) -> Unit = { _, _ -> },
     isObscuredByPlayer: Boolean = false,
     modifier: Modifier = Modifier
@@ -355,6 +356,7 @@ fun HomeScreen(
                 onResumePodcastProgress = onResumePodcastProgress,
                 onRemovePodcastProgress = onRemovePodcastProgress,
                 onOpenPodcastShow = onOpenPodcastShow,
+                onToggleFollowPodcastShow = onToggleFollowPodcastShow,
                 onPlayPodcastEpisode = onPlayPodcastEpisode,
                 onOpenCreatePlaylist = { showCreatePlaylistSheet = true },
                 onImportPlaylist = onImportPlaylist,

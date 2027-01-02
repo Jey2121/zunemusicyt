@@ -37,6 +37,7 @@ import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.ExtractorsFactory
@@ -3311,6 +3312,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 .add(SessionCommand(COMMAND_SET_AUDIO_OUTPUT_DEVICE, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_UPDATE_TRACK_METADATA, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SET_PLAYBACK_SPEED, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SET_SHUFFLE_ORDER, Bundle.EMPTY))
                 .build()
 
             val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
@@ -3420,6 +3422,21 @@ class ZunePlaybackService : MediaLibraryService() {
                     val requestedSpeed = args.getFloat(EXTRA_PLAYBACK_SPEED, 1.0f)
                         .coerceIn(1.0f, 2.0f)
                     player.setPlaybackParameters(PlaybackParameters(requestedSpeed))
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                COMMAND_SET_SHUFFLE_ORDER -> {
+                    val order = args.getIntArray(EXTRA_SHUFFLE_ORDER)
+                    val local = exoPlayer
+                    if (local != null && order != null) {
+                        val count = local.mediaItemCount
+                        val isValidPermutation = order.size == count &&
+                            order.all { it in 0 until count } &&
+                            order.distinct().size == count
+                        if (isValidPermutation) {
+                            local.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order, 0L))
+                        }
+                    }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 
@@ -6569,6 +6586,8 @@ class ZunePlaybackService : MediaLibraryService() {
         const val COMMAND_SET_AUDIO_OUTPUT_DEVICE = "com.example.zune.COMMAND_SET_AUDIO_OUTPUT_DEVICE"
         const val COMMAND_UPDATE_TRACK_METADATA = "com.example.zune.COMMAND_UPDATE_TRACK_METADATA"
         const val COMMAND_SET_PLAYBACK_SPEED = "com.example.zune.COMMAND_SET_PLAYBACK_SPEED"
+        const val COMMAND_SET_SHUFFLE_ORDER = "com.example.zune.COMMAND_SET_SHUFFLE_ORDER"
+        const val EXTRA_SHUFFLE_ORDER = "zune_shuffle_order"
         const val EXTRA_PLAYBACK_SPEED = "zune_playback_speed"
         const val EXTRA_META_TRACK_ID = "zune_meta_track_id"
         const val EXTRA_META_TITLE = "zune_meta_title"

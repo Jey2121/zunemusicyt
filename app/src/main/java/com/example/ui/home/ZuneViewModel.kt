@@ -225,7 +225,8 @@ data class PlaybackUiState(
     val playbackContextType: String? = null,
     val playbackContextId: String? = null,
     val playbackContextTitle: String? = null,
-    val playbackSpeed: Float = 1.0f
+    val playbackSpeed: Float = 1.0f,
+    val shuffledOrderIndices: List<Int> = emptyList()
 ) {
     val progress: Float
         get() = if (durationMs > 0L) {
@@ -3966,6 +3967,10 @@ class ZuneViewModel @Inject constructor(
 
     fun removeFromQueue(index: Int) {
         playerController.removeFromQueue(index)
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int, toShufflePosition: Int? = null) {
+        playerController.moveQueueItem(fromIndex, toIndex, toShufflePosition)
     }
 
     fun enqueueTrack(track: Track) {

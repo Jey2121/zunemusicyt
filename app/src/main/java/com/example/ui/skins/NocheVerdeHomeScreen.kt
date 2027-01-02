@@ -47,6 +47,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,7 +89,6 @@ import com.example.ui.home.isIndividualRecentTrack
 import com.example.ui.home.localTabItems
 import com.example.ui.home.momentsTabItems
 import com.example.ui.podcasts.PodcastsHomeUiState
-import com.example.ui.podcasts.podcastsHomeTabItems
 import com.example.ui.theme.ZuneBodyFontFamily
 import java.util.Locale
 
@@ -166,6 +166,7 @@ internal fun NocheVerdeHomeBody(
     onResumePodcastProgress: (PodcastEpisodeProgress) -> Unit,
     onRemovePodcastProgress: (String) -> Unit,
     onOpenPodcastShow: (PodcastShow) -> Unit,
+    onToggleFollowPodcastShow: (PodcastShow) -> Unit,
     onPlayPodcastEpisode: (PodcastEpisode, List<PodcastEpisode>) -> Unit,
     onOpenCreatePlaylist: () -> Unit,
     onImportPlaylist: (rawUrl: String, onResult: (Boolean, String) -> Unit) -> Unit,
@@ -181,6 +182,11 @@ internal fun NocheVerdeHomeBody(
     val isLibraryMode = activeTab == HomeTab.PLAYLISTS || activeTab == HomeTab.LOCAL
     val activeTrackId = uiState.playback.currentTrack?.id
     val isPlaying = uiState.playback.isPlaying
+    var selectedPodcastFilterKey by rememberSaveable { mutableStateOf(NV_PODCAST_FILTER_FOR_YOU) }
+    val derivedPodcastsState = rememberNocheVerdePodcastsDerivedState(
+        state = podcastsState,
+        selectedFilterKey = selectedPodcastFilterKey
+    )
 
     // 2. Cuadrícula 2x4 de accesos recientes reales
     val quickAccessTracks = remember(
@@ -451,13 +457,16 @@ internal fun NocheVerdeHomeBody(
                 }
 
                 HomeTab.PODCASTS -> {
-                    podcastsHomeTabItems(
+                    nocheVerdePodcastsHomeTabItems(
                         state = podcastsState,
+                        derived = derivedPodcastsState,
                         activeTrackId = activeTrackId,
                         isPlaying = isPlaying,
+                        onSelectFilter = { selectedPodcastFilterKey = it },
                         onResumeProgress = onResumePodcastProgress,
                         onRemoveProgress = onRemovePodcastProgress,
                         onOpenShow = onOpenPodcastShow,
+                        onToggleFollowShow = onToggleFollowPodcastShow,
                         onPlayEpisode = onPlayPodcastEpisode,
                         onRetrySuggestions = { onEnsurePodcastsLoaded(true) }
                     )

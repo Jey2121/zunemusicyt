@@ -588,13 +588,133 @@ class ZunePlayerController @Inject constructor(
         _playbackState.update { current ->
             val nextQueue = current.queue.toMutableList().apply { removeAt(index) }
             val nextIndex = if (index < current.currentIndex) current.currentIndex - 1 else current.currentIndex
-            current.copy(queue = nextQueue, currentIndex = nextIndex)
+            val nextShuffleOrder = current.shuffledOrderIndices
+                .filter { it != index }
+                .map { oldIdx -> if (oldIdx > index) oldIdx - 1 else oldIdx }
+            current.copy(
+                queue = nextQueue,
+                currentIndex = nextIndex,
+                shuffledOrderIndices = if (current.isShuffleEnabled) nextShuffleOrder else emptyList()
+            )
         }
         runWhenConnected { controller ->
             if (index in 0 until controller.mediaItemCount && index != controller.currentMediaItemIndex) {
                 controller.removeMediaItem(index)
             }
         }
+    }
+
+    /**
+     * Reordena un elemento de la cola sin reiniciar la pista actual y respetando
+     * el orden real de reproducción tanto lineal como en modo aleatorio.
+     *
+     * @param fromIndex índice real del elemento en `queue` / `MediaController`.
+     * @param toIndex índice real destino en `queue` / `MediaController` (para `moveMediaItem`).
+     * @param toShufflePosition posición destino opcional dentro de `shuffledOrderIndices`
+     *        cuando el modo aleatorio está activo (evita ambigüedad cuando el orden lineal y
+     *        el aleatorio van en sentidos opuestos).
+     */
+    fun moveQueueItem(fromIndex: Int, toIndex: Int, toShufflePosition: Int? = null) {
+        val state = _playbackState.value
+        val count = state.queue.size
+        if (count <= 1) return
+        if (fromIndex !in state.queue.indices || toIndex !in state.queue.indices) return
+        if (fromIndex == state.currentIndex) return
+
+        val isShuffled = state.isShuffleEnabled
+        var computedRemappedShuffleOrder: IntArray? = null
+
+        if (isShuffled) {
+            val baseOrder = state.shuffledOrderIndices.takeIf { it.size == count }
+                ?: List(count) { it }
+            val fromPos = baseOrder.indexOf(fromIndex)
+            val toPos = (toShufflePosition ?: baseOrder.indexOf(toIndex)).coerceIn(0, count - 1)
+            if (fromPos != -1 && fromPos != toPos) {
+                val reorderedOldIndices = baseOrder.toMutableList().apply {
+                    val movedIdx = removeAt(fromPos)
+                    add(toPos, movedIdx)
+                }
+                computedRemappedShuffleOrder = reorderedOldIndices.map { oldIdx ->
+                    remapIndexAfterMove(oldIdx, fromIndex, toIndex)
+                }.toIntArray()
+            } else if (fromIndex == toIndex) {
+                return
+            }
+        } else if (fromIndex == toIndex) {
+            return
+        }
+
+        val pendingShuffleOrder = computedRemappedShuffleOrder
+        _playbackState.update { current ->
+            if (fromIndex !in current.queue.indices || toIndex !in current.queue.indices) return@update current
+            val nextQueue = current.queue.toMutableList().apply {
+                val moved = removeAt(fromIndex)
+                add(toIndex.coerceIn(0, size), moved)
+            }
+            val nextCurrentIndex = remapIndexAfterMove(current.currentIndex, fromIndex, toIndex)
+            current.copy(
+                queue = nextQueue,
+                currentIndex = nextCurrentIndex,
+                shuffledOrderIndices = if (current.isShuffleEnabled && pendingShuffleOrder != null) {
+                    pendingShuffleOrder.toList()
+                } else {
+                    current.shuffledOrderIndices
+                }
+            )
+        }
+
+        runWhenConnected { controller ->
+            val mediaCount = controller.mediaItemCount
+            if (fromIndex in 0 until mediaCount && toIndex in 0 until mediaCount) {
+                if (fromIndex != toIndex) {
+                    controller.moveMediaItem(fromIndex, toIndex)
+                }
+                if (controller.shuffleModeEnabled && pendingShuffleOrder != null && pendingShuffleOrder.size == mediaCount) {
+                    val args = Bundle().apply {
+                        putIntArray(ZunePlaybackService.EXTRA_SHUFFLE_ORDER, pendingShuffleOrder)
+                    }
+                    controller.sendCustomCommand(
+                        SessionCommand(ZunePlaybackService.COMMAND_SET_SHUFFLE_ORDER, Bundle.EMPTY),
+                        args
+                    )
+                }
+            }
+        }
+    }
+
+    private fun remapIndexAfterMove(idx: Int, from: Int, to: Int): Int = when {
+        from == to -> idx
+        idx == from -> to
+        from < to && idx in (from + 1)..to -> idx - 1
+        from > to && idx in to until from -> idx + 1
+        else -> idx
+    }
+
+    private fun extractRealShuffleOrder(controller: MediaController): List<Int> {
+        val count = controller.mediaItemCount
+        if (count <= 0 || !controller.shuffleModeEnabled) return emptyList()
+        val timeline = controller.currentTimeline
+        if (timeline.isEmpty || timeline.windowCount != count) {
+            return List(count) { it }
+        }
+        val order = ArrayList<Int>(count)
+        val visited = BooleanArray(count)
+        var cursor = timeline.getFirstWindowIndex(/* shuffleModeEnabled = */ true)
+        while (cursor != C.INDEX_UNSET && cursor in 0 until count && !visited[cursor]) {
+            visited[cursor] = true
+            order.add(cursor)
+            cursor = timeline.getNextWindowIndex(
+                cursor,
+                Player.REPEAT_MODE_OFF,
+                /* shuffleModeEnabled = */ true
+            )
+        }
+        if (order.size < count) {
+            for (i in 0 until count) {
+                if (!visited[i]) order.add(i)
+            }
+        }
+        return order
     }
 
     fun updateTrackFavoriteState(trackId: String, isFavorite: Boolean) {
@@ -786,7 +906,18 @@ class ZunePlayerController @Inject constructor(
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
-            _playbackState.update { it.copy(isShuffleEnabled = shuffleModeEnabled) }
+            val controller = mediaController
+            val realOrder = if (shuffleModeEnabled && controller != null) {
+                extractRealShuffleOrder(controller)
+            } else {
+                emptyList()
+            }
+            _playbackState.update {
+                it.copy(
+                    isShuffleEnabled = shuffleModeEnabled,
+                    shuffledOrderIndices = realOrder
+                )
+            }
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
@@ -1071,7 +1202,12 @@ class ZunePlayerController @Inject constructor(
                 playbackContextId = ctxId,
                 playbackContextTitle = ctxTitle,
                 playbackError = preservedError,
-                playbackSpeed = controller.playbackParameters.speed.coerceIn(0.5f, 2.5f)
+                playbackSpeed = controller.playbackParameters.speed.coerceIn(0.5f, 2.5f),
+                shuffledOrderIndices = if (controller.shuffleModeEnabled) {
+                    if (keepPlannedQueueDuringLoad) state.shuffledOrderIndices else extractRealShuffleOrder(controller)
+                } else {
+                    emptyList()
+                }
             )
         }
     }

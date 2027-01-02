@@ -125,7 +125,6 @@ import com.example.ui.home.LyricsUiState
 import com.example.ui.home.PlaybackUiState
 import com.example.ui.home.ZuneRepeatMode
 import com.example.ui.nowplaying.AudioOutputSheet
-import com.example.ui.nowplaying.PlaybackQueueSheet
 import com.example.ui.nowplaying.ZuneSyncedLyricsPanel
 import com.example.ui.nowplaying.audioOutputCompactIconFor
 import com.example.ui.theme.LocalAnimationConfig
@@ -171,6 +170,7 @@ fun NocheVerdeNowPlayingScreen(
     onToggleFavorite: (String) -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
     onRemoveQueueIndex: (Int) -> Unit,
+    onMoveQueueItem: (fromIndex: Int, toIndex: Int, toShufflePosition: Int?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onRequestLyricsRefresh: (Boolean) -> Unit,
     onEnqueueTrack: (Track) -> Unit,
@@ -616,12 +616,18 @@ fun NocheVerdeNowPlayingScreen(
     }
 
     if (showQueueSheet) {
-        PlaybackQueueSheet(
+        NocheVerdeQueueSheet(
             queue = playback.queue,
             currentIndex = playback.currentIndex,
-            isPlaying = playback.isPlaying,
+            isPlaying = playback.playWhenReady,
+            isShuffleEnabled = playback.isShuffleEnabled,
+            contextTitle = playback.playbackContextTitle,
+            shuffledOrderIndices = playback.shuffledOrderIndices,
+            onTogglePlayPause = onTogglePlayPause,
+            onToggleShuffle = onToggleShuffle,
             onSelectIndex = onSelectQueueIndex,
             onRemoveIndex = onRemoveQueueIndex,
+            onMoveQueueItem = onMoveQueueItem,
             onDismiss = { showQueueSheet = false }
         )
     }

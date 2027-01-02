@@ -388,6 +388,7 @@ private fun ZuneAppRoot(
                                     launchSingleTop = true
                                 }
                             },
+                            onToggleFollowPodcastShow = podcastsViewModel::toggleFollowShow,
                             onPlayPodcastEpisode = podcastsViewModel::playEpisode
                         )
                         }
@@ -1295,6 +1296,7 @@ private fun ZuneNowPlayingHostOverlay(
                         onToggleFavorite = zuneViewModel::toggleFavorite,
                         onSelectQueueIndex = zuneViewModel::playFromQueue,
                         onRemoveQueueIndex = zuneViewModel::removeFromQueue,
+                        onMoveQueueItem = zuneViewModel::moveQueueItem,
                         onDismiss = {
                             if (sessionTracker.sessionId == activeSessionId) {
                                 onDismiss()
