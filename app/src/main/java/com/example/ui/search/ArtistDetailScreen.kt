@@ -1,5 +1,7 @@
 package com.example.ui.search
 
+import com.example.ui.skins.ZuneAdaptiveBottomBar
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -189,16 +191,14 @@ fun ArtistDetailScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            playback.currentTrack?.let { currentTrack ->
-                FloatingZuneMiniPlayer(
-                    track = currentTrack,
-                    playback = playback,
-                    swipeUpEnabled = swipeUpMiniPlayerEnabled,
-                    onOpenNowPlaying = onOpenNowPlaying,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext
-                )
-            }
+            ZuneAdaptiveBottomBar(
+                track = playback.currentTrack,
+                playback = playback,
+                swipeUpEnabled = swipeUpMiniPlayerEnabled,
+                onOpenNowPlaying = onOpenNowPlaying,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext
+            )
         }
     ) { innerPadding ->
         Box(

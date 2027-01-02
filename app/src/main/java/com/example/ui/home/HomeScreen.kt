@@ -1,5 +1,11 @@
 package com.example.ui.home
 
+import com.example.ui.skins.LocalZuneSkin
+import com.example.ui.skins.NocheVerdeHomeBody
+import com.example.ui.skins.NocheVerdePalette
+import com.example.ui.skins.ZuneAdaptiveBottomBar
+import com.example.ui.skins.ZuneSkin
+
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -129,6 +135,7 @@ import com.example.ui.collection.collectionTabItems
 import com.example.ui.collection.resolveDownloadedOfflinePlaylists
 import com.example.ui.components.LocalTrackOptionsOpener
 import com.example.ui.components.rememberZuneImageRequest
+import com.example.ui.podcasts.podcastsHomeTabItems
 import com.example.ui.theme.LocalAnimationConfig
 import com.example.ui.theme.LocalIsObscuredByPlayer
 import com.example.ui.theme.LocalNavAnimatedVisibilityScope
@@ -166,6 +173,10 @@ fun HomeScreen(
     onRemoveTrackFromPlaylist: (Long, String) -> Unit,
     onDeletePlaylist: (HybridPlaylist) -> Unit,
     onPlayPlaylist: (HybridPlaylist) -> Unit,
+    onEditPlaylist: (HybridPlaylist, String, String) -> Unit = { _, _, _ -> },
+    onImportPlaylist: (rawUrl: String, onResult: (Boolean, String) -> Unit) -> Unit = { _, onResult ->
+        onResult(false, "")
+    },
     onSelectLocalFilter: (LocalLibraryFilter) -> Unit,
     onRefreshLocalLibrary: () -> Unit,
     onDownloadTrackOffline: (Track) -> Unit,
@@ -190,7 +201,14 @@ fun HomeScreen(
     onOpenGlobalChartPlaylist: (MoodPlaylistItem) -> Unit = {},
     onRetryGlobalCharts: () -> Unit = {},
     onOpenCollectionCategory: (CollectionCategory) -> Unit = {},
+    onOpenAlbum: (ArtistAlbumItem) -> Unit = {},
     onDeletePlaylistDownloads: (playlistTitle: String, trackIds: List<String>) -> Unit = { _, _ -> },
+    podcastsState: com.example.ui.podcasts.PodcastsHomeUiState = com.example.ui.podcasts.PodcastsHomeUiState(),
+    onEnsurePodcastsLoaded: (Boolean) -> Unit = {},
+    onResumePodcastProgress: (com.example.domain.model.PodcastEpisodeProgress) -> Unit = {},
+    onRemovePodcastProgress: (String) -> Unit = {},
+    onOpenPodcastShow: (com.example.domain.model.PodcastShow) -> Unit = {},
+    onPlayPodcastEpisode: (com.example.domain.model.PodcastEpisode, List<com.example.domain.model.PodcastEpisode>) -> Unit = { _, _ -> },
     isObscuredByPlayer: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -205,7 +223,19 @@ fun HomeScreen(
         onClearStatusMessage()
     }
 
-    val activeTab = uiState.selectedTab
+    val activeTab = if (!uiState.isOnline && uiState.selectedTab == HomeTab.PODCASTS) {
+        HomeTab.LOCAL
+    } else {
+        uiState.selectedTab
+    }
+
+    LaunchedEffect(uiState.isOnline, uiState.selectedTab) {
+        if (!uiState.isOnline && uiState.selectedTab == HomeTab.PODCASTS) {
+            onSelectTab(HomeTab.LOCAL)
+        } else if (uiState.isOnline && uiState.selectedTab == HomeTab.PODCASTS) {
+            onEnsurePodcastsLoaded(false)
+        }
+    }
 
     val audioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -280,19 +310,60 @@ fun HomeScreen(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            uiState.playback.currentTrack?.let { activeTrack ->
-                FloatingZuneMiniPlayer(
-                    track = activeTrack,
-                    playback = uiState.playback,
-                    swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
-                    onOpenNowPlaying = onOpenNowPlaying,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext
-                )
-            }
+            ZuneAdaptiveBottomBar(
+                track = uiState.playback.currentTrack,
+                playback = uiState.playback,
+                swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
+                onOpenNowPlaying = onOpenNowPlaying,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext
+            )
         }
     ) { innerPadding ->
-        val homeListState = rememberLazyListState()
+        if (LocalZuneSkin.current == ZuneSkin.NOCHE_VERDE) {
+            NocheVerdeHomeBody(
+                uiState = uiState,
+                activeTab = activeTab,
+                preferences = preferences,
+                collectionOverview = collectionOverview,
+                downloadedOfflinePlaylists = downloadedOfflinePlaylists,
+                localEntriesQueue = localEntriesQueue,
+                podcastsState = podcastsState,
+                bottomPadding = innerPadding,
+                onSelectTab = onSelectTab,
+                onPlayTrack = onPlayTrack,
+                onEnqueueTrack = onEnqueueTrack,
+                onToggleFavorite = onToggleFavorite,
+                onRequestAddToPlaylist = { track -> pendingTrackForPlaylist = track },
+                onDeleteDownloadedTrack = onDeleteDownloadedTrack,
+                onOpenDownloadedPlaylist = { playlist ->
+                    selectedLocalPlaylistKey = playlist.sourceBrowseId ?: playlist.id.toString()
+                },
+                onPlayDownloadedPlaylist = onPlayPlaylist,
+                onSelectLocalFilter = onSelectLocalFilter,
+                onRefreshLocalLibrary = onRefreshLocalLibrary,
+                onRequestAudioPermission = { permissionLauncher.launch(audioPermission) },
+                onArtistClick = onArtistClick,
+                onOpenAlbum = onOpenAlbum,
+                onMoodClick = onMoodClick,
+                onRetryMoodCategories = onRetryMoodCategories,
+                onOpenGlobalChartPlaylist = onOpenGlobalChartPlaylist,
+                onOpenCollectionCategory = onOpenCollectionCategory,
+                onOpenSearch = onOpenSearch,
+                onOpenSettings = onOpenSettings,
+                onEnsurePodcastsLoaded = onEnsurePodcastsLoaded,
+                onResumePodcastProgress = onResumePodcastProgress,
+                onRemovePodcastProgress = onRemovePodcastProgress,
+                onOpenPodcastShow = onOpenPodcastShow,
+                onPlayPodcastEpisode = onPlayPodcastEpisode,
+                onOpenCreatePlaylist = { showCreatePlaylistSheet = true },
+                onImportPlaylist = onImportPlaylist,
+                onEditPlaylist = onEditPlaylist,
+                onDeletePlaylist = onDeletePlaylist,
+                onPlayPlaylist = onPlayPlaylist
+            )
+        } else {
+            val homeListState = rememberLazyListState()
         val isHeroVisible by remember {
             derivedStateOf { homeListState.firstVisibleItemIndex == 0 }
         }
@@ -325,6 +396,7 @@ fun HomeScreen(
                         tabChipsOverlay = {
                             HomeTabChipsRow(
                                 selectedTab = activeTab,
+                                isOnline = uiState.isOnline,
                                 onSelectTab = onSelectTab
                             )
                         }
@@ -487,6 +559,19 @@ fun HomeScreen(
                         )
                     }
 
+                    HomeTab.PODCASTS -> {
+                        podcastsHomeTabItems(
+                            state = podcastsState,
+                            activeTrackId = uiState.playback.currentTrack?.id,
+                            isPlaying = uiState.playback.isPlaying,
+                            onResumeProgress = onResumePodcastProgress,
+                            onRemoveProgress = onRemovePodcastProgress,
+                            onOpenShow = onOpenPodcastShow,
+                            onPlayEpisode = onPlayPodcastEpisode,
+                            onRetrySuggestions = { onEnsurePodcastsLoaded(true) }
+                        )
+                    }
+
                     HomeTab.PLAYLISTS -> {
                         collectionTabItems(
                             overview = collectionOverview,
@@ -522,6 +607,7 @@ fun HomeScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -589,6 +675,7 @@ private fun EditorialCoverWallHeader() {
 @Composable
 private fun HomeTabChipsRow(
     selectedTab: HomeTab,
+    isOnline: Boolean,
     onSelectTab: (HomeTab) -> Unit
 ) {
     Row(
@@ -611,6 +698,14 @@ private fun HomeTabChipsRow(
             onClick = { onSelectTab(HomeTab.MOMENTOS) },
             testTag = "home_tab_momentos"
         )
+        if (isOnline) {
+            HomePillChip(
+                label = stringResource(R.string.home_tab_podcasts),
+                selected = selectedTab == HomeTab.PODCASTS,
+                onClick = { onSelectTab(HomeTab.PODCASTS) },
+                testTag = "home_tab_podcasts"
+            )
+        }
         HomePillChip(
             label = stringResource(R.string.home_tab_playlists),
             selected = selectedTab == HomeTab.PLAYLISTS,
@@ -634,15 +729,20 @@ private fun HomePillChip(
     testTag: String
 ) {
     val animConfig = LocalAnimationConfig.current
-    val activeFill = ZuneTheme.colors.accentColor.deepColor
-    val inactiveFill = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    val isNocheVerde = LocalZuneSkin.current == ZuneSkin.NOCHE_VERDE
+    val activeFill = if (isNocheVerde) NocheVerdePalette.Accent else ZuneTheme.colors.accentColor.deepColor
+    val inactiveFill = if (isNocheVerde) NocheVerdePalette.Pill else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
     val containerColor by animateColorAsState(
         targetValue = if (selected) activeFill else inactiveFill,
         animationSpec = animConfig.scaledTween(180),
         label = "home_pill_chip_bg"
     )
     val labelColor by animateColorAsState(
-        targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+        targetValue = if (selected) {
+            if (isNocheVerde) NocheVerdePalette.OnAccent else Color.White
+        } else {
+            if (isNocheVerde) NocheVerdePalette.OnBackground else MaterialTheme.colorScheme.onSurface
+        },
         animationSpec = animConfig.scaledTween(180),
         label = "home_pill_chip_label"
     )
@@ -669,13 +769,15 @@ private fun HomePillChip(
                 fontFamily = ZuneBodyFontFamily,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 fontSize = 13.sp,
-                color = labelColor
+                color = labelColor,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
 }
 
-private fun isIndividualRecentTrack(track: Track): Boolean {
+internal fun isIndividualRecentTrack(track: Track): Boolean {
     val titleClean = track.title.trim()
     if (titleClean.isEmpty()) return false
     val normalizedTitle = titleClean.lowercase()

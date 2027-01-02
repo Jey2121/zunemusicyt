@@ -200,9 +200,10 @@ class ZunePlayerController @Inject constructor(
      * En reproducción estándar (no Cast), envía y reproduce primero únicamente la canción elegida
      * y después inserta las anteriores y posteriores conservando orden e índice.
      */
-    fun playTrack(track: Track, queue: List<Track>) {
+    fun playTrack(track: Track, queue: List<Track>, startPositionMs: Long = 0L) {
         val effectiveQueue = queue.ifEmpty { listOf(track) }
         val startIndex = effectiveQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        val safeStartPositionMs = startPositionMs.coerceAtLeast(0L)
         val generation = queueLoadCounter.incrementAndGet()
         activeQueueLoadGeneration = generation
 
@@ -235,11 +236,13 @@ class ZunePlayerController @Inject constructor(
                 isPlaying = false,
                 playWhenReady = true,
                 isBuffering = true,
-                positionMs = 0L,
+                positionMs = safeStartPositionMs,
                 durationMs = track.durationMs,
-                playbackError = null
+                playbackError = null,
+                playbackSpeed = if (track.isPodcastEpisode) state.playbackSpeed else 1.0f
             )
         }
+        _playbackPositionMs.value = safeStartPositionMs
         startBufferingWatchdog(track.id)
 
         val isRemoteCast = _playbackState.value.isRemotePlayback ||
@@ -254,7 +257,7 @@ class ZunePlayerController @Inject constructor(
                 if (!isActive || generation != activeQueueLoadGeneration) return@launch
                 runWhenConnected { controller ->
                     if (generation != activeQueueLoadGeneration) return@runWhenConnected
-                    controller.setMediaItems(mediaItems, startIndex, 0L)
+                    controller.setMediaItems(mediaItems, startIndex, safeStartPositionMs)
                     controller.prepare()
                     controller.play()
                 }
@@ -284,7 +287,7 @@ class ZunePlayerController @Inject constructor(
                     // Prioridad: despacha primero solo la pista elegida en el hilo principal
                     runWhenConnected { controller ->
                         if (generation != activeQueueLoadGeneration) return@runWhenConnected
-                        controller.setMediaItems(listOf(anchorItem), 0, 0L)
+                        controller.setMediaItems(listOf(anchorItem), 0, safeStartPositionMs)
                         controller.prepare()
                         controller.play()
                     }
@@ -474,6 +477,26 @@ class ZunePlayerController @Inject constructor(
             if (controller.mediaItemCount > 0) {
                 controller.seekTo(clamped)
             }
+        }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val basePos = mediaController?.currentPosition?.coerceAtLeast(0L)
+            ?: _playbackPositionMs.value
+        seekTo(basePos + deltaMs)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(1.0f, 2.0f)
+        _playbackState.update { it.copy(playbackSpeed = clamped) }
+        runWhenConnected { controller ->
+            val args = Bundle().apply {
+                putFloat(ZunePlaybackService.EXTRA_PLAYBACK_SPEED, clamped)
+            }
+            controller.sendCustomCommand(
+                SessionCommand(ZunePlaybackService.COMMAND_SET_PLAYBACK_SPEED, Bundle.EMPTY),
+                args
+            )
         }
     }
 
@@ -1047,7 +1070,8 @@ class ZunePlayerController @Inject constructor(
                 playbackContextType = ctxType,
                 playbackContextId = ctxId,
                 playbackContextTitle = ctxTitle,
-                playbackError = preservedError
+                playbackError = preservedError,
+                playbackSpeed = controller.playbackParameters.speed.coerceIn(0.5f, 2.5f)
             )
         }
     }

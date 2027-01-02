@@ -5,6 +5,9 @@ import android.util.Log
 import com.example.data.local.preferences.AudioQualityPreset
 import com.example.data.local.preferences.YouTubeAuthCookies
 import com.example.domain.model.AudioFormat
+import com.example.domain.model.PodcastEpisode
+import com.example.domain.model.PodcastHomeSection
+import com.example.domain.model.PodcastShow
 import com.example.domain.model.ResolvedAudioStream
 import com.example.domain.model.Track
 import com.metrolist.innertubex.InnerTube
@@ -1435,6 +1438,181 @@ class InnerTubeXStreamEngine @Inject constructor(
     }
 
     /**
+     * Busca programas de podcast oficiales en YouTube Music (`WEB_REMIX`).
+     */
+    suspend fun searchPodcastShows(
+        query: String,
+        limit: Int = 18
+    ): Result<List<PodcastShow>> = withContext(Dispatchers.IO) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
+
+        try {
+            var lastError: Throwable? = null
+            suspend fun runPass(params: String?): List<PodcastShow> {
+                return try {
+                    executeRawSearchWithFallbackCancellable(cleanedQuery, params) { raw ->
+                        InnerTubePodcastParser.parsePodcastShowsSearch(raw, limit)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    lastError = lastError ?: err
+                    emptyList()
+                }
+            }
+
+            val shows = runPass(SEARCH_PARAMS_PODCASTS)
+                .ifEmpty { runPass(SEARCH_PARAMS_PODCASTS_ALT) }
+                .ifEmpty { runPass(null) }
+
+            if (shows.isEmpty() && lastError != null) {
+                Result.failure(lastError!!)
+            } else {
+                Result.success(shows.distinctBy { it.browseId }.take(limit))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
+    }
+
+    /**
+     * Busca episodios de podcast en YouTube Music (`WEB_REMIX`).
+     */
+    suspend fun searchPodcastEpisodes(
+        query: String,
+        limit: Int = 20
+    ): Result<List<PodcastEpisode>> = withContext(Dispatchers.IO) {
+        val cleanedQuery = query.trim()
+        if (cleanedQuery.isEmpty()) return@withContext Result.success(emptyList())
+
+        try {
+            var lastError: Throwable? = null
+            suspend fun runPass(params: String?): List<PodcastEpisode> {
+                return try {
+                    executeRawSearchWithFallbackCancellable(cleanedQuery, params) { raw ->
+                        InnerTubePodcastParser.parsePodcastEpisodesSearch(raw, limit)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    lastError = lastError ?: err
+                    emptyList()
+                }
+            }
+
+            val episodes = runPass(SEARCH_PARAMS_EPISODES)
+                .ifEmpty { runPass(SEARCH_PARAMS_EPISODES_ALT) }
+
+            if (episodes.isEmpty() && lastError != null) {
+                Result.failure(lastError!!)
+            } else {
+                Result.success(episodes.distinctBy { it.videoId }.take(limit))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
+    }
+
+    /**
+     * Obtiene sugerencias reales de podcasts desde `FEmusic_podcasts` de YouTube Music.
+     * Si el endpoint no devuelve secciones, retorna lista vacía sin fabricar datos.
+     */
+    suspend fun fetchPodcastHomeSections(): Result<List<PodcastHomeSection>> = withContext(Dispatchers.IO) {
+        try {
+            val loginAttempts = if (hasAuthenticatedSession()) listOf(true, false) else listOf(false)
+            var lastError: Throwable? = null
+            for (useAuth in loginAttempts) {
+                currentCoroutineContext().ensureActive()
+                val raw = try {
+                    executeWebRemixBrowse(
+                        browseId = BROWSE_PODCASTS,
+                        params = null,
+                        authenticated = useAuth
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    lastError = err
+                    null
+                }
+                if (!raw.isNullOrBlank()) {
+                    val sections = InnerTubePodcastParser.parsePodcastHomeSections(raw)
+                    if (sections.isNotEmpty()) {
+                        return@withContext Result.success(sections)
+                    }
+                }
+            }
+            if (lastError != null) {
+                Result.failure(lastError!!)
+            } else {
+                Result.success(emptyList())
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
+    }
+
+    /**
+     * Obtiene los metadatos y episodios de un programa de podcast desde YouTube Music.
+     */
+    suspend fun fetchPodcastShowDetail(
+        fallbackShow: PodcastShow
+    ): Result<Pair<PodcastShow, List<PodcastEpisode>>> = withContext(Dispatchers.IO) {
+        val rawBrowseId = fallbackShow.browseId.trim()
+        if (rawBrowseId.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("ID de podcast vacío"))
+        }
+        val loginAttempts = if (hasAuthenticatedSession()) listOf(true, false) else listOf(false)
+        val candidateIds = buildList {
+            add(rawBrowseId)
+            if (rawBrowseId.startsWith("VL")) add(rawBrowseId.removePrefix("VL"))
+        }.distinct()
+
+        try {
+            var lastError: Throwable? = null
+            for (browseId in candidateIds) {
+                for (useAuth in loginAttempts) {
+                    currentCoroutineContext().ensureActive()
+                    val raw = try {
+                        executeWebRemixBrowse(
+                            browseId = browseId,
+                            params = null,
+                            authenticated = useAuth
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        lastError = err
+                        null
+                    }
+                    if (!raw.isNullOrBlank()) {
+                        val detail = InnerTubePodcastParser.parsePodcastShowDetail(raw, fallbackShow)
+                        if (detail.second.isNotEmpty() || detail.first.description.isNotBlank()) {
+                            return@withContext Result.success(detail)
+                        }
+                    }
+                }
+            }
+            if (lastError != null) {
+                Result.failure(lastError!!)
+            } else {
+                Result.success(fallbackShow to emptyList())
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
+    }
+
+    /**
      * Obtiene playlists y álbumes en tendencia desde `FEmusic_charts` (con respaldo a `FEmusic_explore`).
      */
     suspend fun fetchChartPlaylistsAndAlbums(
@@ -2766,6 +2944,10 @@ class InnerTubeXStreamEngine @Inject constructor(
         private const val SEARCH_PARAMS_ARTISTS_ALT = "EgWKAQIgAQ=="
         private const val SEARCH_PARAMS_ALBUMS = "EgWKAQIYAWoKEAkQBRAKEAMQBA=="
         private const val SEARCH_PARAMS_ALBUMS_ALT = "EgWKAQIYAQ=="
+        private const val SEARCH_PARAMS_PODCASTS = "EgWKAQJQAWoKEAkQBRAKEAMQBA=="
+        private const val SEARCH_PARAMS_PODCASTS_ALT = "EgWKAQJQAQ=="
+        private const val SEARCH_PARAMS_EPISODES = "EgWKAQJIAWoKEAkQBRAKEAMQBA=="
+        private const val SEARCH_PARAMS_EPISODES_ALT = "EgWKAQJIAQ=="
         private const val WEB_REMIX_CLIENT_NAME = "WEB_REMIX"
         private const val WEB_REMIX_CLIENT_ID = "67"
         private const val WEB_REMIX_CLIENT_VERSION = "1.20250514.01.00"
@@ -2782,5 +2964,6 @@ class InnerTubeXStreamEngine @Inject constructor(
         private const val BROWSE_MOODS_AND_GENRES = "FEmusic_moods_and_genres"
         private const val BROWSE_EXPLORE = "FEmusic_explore"
         private const val BROWSE_CHARTS = "FEmusic_charts"
+        private const val BROWSE_PODCASTS = "FEmusic_podcasts"
     }
 }

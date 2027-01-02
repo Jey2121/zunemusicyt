@@ -68,16 +68,21 @@ internal fun SearchCategoryChipBar(
     songsCount: Int,
     playlistsCount: Int,
     artistsCount: Int,
+    podcastsCount: Int = 0,
     localCount: Int,
+    isOfflineMode: Boolean = false,
     onSelectFilter: (SearchSourceFilter) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chips = listOf(
-        Triple(SearchSourceFilter.SONGS, stringResource(R.string.search_filter_songs), songsCount),
-        Triple(SearchSourceFilter.PLAYLISTS, stringResource(R.string.search_filter_playlists), playlistsCount),
-        Triple(SearchSourceFilter.ARTISTS, stringResource(R.string.search_filter_artists), artistsCount),
-        Triple(SearchSourceFilter.LOCAL, stringResource(R.string.search_filter_local), localCount)
-    )
+    val chips = buildList {
+        add(Triple(SearchSourceFilter.SONGS, stringResource(R.string.search_filter_songs), songsCount))
+        add(Triple(SearchSourceFilter.PLAYLISTS, stringResource(R.string.search_filter_playlists), playlistsCount))
+        add(Triple(SearchSourceFilter.ARTISTS, stringResource(R.string.search_filter_artists), artistsCount))
+        if (!isOfflineMode) {
+            add(Triple(SearchSourceFilter.PODCASTS, stringResource(R.string.search_filter_podcasts), podcastsCount))
+        }
+        add(Triple(SearchSourceFilter.LOCAL, stringResource(R.string.search_filter_local), localCount))
+    }
 
     LazyRow(
         modifier = modifier.fillMaxWidth(),

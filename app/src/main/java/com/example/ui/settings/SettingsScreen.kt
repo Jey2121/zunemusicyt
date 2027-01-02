@@ -59,6 +59,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.example.diagnostics.ZuneDiagnosticLog
+import com.example.ui.skins.SkinSelectorContent
+import com.example.ui.skins.ZuneSkin
 import com.example.ui.theme.ZuneThemeMode
 import kotlinx.coroutines.delay
 
@@ -71,6 +73,7 @@ data class SettingsCallbacks(
         onResult(true, "")
     },
     val onSetOfflineMode: (Boolean) -> Unit,
+    val onSetSkin: (ZuneSkin) -> Unit = {},
     val onSetAccentColor: (ZuneAccentColor) -> Unit,
     val onSetThemeMode: (ZuneThemeMode) -> Unit,
     val onSetReactiveVisualizer: (Boolean) -> Unit,
@@ -195,10 +198,24 @@ fun SettingsScreen(
                     SettingsSectionDivider()
                 }
 
-                // 02 · APARIENCIA
-                item(key = "section_appearance", contentType = "settings_appearance_section") {
+                // 02 · SKINS
+                item(key = "section_skins", contentType = "settings_skins_section") {
                     SettingsSectionGroup(
                         number = "02",
+                        title = stringResource(R.string.settings_section_skins)
+                    ) {
+                        SkinSelectorContent(
+                            selectedSkin = preferences.skin,
+                            onSelectSkin = callbacks.onSetSkin
+                        )
+                    }
+                    SettingsSectionDivider()
+                }
+
+                // 03 · APARIENCIA
+                item(key = "section_appearance", contentType = "settings_appearance_section") {
+                    SettingsSectionGroup(
+                        number = "03",
                         title = stringResource(R.string.settings_section_appearance)
                     ) {
                         // Color de acento + 4 círculos con aro activo
@@ -267,10 +284,10 @@ fun SettingsScreen(
                     SettingsSectionDivider()
                 }
 
-                // 03 · REPRODUCCIÓN
+                // 04 · REPRODUCCIÓN
                 item(key = "section_playback", contentType = "settings_playback_section") {
                     SettingsSectionGroup(
-                        number = "03",
+                        number = "04",
                         title = stringResource(R.string.settings_section_playback)
                     ) {
                         // Fundido cruzado
@@ -384,10 +401,10 @@ fun SettingsScreen(
                     SettingsSectionDivider()
                 }
 
-                // 04 · DISEÑO DEL REPRODUCTOR
+                // 05 · DISEÑO DEL REPRODUCTOR
                 item(key = "section_player_layout", contentType = "settings_player_layout_section") {
                     SettingsSectionGroup(
-                        number = "04",
+                        number = "05",
                         title = stringResource(R.string.settings_section_layout)
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -477,10 +494,10 @@ fun SettingsScreen(
                     SettingsSectionDivider()
                 }
 
-                // 05 · GESTOS
+                // 06 · GESTOS
                 item(key = "section_gestures", contentType = "settings_gestures_section") {
                     SettingsSectionGroup(
-                        number = "05",
+                        number = "06",
                         title = stringResource(R.string.settings_section_gestures)
                     ) {
                         SettingsSwitchRow(
@@ -502,10 +519,10 @@ fun SettingsScreen(
                     SettingsSectionDivider()
                 }
 
-                // 06 · DIAGNÓSTICO
+                // 07 · DIAGNÓSTICO
                 item(key = "section_diagnostics", contentType = "settings_diagnostics_section") {
                     SettingsSectionGroup(
-                        number = "06",
+                        number = "07",
                         title = stringResource(R.string.settings_section_diagnostics)
                     ) {
                         SettingsDiagnosticsSection()

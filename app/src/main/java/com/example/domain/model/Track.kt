@@ -154,7 +154,10 @@ data class Track(
     val bitrateKbps: Int? = null,
     val sizeBytes: Long? = null,
     val dateAddedSeconds: Long = 0L,
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val isPodcastEpisode: Boolean = false,
+    val podcastShowId: String? = null,
+    val podcastShowTitle: String? = null
 ) {
     val isLocal: Boolean get() = source == TrackSource.LOCAL
     val isRemote: Boolean get() = source == TrackSource.YOUTUBE_MUSIC

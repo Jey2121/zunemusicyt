@@ -16,6 +16,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.skins.ZuneSkin
 import com.example.ui.theme.ZuneAccentColor
 import com.example.ui.theme.ZuneThemeMode
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -129,6 +130,7 @@ data class ZuneUserPreferences(
     val removedCollectionSongIds: Set<String> = emptySet(),
     val downloadedPlaylistGroups: List<DownloadedPlaylistGroupPreference> = emptyList(),
     // Personalización y apariencia
+    val skin: ZuneSkin = ZuneSkin.CLASSIC,
     val themeMode: ZuneThemeMode = ZuneThemeMode.AMOLED,
     val accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
     val initialHomeTab: String = "MUSIC",
@@ -331,6 +333,7 @@ class ZunePreferencesDataStore @Inject constructor(
             )
             val session = resolveDecryptedSession(prefs)
 
+            val skin = parseEnum(prefs[Keys.APP_SKIN], ZuneSkin.CLASSIC)
             val themeMode = parseEnum(prefs[Keys.THEME_MODE], ZuneThemeMode.AMOLED)
             val accentColor = parseEnum(prefs[Keys.ACCENT_COLOR], ZuneAccentColor.MAGENTA)
             val audioQuality = parseEnum(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.NORMAL)
@@ -360,6 +363,7 @@ class ZunePreferencesDataStore @Inject constructor(
                 removedCollectionRemotePlaylistKeys = prefs[Keys.REMOVED_COLLECTION_REMOTE_PLAYLIST_KEYS] ?: emptySet(),
                 removedCollectionSongIds = prefs[Keys.REMOVED_COLLECTION_SONG_IDS] ?: emptySet(),
                 downloadedPlaylistGroups = parsedDownloadedGroups,
+                skin = skin,
                 themeMode = themeMode,
                 accentColor = accentColor,
                 initialHomeTab = prefs[Keys.INITIAL_HOME_TAB].orEmpty().ifBlank { "MUSIC" },
@@ -516,6 +520,10 @@ class ZunePreferencesDataStore @Inject constructor(
             prefs[Keys.FAVORITE_GENRES] = cleanGenres
             prefs[Keys.ONBOARDING_COMPLETED] = true
         }
+    }
+
+    suspend fun setSkin(skin: ZuneSkin) {
+        dataStore.edit { it[Keys.APP_SKIN] = skin.name }
     }
 
     suspend fun setThemeMode(mode: ZuneThemeMode) {
@@ -893,6 +901,7 @@ class ZunePreferencesDataStore @Inject constructor(
         val DOWNLOADED_PLAYLIST_GROUPS_JSON = stringPreferencesKey("downloaded_playlist_groups_json")
         val CACHED_GLOBAL_HITS_JSON = stringPreferencesKey("cached_global_hits_json")
         val CACHED_GLOBAL_HITS_UPDATED_AT_MS = longPreferencesKey("cached_global_hits_updated_at_ms")
+        val APP_SKIN = stringPreferencesKey("app_skin")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val INITIAL_HOME_TAB = stringPreferencesKey("initial_home_tab")

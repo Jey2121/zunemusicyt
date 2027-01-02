@@ -1,5 +1,7 @@
 package com.example.ui.collection
 
+import com.example.ui.skins.ZuneAdaptiveBottomBar
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -463,16 +465,14 @@ fun CollectionDetailScreen(
         containerColor = backgroundColor,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            uiState.playback.currentTrack?.let { currentTrack ->
-                FloatingZuneMiniPlayer(
-                    track = currentTrack,
-                    playback = uiState.playback,
-                    swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
-                    onOpenNowPlaying = onOpenNowPlaying,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext
-                )
-            }
+            ZuneAdaptiveBottomBar(
+                track = uiState.playback.currentTrack,
+                playback = uiState.playback,
+                swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
+                onOpenNowPlaying = onOpenNowPlaying,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext
+            )
         }
     ) { innerPadding ->
         Box(

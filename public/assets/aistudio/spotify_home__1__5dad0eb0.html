@@ -1,0 +1,488 @@
+<!DOCTYPE html><html lang="es" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Spotify Home</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'spotify-green': '#1ED760',
+        'on-spotify-green': '#000000',
+        'player-amber': '#5E4312',
+        'on-player-amber': '#FFFFFF',
+        'cat-music': '#D81159',
+        'cat-podcasts': '#006450',
+        'cat-live': '#7B1FA2',
+        'cat-made-for-you': '#6A548A',
+        'cat-upcoming': '#146B53',
+        'cat-new-releases': '#557208',
+        'cat-afro': '#8D1B3D',
+        'cat-hiphop': '#3D6A80',
+        'cat-pop': '#355E75',
+        'cat-party': '#6B5288',
+        'on-cat': '#FFFFFF',
+        'light-primary': '#169C46',
+        'light-on-primary': '#212121',
+        'light-primary-container': '#C6FFC7',
+        'light-on-primary-container': '#003913',
+        'light-secondary': '#535353',
+        'light-on-secondary': '#FFFFFF',
+        'light-surface': '#F8F8F8',
+        'light-surface-dim': '#EAEAEA',
+        'light-surface-container-low': '#FFFFFF',
+        'light-surface-container': '#EFEFEF',
+        'light-surface-container-high': '#E2E2E2',
+        'light-on-surface': '#121212',
+        'light-on-surface-variant': '#535353',
+        'light-outline': '#727272',
+        'light-outline-variant': '#D4D4D4',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'dark-primary': '#1ED760',
+        'dark-on-primary': '#000000',
+        'dark-primary-container': '#169C46',
+        'dark-on-primary-container': '#212121',
+        'dark-secondary': '#B3B3B3',
+        'dark-on-secondary': '#121212',
+        'dark-surface': '#121212',
+        'dark-surface-dim': '#0A0A0A',
+        'dark-surface-container-low': '#181818',
+        'dark-surface-container': '#282828',
+        'dark-surface-container-high': '#3E3E3E',
+        'dark-on-surface': '#FFFFFF',
+        'dark-on-surface-variant': '#B3B3B3',
+        'dark-outline': '#535353',
+        'dark-outline-variant': '#2E2E2E',
+        'dark-error': '#F15E6C',
+        'dark-on-error': '#000000',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '6px',
+        'md': '8px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '28px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Red Hat Text"', 'sans-serif'],
+        'headline': ['"Red Hat Text"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Text:wght@700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-dark-surface text-dark-on-surface antialiased selection:bg-dark-primary selection:text-dark-on-primary">
+
+  <div class="min-h-[884px] w-full max-w-md mx-auto bg-dark-surface flex flex-col" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Top Filter Bar -->
+    <header class="sticky top-0 z-20 bg-dark-surface px-page-margin pt-gutter-lg pb-gutter-md">
+      <nav aria-label="Filtros de contenido" class="flex items-center gap-gutter-sm overflow-x-auto no-scrollbar">
+        <!-- COMPONENT: avatar-initial -->
+        <div role="img" aria-label="Perfil de usuario" class="w-8 h-8 rounded-full bg-player-amber text-on-player-amber flex items-center justify-center shrink-0">
+          <span class="font-headline text-title-md leading-none" data-design-text-token="title-md">J</span>
+        </div>
+
+        <!-- COMPONENT: chip-filter-selected -->
+        <button data-component-id="chip-filter-selected" data-component-type="chip" data-component-variant="filter" aria-pressed="true" type="button" class="filter-chip inline-flex items-center justify-center rounded-full bg-dark-primary text-dark-on-primary px-gutter-lg py-gutter-xs shrink-0 transition-colors duration-state-change ease-state-change">
+          <span class="font-label text-label-lg" data-design-text-token="label-lg">Music</span>
+        </button>
+
+        <!-- COMPONENT: chip-filter -->
+        <a href="../spotify-podcasts/SpotifyPodcasts.html" data-component-id="chip-filter" data-component-type="chip" data-component-variant="filter" class="filter-chip inline-flex items-center justify-center rounded-full bg-dark-surface-container text-dark-on-surface px-gutter-lg py-gutter-xs shrink-0 transition-colors duration-state-change ease-state-change hover:bg-dark-surface-container-high">
+          <span class="font-label text-label-lg" data-design-text-token="label-lg">Podcasts &amp; Shows</span>
+        </a>
+      </nav>
+    </header>
+
+    <main class="flex-1 flex flex-col gap-section px-page-margin pb-gutter-lg">
+
+      <!-- Quick-Access 2-Column Grid (Original Screenshot) -->
+      <section aria-label="Accesos rápidos" class="grid grid-cols-2 gap-gutter-sm">
+        <!-- COMPONENT: card-quick-access -->
+        <div role="button" tabindex="0" data-component-id="card-quick-access" data-component-type="card" data-component-variant="filled" class="flex items-center gap-gutter-sm rounded-sm bg-dark-surface-container hover:bg-dark-surface-container-high overflow-hidden transition-colors duration-state-change ease-state-change cursor-pointer">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrDRlRzY6710ACPjrPC-5hrmrcNY3NHb6PclhfZ5CyUPMy6qselKAz5OmdukEIHFKhWxwZHOGZYayt1GW2p3JLeW2Yyt5HsN4Hx-5-3_HCmmAC82v9a7M_T9zziHIUzqnHMglcdPcJVrYTlm_lUFHOcWwDP3zLtLxiTs3iqrH_S3buwMdaPS0TBH1OziMWhsWmewW-oDg123iu2z15pjSGSSYKwmCjht9a8BBKw7yE1RJGagrEiQtfqOgHY" alt="Flower Boy" class="w-14 h-14 object-cover shrink-0">
+          <div class="flex-1 min-w-0 flex items-center justify-between pr-gutter-sm py-gutter-xs gap-gutter-xs">
+            <span class="font-title text-title-sm text-dark-on-surface leading-tight" data-design-text-token="title-sm">Flower Boy</span>
+            <span class="material-symbols-outlined text-title-md text-dark-primary shrink-0" aria-hidden="true">graphic_eq</span>
+          </div>
+        </div>
+
+        <!-- COMPONENT: card-quick-access -->
+        <div role="button" tabindex="0" data-component-id="card-quick-access" data-component-type="card" data-component-variant="filled" class="flex items-center gap-gutter-sm rounded-sm bg-dark-surface-container hover:bg-dark-surface-container-high overflow-hidden transition-colors duration-state-change ease-state-change cursor-pointer">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrCqn8dIIc8fK5AKzsuixuIW9wnGWLdeOjxo5OStcfaOZ0HnKfp0UxEEANtEHgpUyUXlZn3FqljIokiGdZ0nc3Rb0lcQNDtvcbx9zsuZtbQEDem1T_0QoDLnTdZVuYesF8XmvW99YztaYhysUaViC_A7yTV-A47lwE_fmdtq4ntmYxS_ghCalqymd7ak2qUOzGKLFtTq4NCVLynPgTsOhSgpjxWC_1bdBq6bf82XGVyVDHEgF3aKsaci1Xa4" alt="Kaleidoscope Dream" class="w-14 h-14 object-cover shrink-0">
+          <div class="flex-1 min-w-0 pr-gutter-sm py-gutter-xs">
+            <span class="font-title text-title-sm text-dark-on-surface block leading-tight" data-design-text-token="title-sm">Kaleidoscope Dream</span>
+          </div>
+        </div>
+
+        <!-- COMPONENT: card-quick-access -->
+        <div role="button" tabindex="0" data-component-id="card-quick-access" data-component-type="card" data-component-variant="filled" class="flex items-center gap-gutter-sm rounded-sm bg-dark-surface-container hover:bg-dark-surface-container-high overflow-hidden transition-colors duration-state-change ease-state-change cursor-pointer">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrAGEvn9x05kSLaUSmdfLbChUnzK7AXYqn_aMcnRya0538JKPqZfbqTq8xn2w4uS9kpEL-rrLeVNPL54PHmrb5MKgq15we-pU4ravqokYrLR7IsApQsJwVxEEAS2oPWGYHu9MJsblPZ7fdfS65oUieEglJ8BWiUr8_F4R9EbWDENlq7WO_al5g9YxEcrxAJJ6-nldNDnY3bqbKCcYRES-FZuwz12fYms4ll3YwdMpjAiVeak" alt="Ctrl" class="w-14 h-14 object-cover shrink-0">
+          <div class="flex-1 min-w-0 pr-gutter-sm py-gutter-xs">
+            <span class="font-title text-title-sm text-dark-on-surface block leading-tight" data-design-text-token="title-sm">Ctrl</span>
+          </div>
+        </div>
+
+        <!-- COMPONENT: card-quick-access -->
+        <div role="button" tabindex="0" data-component-id="card-quick-access" data-component-type="card" data-component-variant="filled" class="flex items-center gap-gutter-sm rounded-sm bg-dark-surface-container hover:bg-dark-surface-container-high overflow-hidden transition-colors duration-state-change ease-state-change cursor-pointer">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrCvWbKXzX7uLV5x-O7dk0aPXjOEunIGs4B4Cp53YuFuX2S9BhnzjUgfBY_d-fubMgBNRbMbRw1WxgwpVKBRKKswreWuVtLxYjpgp4QCIdaXSmyzU0QYXGx1UEBfUP7w5-N4MzV5HuiU23eg1NGFxJ19X8yJvvwkLyX-qrloec59ZVr1UCjFoxne9frcgiZCPSD1gVh66r1cHOqd8tM7kQsjjOtv5kqlPDukfPTAbzv3b4yat6A" alt="NewJeans 2nd EP Get Up" class="w-14 h-14 object-cover shrink-0">
+          <div class="flex-1 min-w-0 pr-gutter-sm py-gutter-xs">
+            <span class="font-title text-title-sm text-dark-on-surface block leading-tight" data-design-text-token="title-sm">NewJeans 2nd EP &#39;Get Up&#39;</span>
+          </div>
+        </div>
+
+        <!-- COMPONENT: card-quick-access -->
+        <div role="button" tabindex="0" data-component-id="card-quick-access" data-component-type="card" data-component-variant="filled" class="flex items-center gap-gutter-sm rounded-sm bg-dark-surface-container hover:bg-dark-surface-container-high overflow-hidden transition-colors duration-state-change ease-state-change cursor-pointer">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrB7DTIkn3mchh273304Ya8xCdmrvray_YGRmt29JU9HgaOkSwuuYOfyNGjUIuFmjfj6Wv5hYghZYWHCpwH0rLApVJGeuCmsObced7VuZZgvjJF11A3DQT0o5YFK7oyWPQFNOPWXcDdwlHgZCeAfY8KvXl1rPl3Hkw64WS4ubH1gCVsZUS9F9-Z4phraSt-8JR3k-KN17VbUVEtaRfR_qozdWlKBNk4KQQom49e33-HxQD45tQ" alt="IGOR" class="w-14 h-14 object-cover shrink-0">
+          <div class="flex-1 min-w-0 pr-gutter-sm py-gutter-xs">
+            <span class="font-title text-title-sm text-dark-on-surface block leading-tight" data-design-text-token="title-sm">IGOR</span>
+          </div>
+        </div>
+
+        <!-- COMPONENT: card-quick-access -->
+        <div role="button" tabindex="0" data-component-id="card-quick-access" data-component-type="card" data-component-variant="filled" class="flex items-center gap-gutter-sm rounded-sm bg-dark-surface-container hover:bg-dark-surface-container-high overflow-hidden transition-colors duration-state-change ease-state-change cursor-pointer">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrCHRzcv57lqL2XOP0N6i1lZh9Oi3Xn7Yl83ymjhS1bYe6Vv_RV3a4nEYNZwQSWqjYzQ8WNSD4iAsfjMLuj4Imzzk182H4a395ZslTtvStKM295hpFdJBLFVTWW7Y4FYvdJM9eKdJ5bnib5Bx7UAokn1XtwsC8P6ib90ddP2ClroEHpV1I7xbsGy2cjT5GvS1i-mCe-AOKv6pK9-BA8vPrpOBtJgIuqEkArgW3ESCuBEAl6JJhLBrguKqnzEZ3kO" alt="channel ORANGE" class="w-14 h-14 object-cover shrink-0">
+          <div class="flex-1 min-w-0 pr-gutter-sm py-gutter-xs">
+            <span class="font-title text-title-sm text-dark-on-surface block leading-tight" data-design-text-token="title-sm">channel ORANGE</span>
+          </div>
+        </div>
+
+        <!-- COMPONENT: card-quick-access -->
+        <div role="button" tabindex="0" data-component-id="card-quick-access" data-component-type="card" data-component-variant="filled" class="flex items-center gap-gutter-sm rounded-sm bg-dark-surface-container hover:bg-dark-surface-container-high overflow-hidden transition-colors duration-state-change ease-state-change cursor-pointer">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrA36XFRdiOs8gkVLte8BMRyCXBfdHy_V5rbf_fBNuiUfn7bQjHe6xltGzYsDHwn9qPxyvfhhKSRKLXgzEUHM6f6TCY_D0VIM4XRk162wS5z8qobsSSVzm2j9LMhqxSrXusl_94ozlWkkAzdvghmnVymFAk92DXbJLv4oa-JdcjaiaCY3uyY3xP6lEIYccv1DMMg9lbjpfNoNCFdVFqMYE6R9HLxHgAHMM3woo-r-8Q-NlZfHQ" alt="Chill Mix" class="w-14 h-14 object-cover shrink-0">
+          <div class="flex-1 min-w-0 pr-gutter-sm py-gutter-xs">
+            <span class="font-title text-title-sm text-dark-on-surface block leading-tight" data-design-text-token="title-sm">Chill Mix</span>
+          </div>
+        </div>
+
+        <!-- COMPONENT: card-quick-access -->
+        <div role="button" tabindex="0" data-component-id="card-quick-access" data-component-type="card" data-component-variant="filled" class="flex items-center gap-gutter-sm rounded-sm bg-dark-surface-container hover:bg-dark-surface-container-high overflow-hidden transition-colors duration-state-change ease-state-change cursor-pointer">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrDLRsxxkwvyg5SOWx7ORxF2gsJ_EIB8VwIe8byUj7XFc4HhfpBXJ3I5XAwXfGBkLPHB-MEi5yyCSzS0INKr_zBS2CJ5Jo-u-rPNRcc4v55dlczOq8ZEv9YR6jEfpNjaCkjZNZeW6YC6lRLy-jFBlO38inaeWFNnksnGFdfIFQWa4rhfflqSCst-E9MsJ7ic4kVZzfAHrjVvAb-TlVnDpzt25JdSg9_NRvHMiNla3uHK0mzGOnJ2z0-ymDzIqBoV" alt="i act like i dont care" class="w-14 h-14 object-cover shrink-0">
+          <div class="flex-1 min-w-0 pr-gutter-sm py-gutter-xs">
+            <span class="font-title text-title-sm text-dark-on-surface block leading-tight" data-design-text-token="title-sm">i act like i dont care...</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Original Section: Trending albums for you -->
+      <section class="flex flex-col gap-gutter-md">
+        <h2 class="font-headline text-headline-md text-dark-on-surface text-balance" data-design-text-token="headline-md">Albums Tendencia para ti</h2>
+        <div class="flex gap-gutter-md overflow-x-auto no-scrollbar -mx-page-margin px-page-margin">
+          <!-- COMPONENT: card-media -->
+          <article data-component-id="card-media" data-component-type="card" data-component-variant="interactive" class="flex flex-col gap-gutter-sm w-36 shrink-0 cursor-pointer">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrABSCudHr4fCO8KN_1UngGCABK3LWuotNmj_jBS625jKjWmOn_VjJ5CCPtTbthHdOUUk7WSJgj095eNFHxu98mgk8bLdcmk3PRqkUH9TIGHHxtr3ZmQ5cgNrYqoiIauC8MfzTIfgvg5nilZQAzSh4BnFx82IJq6BiW8m5ELGBR1TP5-HGelMcTsWiVI5IhfafmadGFZLH5a-v2Omm2dXVTG_AQjeJwugo5gbPGqT_J-jcDNaoKW-fo" alt="Red Moon In Venus" class="w-36 h-36 rounded-sm object-cover bg-dark-surface-container">
+            <div class="flex flex-col gap-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface leading-tight" data-design-text-token="title-md">Red Moon In Venus</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Album • Kali Uchis</p>
+            </div>
+          </article>
+
+          <!-- COMPONENT: card-media -->
+          <article data-component-id="card-media" data-component-type="card" data-component-variant="interactive" class="flex flex-col gap-gutter-sm w-36 shrink-0 cursor-pointer">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrCY7HrSuyzpa6Z7GgLVlH0pmke3fU5Hz3ufZpc8S2Pnt7ZX17B0X7XLKSpuw-ulHqjC34fm1QHDRlC-3Z-RD04mMIaF7hcFQOUZ19UE-cPnLv0rjbLh79sR4DT-GzUi-WEPxtSAf5aHbcAaL0MMMTojXpOsv8I2bwNF4Jhq2H0x44cZgP1HUiNpbmKE-3xv686YzyqUHnV6gOkGQkLTZQKKjC8nYvDmAah24oJAbGE_Gji_w7JI" alt="JAGUAR" class="w-36 h-36 rounded-sm object-cover bg-dark-surface-container">
+            <div class="flex flex-col gap-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface leading-tight" data-design-text-token="title-md">JAGUAR</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Album • Victoria Monét</p>
+            </div>
+          </article>
+
+          <!-- COMPONENT: card-media -->
+          <article data-component-id="card-media" data-component-type="card" data-component-variant="interactive" class="flex flex-col gap-gutter-sm w-36 shrink-0 cursor-pointer">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrAGEvn9x05kSLaUSmdfLbChUnzK7AXYqn_aMcnRya0538JKPqZfbqTq8xn2w4uS9kpEL-rrLeVNPL54PHmrb5MKgq15we-pU4ravqokYrLR7IsApQsJwVxEEAS2oPWGYHu9MJsblPZ7fdfS65oUieEglJ8BWiUr8_F4R9EbWDENlq7WO_al5g9YxEcrxAJJ6-nldNDnY3bqbKCcYRES-FZuwz12fYms4ll3YwdMpjAiVeak" alt="Camp" class="w-36 h-36 rounded-sm object-cover bg-dark-surface-container">
+            <div class="flex flex-col gap-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface leading-tight" data-design-text-token="title-md">Camp</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Album • Childish Gambino</p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- New Section 1: Más escuchados -->
+      <section class="flex flex-col gap-gutter-md">
+        <div class="flex items-baseline justify-between">
+          <h2 class="font-headline text-headline-md text-dark-on-surface text-balance" data-design-text-token="headline-md">Más escuchados</h2>
+          <span class="font-label text-label-sm text-dark-on-surface-variant" data-design-text-token="label-sm">Tu top reciente</span>
+        </div>
+        <div class="flex flex-col gap-gutter-sm">
+          <div class="flex items-center gap-gutter-md rounded-sm bg-dark-surface-container-low hover:bg-dark-surface-container p-gutter-sm transition-colors duration-state-change ease-state-change cursor-pointer">
+            <span class="font-title text-title-md text-dark-primary tabular-nums w-5 text-center shrink-0" data-design-text-token="title-md">1</span>
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrDRlRzY6710ACPjrPC-5hrmrcNY3NHb6PclhfZ5CyUPMy6qselKAz5OmdukEIHFKhWxwZHOGZYayt1GW2p3JLeW2Yyt5HsN4Hx-5-3_HCmmAC82v9a7M_T9zziHIUzqnHMglcdPcJVrYTlm_lUFHOcWwDP3zLtLxiTs3iqrH_S3buwMdaPS0TBH1OziMWhsWmewW-oDg123iu2z15pjSGSSYKwmCjht9a8BBKw7yE1RJGagrEiQtfqOgHY" alt="Boredom" class="w-12 h-12 rounded-sm object-cover shrink-0">
+            <div class="flex-1 min-w-0 flex flex-col gap-gutter-xs">
+              <span class="font-title text-title-md text-dark-on-surface leading-tight" data-design-text-token="title-md">Boredom</span>
+              <span class="font-body text-body-sm text-dark-on-surface-variant leading-tight tabular-nums" data-design-text-token="body-sm">Tyler, The Creator • 412M reprod.</span>
+            </div>
+            <!-- COMPONENT: button-icon -->
+            <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Opciones de Boredom" class="inline-flex items-center justify-center w-9 h-9 rounded-full text-dark-on-surface-variant hover:text-dark-on-surface transition-colors duration-state-change ease-state-change shrink-0">
+              <span class="material-symbols-outlined text-headline-md" aria-hidden="true">more_horiz</span>
+            </button>
+          </div>
+
+          <div class="flex items-center gap-gutter-md rounded-sm bg-dark-surface-container-low hover:bg-dark-surface-container p-gutter-sm transition-colors duration-state-change ease-state-change cursor-pointer">
+            <span class="font-title text-title-md text-dark-on-surface-variant tabular-nums w-5 text-center shrink-0" data-design-text-token="title-md">2</span>
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrAGEvn9x05kSLaUSmdfLbChUnzK7AXYqn_aMcnRya0538JKPqZfbqTq8xn2w4uS9kpEL-rrLeVNPL54PHmrb5MKgq15we-pU4ravqokYrLR7IsApQsJwVxEEAS2oPWGYHu9MJsblPZ7fdfS65oUieEglJ8BWiUr8_F4R9EbWDENlq7WO_al5g9YxEcrxAJJ6-nldNDnY3bqbKCcYRES-FZuwz12fYms4ll3YwdMpjAiVeak" alt="Kill Bill" class="w-12 h-12 rounded-sm object-cover shrink-0">
+            <div class="flex-1 min-w-0 flex flex-col gap-gutter-xs">
+              <span class="font-title text-title-md text-dark-on-surface leading-tight" data-design-text-token="title-md">Kill Bill</span>
+              <span class="font-body text-body-sm text-dark-on-surface-variant leading-tight tabular-nums" data-design-text-token="body-sm">SZA • 1.9B reprod.</span>
+            </div>
+            <!-- COMPONENT: button-icon -->
+            <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Opciones de Kill Bill" class="inline-flex items-center justify-center w-9 h-9 rounded-full text-dark-on-surface-variant hover:text-dark-on-surface transition-colors duration-state-change ease-state-change shrink-0">
+              <span class="material-symbols-outlined text-headline-md" aria-hidden="true">more_horiz</span>
+            </button>
+          </div>
+
+          <div class="flex items-center gap-gutter-md rounded-sm bg-dark-surface-container-low hover:bg-dark-surface-container p-gutter-sm transition-colors duration-state-change ease-state-change cursor-pointer">
+            <span class="font-title text-title-md text-dark-on-surface-variant tabular-nums w-5 text-center shrink-0" data-design-text-token="title-md">3</span>
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrABSCudHr4fCO8KN_1UngGCABK3LWuotNmj_jBS625jKjWmOn_VjJ5CCPtTbthHdOUUk7WSJgj095eNFHxu98mgk8bLdcmk3PRqkUH9TIGHHxtr3ZmQ5cgNrYqoiIauC8MfzTIfgvg5nilZQAzSh4BnFx82IJq6BiW8m5ELGBR1TP5-HGelMcTsWiVI5IhfafmadGFZLH5a-v2Omm2dXVTG_AQjeJwugo5gbPGqT_J-jcDNaoKW-fo" alt="Telepatía" class="w-12 h-12 rounded-sm object-cover shrink-0">
+            <div class="flex-1 min-w-0 flex flex-col gap-gutter-xs">
+              <span class="font-title text-title-md text-dark-on-surface leading-tight" data-design-text-token="title-md">Telepatía</span>
+              <span class="font-body text-body-sm text-dark-on-surface-variant leading-tight tabular-nums" data-design-text-token="body-sm">Kali Uchis • 1.4B reprod.</span>
+            </div>
+            <!-- COMPONENT: button-icon -->
+            <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Opciones de Telepatía" class="inline-flex items-center justify-center w-9 h-9 rounded-full text-dark-on-surface-variant hover:text-dark-on-surface transition-colors duration-state-change ease-state-change shrink-0">
+              <span class="material-symbols-outlined text-headline-md" aria-hidden="true">more_horiz</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- New Section 2: Artistas -->
+      <section class="flex flex-col gap-gutter-md">
+        <h2 class="font-headline text-headline-md text-dark-on-surface text-balance" data-design-text-token="headline-md">Artistas</h2>
+        <div class="flex gap-gutter-md overflow-x-auto no-scrollbar -mx-page-margin px-page-margin">
+          <article class="flex flex-col items-center gap-gutter-sm w-28 shrink-0 cursor-pointer">
+            <!-- COMPONENT: avatar-artist -->
+            <div data-component-id="avatar-artist" data-component-type="avatar" data-component-variant="image" role="img" aria-label="Kali Uchis" class="w-28 h-28 rounded-full bg-dark-surface-container-high overflow-hidden shrink-0">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrDDszV9tzG-iZjl6xIcA2iRSd9kt6VrJg6Taxu2DSA2ynhTqpb7-5lGRRVMeIbk_elMbFuYK8pWciT8tvDwnJ0R0vDzdjjBbpWOC5_-F2AUVwZuQS3Su1z6AVZVMBdISoOVfnabeyQ5FR02O-deik5FYU_NOr6k8vjOtQRJk7JTXOoaYgXPLdH_sWin6hUiLO45EsEhdQkGgguBBlmV1gvfHLdMKs3hEoIkUIlLI1_-jMES1Jk" alt="Kali Uchis" class="w-full h-full object-cover">
+            </div>
+            <div class="flex flex-col items-center text-center gap-gutter-xs">
+              <h3 class="font-title text-title-sm text-dark-on-surface leading-tight" data-design-text-token="title-sm">Kali Uchis</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Artista</p>
+            </div>
+          </article>
+
+          <article class="flex flex-col items-center gap-gutter-sm w-28 shrink-0 cursor-pointer">
+            <!-- COMPONENT: avatar-artist -->
+            <div data-component-id="avatar-artist" data-component-type="avatar" data-component-variant="image" role="img" aria-label="Tyler, The Creator" class="w-28 h-28 rounded-full bg-dark-surface-container-high overflow-hidden shrink-0">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrCkrpKzs5tUvgnNOjIJlHL8BfFdhh90oW0dWJB6wb5Yzuz2aWq-DmdJdKdjSVQ1WQey6RPEpQWMBp2gxGQTMLdHwSHmW-nU2YlOjByAx-cTXO5AEJVw5i2q_qFCoIdAQYrkkixu_vQucntQz0Y4e7Cu-PnzgwU4Vf-zwSRSujiKVF-5gEJLUK5zaByC3FoKeXUVKzOhiHb5V8e_e17AbCqaFXNCFsvAmqZz7zKaV3hAh4hC9dOZ" alt="Tyler, The Creator" class="w-full h-full object-cover">
+            </div>
+            <div class="flex flex-col items-center text-center gap-gutter-xs">
+              <h3 class="font-title text-title-sm text-dark-on-surface leading-tight" data-design-text-token="title-sm">Tyler, The Creator</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Artista</p>
+            </div>
+          </article>
+
+          <article class="flex flex-col items-center gap-gutter-sm w-28 shrink-0 cursor-pointer">
+            <!-- COMPONENT: avatar-artist -->
+            <div data-component-id="avatar-artist" data-component-type="avatar" data-component-variant="image" role="img" aria-label="SZA" class="w-28 h-28 rounded-full bg-dark-surface-container-high overflow-hidden shrink-0">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrA36XFRdiOs8gkVLte8BMRyCXBfdHy_V5rbf_fBNuiUfn7bQjHe6xltGzYsDHwn9qPxyvfhhKSRKLXgzEUHM6f6TCY_D0VIM4XRk162wS5z8qobsSSVzm2j9LMhqxSrXusl_94ozlWkkAzdvghmnVymFAk92DXbJLv4oa-JdcjaiaCY3uyY3xP6lEIYccv1DMMg9lbjpfNoNCFdVFqMYE6R9HLxHgAHMM3woo-r-8Q-NlZfHQ" alt="SZA" class="w-full h-full object-cover">
+            </div>
+            <div class="flex flex-col items-center text-center gap-gutter-xs">
+              <h3 class="font-title text-title-sm text-dark-on-surface leading-tight" data-design-text-token="title-sm">SZA</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Artista</p>
+            </div>
+          </article>
+
+          <article class="flex flex-col items-center gap-gutter-sm w-28 shrink-0 cursor-pointer">
+            <!-- COMPONENT: avatar-artist -->
+            <div data-component-id="avatar-artist" data-component-type="avatar" data-component-variant="image" role="img" aria-label="Bad Bunny" class="w-28 h-28 rounded-full bg-dark-surface-container-high overflow-hidden shrink-0">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrAvx2IUq4R_PI5Kxiwl1UY6GcfiU_CSkUwB8AovjQ5eBU5IE5uZzxxIAyJLB8LcW5E6a6vb4418_jnwziVuhJxvRmBJrmxdjVW0RnzeN15dqsYMGi1MR_nCxApLy7mx508ZMmArbpo15Y02crFD2GwkYBEj1EdlwQ-mdob1ioBqOpgoUwXWUUn3-pIPdMVRZ6IUM-TN-eO2TV1jnpcY4YvURjVqWMfRHZGoabnbuKu5A_A-Qj0" alt="Bad Bunny" class="w-full h-full object-cover">
+            </div>
+            <div class="flex flex-col items-center text-center gap-gutter-xs">
+              <h3 class="font-title text-title-sm text-dark-on-surface leading-tight" data-design-text-token="title-sm">Bad Bunny</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Artista</p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- New Section 3: Éxitos globales -->
+      <section class="flex flex-col gap-gutter-md">
+        <h2 class="font-headline text-headline-md text-dark-on-surface text-balance" data-design-text-token="headline-md">Éxitos globales</h2>
+        <div class="flex gap-gutter-md overflow-x-auto no-scrollbar -mx-page-margin px-page-margin">
+          <!-- COMPONENT: card-media -->
+          <article data-component-id="card-media" data-component-type="card" data-component-variant="interactive" class="flex flex-col gap-gutter-sm w-36 shrink-0 cursor-pointer">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrBAb1MWgglC28jlxcqBMF3DaRmPMjk7V5dfIaQrdVMjY1VjJ2FJAnwQ70D49pO95uBrZLLjs0HMWDjkVyTT1ittFYtgVqL3HsWae6qs0hUSaOdNFQWy8e6gezSDqm6R_Qv9VXjtvBTQ6SgNJ2yQ0v2SruGInkS0vM4gLK8_0IFCOy6uBzvgTvRrrZiw_wbPRQdygCk1Oz8MGzl4ZhWBklPaql_3mH_Jj9ExNEvQqbElfny422YxNQRQ6XQ" alt="Top 50: Global" class="w-36 h-36 rounded-sm object-cover bg-dark-surface-container">
+            <div class="flex flex-col gap-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface leading-tight" data-design-text-token="title-md">Top 50: Global</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Lista • Lo más sonado hoy</p>
+            </div>
+          </article>
+
+          <!-- COMPONENT: card-media -->
+          <article data-component-id="card-media" data-component-type="card" data-component-variant="interactive" class="flex flex-col gap-gutter-sm w-36 shrink-0 cursor-pointer">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrCHRzcv57lqL2XOP0N6i1lZh9Oi3Xn7Yl83ymjhS1bYe6Vv_RV3a4nEYNZwQSWqjYzQ8WNSD4iAsfjMLuj4Imzzk182H4a395ZslTtvStKM295hpFdJBLFVTWW7Y4FYvdJM9eKdJ5bnib5Bx7UAokn1XtwsC8P6ib90ddP2ClroEHpV1I7xbsGy2cjT5GvS1i-mCe-AOKv6pK9-BA8vPrpOBtJgIuqEkArgW3ESCuBEAl6JJhLBrguKqnzEZ3kO" alt="Viva Latino" class="w-36 h-36 rounded-sm object-cover bg-dark-surface-container">
+            <div class="flex flex-col gap-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface leading-tight" data-design-text-token="title-md">Viva Latino</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Lista • Éxitos latinos</p>
+            </div>
+          </article>
+
+          <!-- COMPONENT: card-media -->
+          <article data-component-id="card-media" data-component-type="card" data-component-variant="interactive" class="flex flex-col gap-gutter-sm w-36 shrink-0 cursor-pointer">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrCvWbKXzX7uLV5x-O7dk0aPXjOEunIGs4B4Cp53YuFuX2S9BhnzjUgfBY_d-fubMgBNRbMbRw1WxgwpVKBRKKswreWuVtLxYjpgp4QCIdaXSmyzU0QYXGx1UEBfUP7w5-N4MzV5HuiU23eg1NGFxJ19X8yJvvwkLyX-qrloec59ZVr1UCjFoxne9frcgiZCPSD1gVh66r1cHOqd8tM7kQsjjOtv5kqlPDukfPTAbzv3b4yat6A" alt="Today&#39;s Top Hits" class="w-36 h-36 rounded-sm object-cover bg-dark-surface-container">
+            <div class="flex flex-col gap-gutter-xs">
+              <h3 class="font-title text-title-md text-dark-on-surface leading-tight" data-design-text-token="title-md">Today&#39;s Top Hits</h3>
+              <p class="font-body text-body-sm text-dark-on-surface-variant leading-tight" data-design-text-token="body-sm">Lista • Pop y urbano global</p>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- New Section 4: Escuchado recientemente -->
+      
+
+    </main>
+
+    <!-- Sticky Bottom Mini-Player & Navigation (Original Screenshot) -->
+    <div class="sticky bottom-0 z-30 w-full bg-gradient-to-t from-dark-surface via-dark-surface to-transparent pt-gutter-md">
+      <!-- Mini-Player -->
+      <div class="mx-gutter-sm rounded-md bg-player-amber text-on-player-amber overflow-hidden">
+        <div class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrDRlRzY6710ACPjrPC-5hrmrcNY3NHb6PclhfZ5CyUPMy6qselKAz5OmdukEIHFKhWxwZHOGZYayt1GW2p3JLeW2Yyt5HsN4Hx-5-3_HCmmAC82v9a7M_T9zziHIUzqnHMglcdPcJVrYTlm_lUFHOcWwDP3zLtLxiTs3iqrH_S3buwMdaPS0TBH1OziMWhsWmewW-oDg123iu2z15pjSGSSYKwmCjht9a8BBKw7yE1RJGagrEiQtfqOgHY" alt="Boredom" class="w-10 h-10 rounded-sm object-cover shrink-0">
+          <div class="flex-1 min-w-0 flex flex-col">
+            <span class="font-title text-title-sm text-on-player-amber truncate leading-tight" data-design-text-token="title-sm">Boredom (feat. Rex Orange County)</span>
+            <div class="flex items-center gap-gutter-xs">
+              <span class="material-symbols-outlined text-body-sm text-dark-primary" aria-hidden="true">bluetooth</span>
+              <span class="font-label text-label-sm text-dark-primary leading-tight" data-design-text-token="label-sm">A20 PRO</span>
+            </div>
+          </div>
+          <div class="flex items-center gap-gutter-xs shrink-0">
+            <button type="button" aria-label="Dispositivos disponibles" class="inline-flex items-center justify-center w-9 h-9 rounded-full text-dark-primary hover:opacity-80 transition-opacity duration-state-change ease-state-change">
+              <span class="material-symbols-outlined text-headline-md" aria-hidden="true">speaker</span>
+            </button>
+            <button id="like-btn" type="button" aria-label="Me gusta" class="inline-flex items-center justify-center w-9 h-9 rounded-full text-on-player-amber hover:opacity-80 transition-opacity duration-state-change ease-state-change">
+              <span id="like-icon" class="material-symbols-outlined text-headline-md" aria-hidden="true">favorite_border</span>
+            </button>
+            <button id="play-btn" type="button" aria-label="Pausar" class="inline-flex items-center justify-center w-9 h-9 rounded-full text-on-player-amber hover:opacity-80 transition-opacity duration-state-change ease-state-change">
+              <span id="play-icon" class="material-symbols-outlined text-headline-md" aria-hidden="true">pause</span>
+            </button>
+          </div>
+        </div>
+        <div class="w-full h-0.5 bg-dark-surface-container-high">
+          <div class="w-1/3 h-full bg-on-player-amber"></div>
+        </div>
+      </div>
+
+      <!-- Bottom Navigation -->
+      <nav aria-label="Navegación principal" class="grid grid-cols-3 bg-dark-surface px-gutter-lg py-gutter-sm">
+        <a href="#home" class="flex flex-col items-center gap-gutter-xs text-dark-on-surface">
+          <span class="material-symbols-outlined text-headline-lg" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">home</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Home</span>
+        </a>
+        <a href="#search" class="flex flex-col items-center gap-gutter-xs text-dark-on-surface-variant hover:text-dark-on-surface transition-colors duration-state-change ease-state-change">
+          <span class="material-symbols-outlined text-headline-lg" aria-hidden="true">search</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Search</span>
+        </a>
+        <a href="#library" class="flex flex-col items-center gap-gutter-xs text-dark-on-surface-variant hover:text-dark-on-surface transition-colors duration-state-change ease-state-change">
+          <svg viewBox="0 0 24 24" class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="4" x2="4" y2="20"></line>
+            <line x1="10" y1="4" x2="10" y2="20"></line>
+            <polygon points="15,4 21,6.5 21,20 15,20"></polygon>
+          </svg>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Library</span>
+        </a>
+      </nav>
+    </div>
+
+  </div>
+
+  <script>
+    document.querySelectorAll('.filter-chip').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        document.querySelectorAll('.filter-chip').forEach(function (c) {
+          c.setAttribute('aria-pressed', 'false');
+          c.classList.remove('bg-dark-primary', 'text-dark-on-primary');
+          c.classList.add('bg-dark-surface-container', 'text-dark-on-surface');
+        });
+        chip.setAttribute('aria-pressed', 'true');
+        chip.classList.remove('bg-dark-surface-container', 'text-dark-on-surface');
+        chip.classList.add('bg-dark-primary', 'text-dark-on-primary');
+      });
+    });
+
+    var playBtn = document.getElementById('play-btn');
+    var playIcon = document.getElementById('play-icon');
+    if (playBtn && playIcon) {
+      playBtn.addEventListener('click', function () {
+        var isPaused = playIcon.textContent.trim() === 'play_arrow';
+        playIcon.textContent = isPaused ? 'pause' : 'play_arrow';
+        playBtn.setAttribute('aria-label', isPaused ? 'Pausar' : 'Reproducir');
+      });
+    }
+
+    var likeBtn = document.getElementById('like-btn');
+    var likeIcon = document.getElementById('like-icon');
+    if (likeBtn && likeIcon) {
+      likeBtn.addEventListener('click', function () {
+        var liked = likeIcon.textContent.trim() === 'favorite';
+        likeIcon.textContent = liked ? 'favorite_border' : 'favorite';
+        likeIcon.style.fontVariationSettings = liked ? "'FILL' 0" : "'FILL' 1";
+        likeIcon.classList.toggle('text-dark-primary', !liked);
+      });
+    }
+  </script>
+
+
+<iframe data-snapdom-internal aria-hidden="true" style="position: absolute; left: -9999px; top: 0px; width: 0px; height: 0px; border: 0px; visibility: hidden; pointer-events: none;"></iframe></body></html>

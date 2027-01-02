@@ -833,6 +833,22 @@ class HybridMusicRepository @Inject constructor(
         playlistDao.deletePlaylistById(playlistId)
     }
 
+    suspend fun updatePlaylistDetails(
+        playlistId: Long,
+        name: String,
+        description: String,
+        isSyncedWithAccount: Boolean
+    ) = withContext(Dispatchers.IO) {
+        playlistDao.updatePlaylistDetails(
+            playlistId = playlistId,
+            name = name.trim(),
+            description = description.trim(),
+            coverUri = null,
+            isSyncedWithAccount = isSyncedWithAccount,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
     /**
      * Guarda una playlist (curada, de búsqueda o compartida) en Room usando `accountKey = "shared"`,
      * garantizando persistencia local independiente de la cuenta activa o del modo sin conexión.

@@ -24,6 +24,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -74,6 +75,7 @@ import com.example.diagnostics.ZuneDiagnosticLog
 import com.example.data.repository.HybridMusicRepository
 import com.example.data.repository.HybridPlaylist
 import com.example.data.repository.MoodMoment
+import com.example.data.repository.PodcastRepository
 import com.example.domain.model.ResolvedAudioStream
 import com.example.domain.model.SponsorSegment
 import com.example.domain.model.Track
@@ -144,6 +146,9 @@ class ZunePlaybackService : MediaLibraryService() {
     @Inject
     lateinit var audioOutputMonitor: AudioOutputMonitor
 
+    @Inject
+    lateinit var podcastRepository: PodcastRepository
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var exoPlayer: ExoPlayer? = null
@@ -153,6 +158,9 @@ class ZunePlaybackService : MediaLibraryService() {
     private var sponsorFetchJob: Job? = null
     private var streamRenewalJob: Job? = null
     private var activeSetMediaItemsJob: Job? = null
+    private var podcastProgressJob: Job? = null
+    private var lastActivePodcastTrack: Track? = null
+    private var lastActivePodcastDurationMs: Long = 0L
     private var activeSetMediaItemsFuture: SettableFuture<MediaSession.MediaItemsWithStartPosition>? = null
     private var activePrefetchJob: Job? = null
     private var preferredAudioDeviceJob: Job? = null
@@ -1192,6 +1200,8 @@ class ZunePlaybackService : MediaLibraryService() {
         networkResumeJob?.cancel()
         offlineBufferWatchJob?.cancel()
         tempPreloadNextJob?.cancel()
+        podcastProgressJob?.cancel()
+        persistCurrentPodcastProgressNow(activePlayer ?: exoPlayer)
         unregisterNetworkCallback()
         if (::tempAudioCache.isInitialized) {
             tempAudioCache.release()
@@ -1660,15 +1670,28 @@ class ZunePlaybackService : MediaLibraryService() {
                     }
                     checkAndSkipActiveSegment(active)
                 }
-                startSponsorSkipWatcher()
-                if (crossfadeSeconds > 0) {
-                    startCrossfadeMonitor()
-                } else if (player != null && player.volume != 1.0f) {
-                    player.volume = 1.0f
+                val currentTrackForPod = (activePlayer ?: player)?.currentMediaItem?.toTrack()
+                val isCurrentPodcast = currentTrackForPod?.isPodcastEpisode == true
+                if (isCurrentPodcast) {
+                    lastActivePodcastTrack = currentTrackForPod
+                    lastActivePodcastDurationMs = (activePlayer ?: player)?.duration?.takeIf { it > 0L }
+                        ?: currentTrackForPod.durationMs
+                    tempPreloadNextJob?.cancel()
+                    activePrefetchJob?.cancel()
+                    crossfadeWatcherJob?.cancel()
+                    startPodcastProgressSaver()
+                } else {
+                    podcastProgressJob?.cancel()
+                    startSponsorSkipWatcher()
+                    if (crossfadeSeconds > 0) {
+                        startCrossfadeMonitor()
+                    } else if (player != null && player.volume != 1.0f) {
+                        player.volume = 1.0f
+                    }
                 }
                 if (!isNetworkOnline) {
                     startOfflineBufferWatcher()
-                } else if (player != null && player.playbackState == Player.STATE_READY) {
+                } else if (!isCurrentPodcast && player != null && player.playbackState == Player.STATE_READY) {
                     val currentItem = player.currentMediaItem
                     val currentVid = resolveTempCacheKey(currentItem)
                     if (isMediaItemPlayableOffline(currentItem) ||
@@ -1681,6 +1704,8 @@ class ZunePlaybackService : MediaLibraryService() {
                 }
             } else {
                 sponsorWatcherJob?.cancel()
+                podcastProgressJob?.cancel()
+                persistCurrentPodcastProgressNow(activePlayer ?: player)
                 fftAudioProcessor.resetLevels()
                 val isPausedByUser = player == null || !player.playWhenReady
                 if (isPausedByUser || (!isCrossfadeTransitionInProgress && fadeInJob?.isActive != true)) {
@@ -1719,7 +1744,9 @@ class ZunePlaybackService : MediaLibraryService() {
                     }
                 }
                 // Si la canción actual está completa y hay red, precarga completamente la siguiente
-                if (player.isPlaying && isNetworkOnline) {
+                // (deshabilitado para podcasts para no gastar datos)
+                val isCurrentPodcast = currentItem?.toTrack()?.isPodcastEpisode == true
+                if (player.isPlaying && isNetworkOnline && !isCurrentPodcast) {
                     val tempKey = resolveTempCacheKey(currentItem)
                     if (isMediaItemPlayableOffline(currentItem) ||
                         (!tempKey.isNullOrBlank() && tempAudioCache.isTrackComplete(tempKey))
@@ -1734,6 +1761,18 @@ class ZunePlaybackService : MediaLibraryService() {
                     startOfflineBufferWatcher()
                 }
             } else if (playbackState == Player.STATE_ENDED) {
+                podcastProgressJob?.cancel()
+                player.currentMediaItem?.toTrack()?.takeIf { it.isPodcastEpisode }?.let { ep ->
+                    val dur = player.duration.takeIf { it > 0L } ?: ep.durationMs
+                    serviceScope.launch(Dispatchers.IO) {
+                        podcastRepository.saveEpisodeProgress(
+                            track = ep,
+                            positionMs = dur,
+                            durationMs = dur,
+                            forceCompleted = true
+                        )
+                    }
+                }
                 resetCrossfadeAndRestoreVolume()
                 if (!isNetworkOnline && !userManuallyPaused && player.hasNextMediaItem()) {
                     val nextIdx = player.nextMediaItemIndex
@@ -1858,6 +1897,7 @@ class ZunePlaybackService : MediaLibraryService() {
                     }
                 }
                 checkAndSkipActiveSegment(player)
+                persistCurrentPodcastProgressNow(player)
             }
         }
 
@@ -1906,6 +1946,25 @@ class ZunePlaybackService : MediaLibraryService() {
                 return
             }
             val track = item.toTrack()
+            val prevPodcast = lastActivePodcastTrack
+            if (prevPodcast != null && prevPodcast.id != track.id && prevPodcast.isPodcastEpisode) {
+                val prevPos = lastPlaybackPositionMs
+                val prevDur = lastActivePodcastDurationMs.coerceAtLeast(prevPodcast.durationMs)
+                serviceScope.launch(Dispatchers.IO) {
+                    podcastRepository.saveEpisodeProgress(prevPodcast, prevPos, prevDur)
+                }
+            }
+            if (track.isPodcastEpisode) {
+                lastActivePodcastTrack = track
+                lastActivePodcastDurationMs = track.durationMs
+            } else {
+                lastActivePodcastTrack = null
+                lastActivePodcastDurationMs = 0L
+                podcastProgressJob?.cancel()
+                if (player.playbackParameters.speed != 1.0f) {
+                    player.setPlaybackParameters(PlaybackParameters(1.0f))
+                }
+            }
             val videoId = track.videoId
             activeCurrentMediaId = item.mediaId
             activeCurrentVideoId = videoId
@@ -1928,7 +1987,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 waitingForNetworkNextTrack = false
                 waitingForNetworkMediaId = null
                 waitingForNetworkIndex = C.INDEX_UNSET
-                if (isNetworkOnline && isMediaItemPlayableOffline(item)) {
+                if (isNetworkOnline && isMediaItemPlayableOffline(item) && !track.isPodcastEpisode) {
                     preloadNextTrackTempIfNeeded(player)
                 }
             }
@@ -2018,9 +2077,38 @@ class ZunePlaybackService : MediaLibraryService() {
      * - Al completar el fade-out, dispara el cambio a la siguiente pista con un fade-in suave
      *   hasta `1.0f` durante la primera mitad del intervalo configurado.
      */
+    private fun startPodcastProgressSaver() {
+        podcastProgressJob?.cancel()
+        podcastProgressJob = serviceScope.launch {
+            while (isActive) {
+                delay(5_000L)
+                val player = activePlayer ?: exoPlayer ?: break
+                if (!player.isPlaying) break
+                persistCurrentPodcastProgressNow(player)
+            }
+        }
+    }
+
+    private fun persistCurrentPodcastProgressNow(player: Player?) {
+        val currentTrack = player?.currentMediaItem?.toTrack() ?: lastActivePodcastTrack ?: return
+        if (!currentTrack.isPodcastEpisode) return
+        val positionMs = player?.currentPosition?.coerceAtLeast(0L) ?: lastPlaybackPositionMs
+        val durationMs = player?.duration?.takeIf { it > 0L }
+            ?: lastActivePodcastDurationMs.coerceAtLeast(currentTrack.durationMs)
+        if (durationMs > 0L) lastActivePodcastDurationMs = durationMs
+        serviceScope.launch(Dispatchers.IO) {
+            podcastRepository.saveEpisodeProgress(
+                track = currentTrack,
+                positionMs = positionMs,
+                durationMs = durationMs
+            )
+        }
+    }
+
     private fun startCrossfadeMonitor() {
         crossfadeWatcherJob?.cancel()
         if (crossfadeSeconds <= 0) return
+        if (exoPlayer?.currentMediaItem?.toTrack()?.isPodcastEpisode == true) return
 
         crossfadeWatcherJob = serviceScope.launch {
             while (isActive) {
@@ -2156,9 +2244,12 @@ class ZunePlaybackService : MediaLibraryService() {
         if (nextIndex == C.INDEX_UNSET || nextIndex == lastPrefetchedNextIndex) return
         if (nextIndex !in 0 until player.mediaItemCount) return
 
+        if (player.currentMediaItem?.toTrack()?.isPodcastEpisode == true) {
+            return
+        }
         val nextItem = player.getMediaItemAt(nextIndex)
         val nextTrack = nextItem.toTrack()
-        if (!nextTrack.isRemote) {
+        if (!nextTrack.isRemote || nextTrack.isPodcastEpisode) {
             lastPrefetchedNextIndex = nextIndex
             return
         }
@@ -2605,9 +2696,11 @@ class ZunePlaybackService : MediaLibraryService() {
         if (nextIndex == C.INDEX_UNSET || nextIndex !in 0 until player.mediaItemCount) return
         if (nextIndex == player.currentMediaItemIndex) return
 
+        if (player.currentMediaItem?.toTrack()?.isPodcastEpisode == true) return
+
         val nextItem = player.getMediaItemAt(nextIndex)
         val nextTrack = nextItem.toTrack()
-        if (!nextTrack.isRemote) return
+        if (!nextTrack.isRemote || nextTrack.isPodcastEpisode) return
 
         val existingNextKey = resolveTempCacheKey(nextItem)
         if (!existingNextKey.isNullOrBlank() && tempAudioCache.isTrackComplete(existingNextKey)) {
@@ -3217,6 +3310,7 @@ class ZunePlaybackService : MediaLibraryService() {
                 .add(SessionCommand(COMMAND_CYCLE_REPEAT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SET_AUDIO_OUTPUT_DEVICE, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_UPDATE_TRACK_METADATA, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_SET_PLAYBACK_SPEED, Bundle.EMPTY))
                 .build()
 
             val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
@@ -3319,6 +3413,13 @@ class ZunePlaybackService : MediaLibraryService() {
                             newDurationMs = args.getLong(EXTRA_META_DURATION_MS, 0L)
                         )
                     }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                COMMAND_SET_PLAYBACK_SPEED -> {
+                    val requestedSpeed = args.getFloat(EXTRA_PLAYBACK_SPEED, 1.0f)
+                        .coerceIn(1.0f, 2.0f)
+                    player.setPlaybackParameters(PlaybackParameters(requestedSpeed))
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 
@@ -6467,6 +6568,8 @@ class ZunePlaybackService : MediaLibraryService() {
         const val COMMAND_CYCLE_REPEAT = "com.example.zune.COMMAND_CYCLE_REPEAT"
         const val COMMAND_SET_AUDIO_OUTPUT_DEVICE = "com.example.zune.COMMAND_SET_AUDIO_OUTPUT_DEVICE"
         const val COMMAND_UPDATE_TRACK_METADATA = "com.example.zune.COMMAND_UPDATE_TRACK_METADATA"
+        const val COMMAND_SET_PLAYBACK_SPEED = "com.example.zune.COMMAND_SET_PLAYBACK_SPEED"
+        const val EXTRA_PLAYBACK_SPEED = "zune_playback_speed"
         const val EXTRA_META_TRACK_ID = "zune_meta_track_id"
         const val EXTRA_META_TITLE = "zune_meta_title"
         const val EXTRA_META_ARTIST = "zune_meta_artist"

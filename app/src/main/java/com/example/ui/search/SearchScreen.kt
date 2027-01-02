@@ -103,6 +103,13 @@ import com.example.ui.home.CreateHybridPlaylistSheet
 import com.example.ui.home.FloatingZuneMiniPlayer
 import com.example.ui.home.HomeArtistItem
 import com.example.ui.home.PlaybackUiState
+import com.example.ui.skins.LocalZuneSkin
+import com.example.ui.skins.NocheVerdeSearchBrowseContent
+import com.example.ui.skins.NocheVerdeSearchExtras
+import com.example.ui.skins.NocheVerdeSearchHeader
+import com.example.ui.skins.NocheVerdeWhiteSearchBar
+import com.example.ui.skins.ZuneAdaptiveBottomBar
+import com.example.ui.skins.ZuneSkin
 import com.example.ui.theme.ZuneBodyFontFamily
 import com.example.ui.theme.ZuneMonoFontFamily
 import com.example.ui.theme.ZunePalette
@@ -166,8 +173,15 @@ fun SearchScreen(
     onNotifyMessage: (String) -> Unit = {},
     onClearStatusMessage: () -> Unit = {},
     onBack: () -> Unit,
+    podcastSearchState: com.example.ui.podcasts.PodcastsSearchUiState = com.example.ui.podcasts.PodcastsSearchUiState(),
+    podcastProgressByEpisodeId: Map<String, com.example.domain.model.PodcastEpisodeProgress> = emptyMap(),
+    onSearchPodcasts: (String, Boolean) -> Unit = { _, _ -> },
+    onOpenPodcastShow: (com.example.domain.model.PodcastShow) -> Unit = {},
+    onPlayPodcastEpisode: (com.example.domain.model.PodcastEpisode, List<com.example.domain.model.PodcastEpisode>) -> Unit = { _, _ -> },
+    nocheVerdeExtras: NocheVerdeSearchExtras? = null,
     modifier: Modifier = Modifier
 ) {
+    val isNocheVerde = LocalZuneSkin.current == ZuneSkin.NOCHE_VERDE && nocheVerdeExtras != null
     val zuneColors = ZuneTheme.colors
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -252,13 +266,19 @@ fun SearchScreen(
     }
 
     LaunchedEffect(isOfflineMode) {
-        if (isOfflineMode && selectedFilter == SearchSourceFilter.SONGS) {
+        if (isOfflineMode && (selectedFilter == SearchSourceFilter.SONGS || selectedFilter == SearchSourceFilter.PODCASTS)) {
             onSelectFilter(SearchSourceFilter.LOCAL)
         }
     }
 
+    LaunchedEffect(selectedFilter, lastSubmittedQuery, isOfflineMode) {
+        if (!isOfflineMode && selectedFilter == SearchSourceFilter.PODCASTS && lastSubmittedQuery.isNotBlank()) {
+            onSearchPodcasts(lastSubmittedQuery, false)
+        }
+    }
+
     LaunchedEffect(Unit) {
-        if (query.isBlank()) {
+        if (query.isBlank() && !isNocheVerde) {
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -271,16 +291,14 @@ fun SearchScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            playback.currentTrack?.let { currentTrack ->
-                FloatingZuneMiniPlayer(
-                    track = currentTrack,
-                    playback = playback,
-                    swipeUpEnabled = swipeUpMiniPlayerEnabled,
-                    onOpenNowPlaying = onOpenNowPlaying,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext
-                )
-            }
+            ZuneAdaptiveBottomBar(
+                track = playback.currentTrack,
+                playback = playback,
+                swipeUpEnabled = swipeUpMiniPlayerEnabled,
+                onOpenNowPlaying = onOpenNowPlaying,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext
+            )
         }
     ) { innerPadding ->
         Box(
@@ -295,89 +313,139 @@ fun SearchScreen(
                     .widthIn(max = 640.dp)
                     .statusBarsPadding()
             ) {
-                // Encabezado + barra de búsqueda con borde degradado Zune (siempre visibles)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, top = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Row(
+                // Encabezado + barra de búsqueda (siempre visibles)
+                if (isNocheVerde && nocheVerdeExtras != null) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(
-                                if (isSuggestionsCardVisible) {
-                                    Modifier.clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = onDismissSuggestions
-                                    )
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            .padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Surface(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = {
-                                    if (isSuggestionsCardVisible) {
-                                        onDismissSuggestions()
-                                    } else {
-                                        onBack()
-                                    }
-                                })
-                                .testTag("search_back_button"),
-                            shape = CircleShape,
-                            color = if (zuneColors.isDark) {
-                                MaterialTheme.colorScheme.surfaceContainerLow
+                        Box(
+                            modifier = if (isSuggestionsCardVisible) {
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onDismissSuggestions
+                                )
                             } else {
-                                Color(0xFFF3F3F6)
+                                Modifier
                             }
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = stringResource(R.string.content_desc_back),
-                                    tint = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
+                            NocheVerdeSearchHeader(
+                                userName = nocheVerdeExtras.userName,
+                                userEmail = nocheVerdeExtras.userEmail,
+                                userAvatarUrl = nocheVerdeExtras.userAvatarUrl,
+                                onAvatarClick = nocheVerdeExtras.onOpenSettings
+                            )
                         }
 
-                        Text(
-                            text = stringResource(R.string.search_screen_title),
-                            fontFamily = ZuneBodyFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 29.sp,
-                            letterSpacing = (-0.5).sp,
-                            color = MaterialTheme.colorScheme.onBackground
+                        NocheVerdeWhiteSearchBar(
+                            value = searchFieldValue,
+                            onValueChange = { nextValue ->
+                                searchFieldValue = nextValue
+                                onQueryChange(nextValue.text)
+                            },
+                            onClearClick = {
+                                searchFieldValue = TextFieldValue("")
+                                onQueryChange("")
+                            },
+                            onSearchSubmit = {
+                                keyboardController?.hide()
+                                onSubmitSearch(searchFieldValue.text)
+                            },
+                            onVoiceSearchClick = {
+                                if (isSuggestionsCardVisible) onDismissSuggestions()
+                                launchVoiceSearch()
+                            },
+                            focusRequester = focusRequester,
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (isSuggestionsCardVisible) {
+                                        Modifier.clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = onDismissSuggestions
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = {
+                                        if (isSuggestionsCardVisible) {
+                                            onDismissSuggestions()
+                                        } else {
+                                            onBack()
+                                        }
+                                    })
+                                    .testTag("search_back_button"),
+                                shape = CircleShape,
+                                color = if (zuneColors.isDark) {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                } else {
+                                    Color(0xFFF3F3F6)
+                                }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = stringResource(R.string.content_desc_back),
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
 
-                    ZuneGradientSearchBar(
-                        value = searchFieldValue,
-                        onValueChange = { nextValue ->
-                            searchFieldValue = nextValue
-                            onQueryChange(nextValue.text)
-                        },
-                        onClearClick = {
-                            searchFieldValue = TextFieldValue("")
-                            onQueryChange("")
-                        },
-                        onSearchSubmit = {
-                            keyboardController?.hide()
-                            onSubmitSearch(searchFieldValue.text)
-                        },
-                        onVoiceSearchClick = {
-                            if (isSuggestionsCardVisible) onDismissSuggestions()
-                            launchVoiceSearch()
-                        },
-                        focusRequester = focusRequester
-                    )
+                            Text(
+                                text = stringResource(R.string.search_screen_title),
+                                fontFamily = ZuneBodyFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 29.sp,
+                                letterSpacing = (-0.5).sp,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+
+                        ZuneGradientSearchBar(
+                            value = searchFieldValue,
+                            onValueChange = { nextValue ->
+                                searchFieldValue = nextValue
+                                onQueryChange(nextValue.text)
+                            },
+                            onClearClick = {
+                                searchFieldValue = TextFieldValue("")
+                                onQueryChange("")
+                            },
+                            onSearchSubmit = {
+                                keyboardController?.hide()
+                                onSubmitSearch(searchFieldValue.text)
+                            },
+                            onVoiceSearchClick = {
+                                if (isSuggestionsCardVisible) onDismissSuggestions()
+                                launchVoiceSearch()
+                            },
+                            focusRequester = focusRequester
+                        )
+                    }
                 }
 
                 // Contenedor inferior: pestañas y contenido SIEMPRE visibles; tarjeta flotante superpuesta encima.
@@ -387,52 +455,79 @@ fun SearchScreen(
                         .weight(1f)
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Spacer(modifier = Modifier.height(16.dp))
+                        val showResultTabs = !isNocheVerde || query.isNotBlank() || selectedFilter == SearchSourceFilter.PODCASTS
+                        if (showResultTabs) {
+                            Spacer(modifier = Modifier.height(16.dp))
 
-                        // 4 Categorías funcionales: Canciones | Playlists | Artistas | Local
-                        SearchCategoryChipBar(
-                            selectedFilter = selectedFilter,
-                            hasActiveQuery = query.isNotBlank(),
-                            songsCount = songResults.size,
-                            playlistsCount = totalPlaylistMatches,
-                            artistsCount = artistResults.size,
-                            localCount = localTrackResults.size,
-                            onSelectFilter = { nextFilter ->
-                                keyboardController?.hide()
-                                onSelectFilter(nextFilter)
-                            }
-                        )
+                            // Categorías funcionales: Canciones | Playlists | Artistas | Podcasts (online) | Local
+                            SearchCategoryChipBar(
+                                selectedFilter = selectedFilter,
+                                hasActiveQuery = query.isNotBlank(),
+                                songsCount = songResults.size,
+                                playlistsCount = totalPlaylistMatches,
+                                artistsCount = artistResults.size,
+                                podcastsCount = podcastSearchState.shows.size + podcastSearchState.episodes.size,
+                                localCount = localTrackResults.size,
+                                isOfflineMode = isOfflineMode,
+                                onSelectFilter = { nextFilter ->
+                                    keyboardController?.hide()
+                                    onSelectFilter(nextFilter)
+                                    if (nextFilter == SearchSourceFilter.PODCASTS && !isOfflineMode) {
+                                        val effectiveQ = query.trim().ifBlank { lastSubmittedQuery.trim() }
+                                        if (effectiveQ.isNotEmpty()) {
+                                            onSearchPodcasts(effectiveQ, false)
+                                        }
+                                    }
+                                }
+                            )
 
-                        Spacer(modifier = Modifier.height(14.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                        HorizontalDivider(
-                            modifier = Modifier.fillMaxWidth(),
-                            thickness = 0.75.dp,
-                            color = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.75f else 0.65f)
-                        )
+                            HorizontalDivider(
+                                modifier = Modifier.fillMaxWidth(),
+                                thickness = 0.75.dp,
+                                color = zuneColors.hairlineDivider.copy(alpha = if (zuneColors.isDark) 0.75f else 0.65f)
+                            )
+                        }
 
-                        val showQuickChipsBehindCard = query.isBlank() || (
-                            (isShowingSuggestions || hasUnsubmittedQuery) &&
-                                !isSearching &&
-                                !hasSearchError &&
-                                songResults.isEmpty() &&
-                                remotePlaylistResults.isEmpty() &&
-                                artistResults.isEmpty() &&
-                                localTrackResults.isEmpty()
+                        val showQuickChipsBehindCard = selectedFilter != SearchSourceFilter.PODCASTS && (
+                            query.isBlank() || (
+                                (isShowingSuggestions || hasUnsubmittedQuery) &&
+                                    !isSearching &&
+                                    !hasSearchError &&
+                                    songResults.isEmpty() &&
+                                    remotePlaylistResults.isEmpty() &&
+                                    artistResults.isEmpty() &&
+                                    localTrackResults.isEmpty()
+                                )
                             )
                         if (showQuickChipsBehindCard) {
-                            SearchEmptySuggestionsPane(
-                                quickSuggestions = quickSuggestions,
-                                isOfflineMode = isOfflineMode,
-                                selectedFilter = selectedFilter,
-                                onSelectSuggestion = { term ->
-                                    keyboardController?.hide()
-                                    onSubmitSearch(term)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                            )
+                            if (isNocheVerde && nocheVerdeExtras != null) {
+                                NocheVerdeSearchBrowseContent(
+                                    extras = nocheVerdeExtras,
+                                    isOfflineMode = isOfflineMode,
+                                    onFocusSearchBar = {
+                                        runCatching { focusRequester.requestFocus() }
+                                        keyboardController?.show()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                )
+                            } else {
+                                SearchEmptySuggestionsPane(
+                                    quickSuggestions = quickSuggestions,
+                                    isOfflineMode = isOfflineMode,
+                                    selectedFilter = selectedFilter,
+                                    onSelectSuggestion = { term ->
+                                        keyboardController?.hide()
+                                        onSubmitSearch(term)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                )
+                            }
                         } else {
                             val resultsQuery = if (hasUnsubmittedQuery && lastSubmittedQuery.isNotBlank()) {
                                 lastSubmittedQuery
@@ -506,6 +601,31 @@ fun SearchScreen(
                                             onOpenArtist(artist)
                                         },
                                         onRetrySearch = onRetrySearch,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                    )
+                                }
+
+                                SearchSourceFilter.PODCASTS -> {
+                                    com.example.ui.podcasts.SearchPodcastsTabContent(
+                                        query = query.trim().ifBlank { resultsQuery },
+                                        state = podcastSearchState,
+                                        progressByEpisodeId = podcastProgressByEpisodeId,
+                                        activeTrackId = activeTrackId,
+                                        isPlaying = isPlaying,
+                                        onOpenShow = { show ->
+                                            keyboardController?.hide()
+                                            onOpenPodcastShow(show)
+                                        },
+                                        onPlayEpisode = { episode, queue ->
+                                            keyboardController?.hide()
+                                            onPlayPodcastEpisode(episode, queue)
+                                        },
+                                        onRetry = {
+                                            val retryQ = query.trim().ifBlank { resultsQuery }
+                                            if (retryQ.isNotEmpty()) onSearchPodcasts(retryQ, true)
+                                        },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(1f)

@@ -10,6 +10,9 @@ import com.example.data.local.preferences.ZunePreferencesDataStore
 import com.example.data.local.preferences.ZuneUserPreferences
 import com.example.di.runCatchingCancellable
 import com.example.domain.model.AudioFormat
+import com.example.domain.model.PodcastEpisode
+import com.example.domain.model.PodcastHomeSection
+import com.example.domain.model.PodcastShow
 import com.example.domain.model.ResolvedAudioStream
 import com.example.domain.model.SponsorSegment
 import com.example.domain.model.Track
@@ -978,6 +981,34 @@ class YouTubeMusicClient @Inject constructor(
         val cleanedQuery = query.trim()
         if (cleanedQuery.isEmpty()) return@withContext Result.success(SearchSuggestionsResult())
         innerTubeXStreamEngine.fetchSearchSuggestions(cleanedQuery)
+    }
+
+    suspend fun searchPodcastShows(
+        query: String,
+        limit: Int = 18
+    ): Result<List<PodcastShow>> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.searchPodcastShows(query = query, limit = limit)
+    }
+
+    suspend fun searchPodcastEpisodes(
+        query: String,
+        limit: Int = 20
+    ): Result<List<PodcastEpisode>> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.searchPodcastEpisodes(query = query, limit = limit)
+    }
+
+    suspend fun fetchPodcastHomeSections(): Result<List<PodcastHomeSection>> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.fetchPodcastHomeSections()
+    }
+
+    suspend fun fetchPodcastShowDetail(
+        show: PodcastShow
+    ): Result<Pair<PodcastShow, List<PodcastEpisode>>> = withContext(ioDispatcher) {
+        refreshAuthSnapshotIfEmpty()
+        innerTubeXStreamEngine.fetchPodcastShowDetail(show)
     }
 
     /**

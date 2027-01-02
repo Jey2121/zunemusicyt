@@ -46,6 +46,9 @@ object TrackMediaMapper {
     const val EXTRA_DIRECT_SINGLE_START = "zune_direct_single_start"
     const val EXTRA_SKIP_NETWORK_RESOLUTION = "zune_skip_network_resolution"
     const val EXTRA_QUEUE_LOAD_TOKEN = "zune_queue_load_token"
+    const val EXTRA_IS_PODCAST_EPISODE = "zune_is_podcast_episode"
+    const val EXTRA_PODCAST_SHOW_ID = "zune_podcast_show_id"
+    const val EXTRA_PODCAST_SHOW_TITLE = "zune_podcast_show_title"
 
     @OptIn(UnstableApi::class)
     fun Track.toMediaItem(
@@ -73,6 +76,13 @@ object TrackMediaMapper {
             putString(EXTRA_AUDIO_FORMAT, audioFormat.name)
             putInt(EXTRA_BITRATE_KBPS, bitrateKbps ?: -1)
             putBoolean(EXTRA_IS_FAVORITE, isFavorite)
+            putBoolean(EXTRA_IS_PODCAST_EPISODE, isPodcastEpisode)
+            podcastShowId?.takeIf { it.isNotBlank() }?.let {
+                putString(EXTRA_PODCAST_SHOW_ID, it)
+            }
+            podcastShowTitle?.takeIf { it.isNotBlank() }?.let {
+                putString(EXTRA_PODCAST_SHOW_TITLE, it)
+            }
             playbackContextType?.takeIf { it.isNotBlank() }?.let {
                 putString(EXTRA_CONTEXT_TYPE, it)
             }
@@ -101,7 +111,10 @@ object TrackMediaMapper {
             .setSubtitle(effectiveSubtitle)
             .setIsBrowsable(false)
             .setIsPlayable(true)
-            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setMediaType(
+                if (isPodcastEpisode) MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
+                else MediaMetadata.MEDIA_TYPE_MUSIC
+            )
             .setExtras(extras)
 
         effectiveArtworkUri?.takeIf { it.isNotBlank() }?.let { art ->
@@ -216,7 +229,11 @@ object TrackMediaMapper {
             videoId = videoId,
             audioFormat = audioFormat,
             bitrateKbps = bitrate,
-            isFavorite = extras?.getBoolean(EXTRA_IS_FAVORITE, false) ?: false
+            isFavorite = extras?.getBoolean(EXTRA_IS_FAVORITE, false) ?: false,
+            isPodcastEpisode = extras?.getBoolean(EXTRA_IS_PODCAST_EPISODE, false)
+                ?: (meta.mediaType == MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE),
+            podcastShowId = extras?.getString(EXTRA_PODCAST_SHOW_ID)?.takeIf { it.isNotBlank() },
+            podcastShowTitle = extras?.getString(EXTRA_PODCAST_SHOW_TITLE)?.takeIf { it.isNotBlank() }
         )
     }
 

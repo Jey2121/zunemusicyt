@@ -10,6 +10,7 @@ enum class SearchSourceFilter {
     SONGS,
     PLAYLISTS,
     ARTISTS,
+    PODCASTS,
     LOCAL
 }
 

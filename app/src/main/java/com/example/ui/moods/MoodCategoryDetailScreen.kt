@@ -1,5 +1,7 @@
 package com.example.ui.moods
 
+import com.example.ui.skins.ZuneAdaptiveBottomBar
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -115,16 +117,14 @@ fun MoodCategoryDetailScreen(
             .testTag("mood_category_detail_screen"),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            playback.currentTrack?.let { currentTrack ->
-                FloatingZuneMiniPlayer(
-                    track = currentTrack,
-                    playback = playback,
-                    swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
-                    onOpenNowPlaying = onOpenNowPlaying,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipNext = onSkipNext
-                )
-            }
+            ZuneAdaptiveBottomBar(
+                track = playback.currentTrack,
+                playback = playback,
+                swipeUpEnabled = preferences.swipeUpMiniPlayerToOpen,
+                onOpenNowPlaying = onOpenNowPlaying,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext
+            )
         }
     ) { innerPadding ->
         Box(

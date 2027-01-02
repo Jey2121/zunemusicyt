@@ -7,6 +7,7 @@ import com.example.data.local.database.FollowedArtistDao
 import com.example.data.local.database.HistoryDao
 import com.example.data.local.database.LyricsCacheDao
 import com.example.data.local.database.PlaylistDao
+import com.example.data.local.database.PodcastDao
 import com.example.data.local.database.VideoIdMappingDao
 import com.example.data.local.database.ZuneDatabase
 import dagger.Module
@@ -34,7 +35,8 @@ object DatabaseModule {
                 ZuneDatabase.MIGRATION_3_4,
                 ZuneDatabase.MIGRATION_4_5,
                 ZuneDatabase.MIGRATION_5_6,
-                ZuneDatabase.MIGRATION_6_7
+                ZuneDatabase.MIGRATION_6_7,
+                ZuneDatabase.MIGRATION_7_8
             )
             .build()
     }
@@ -59,4 +61,7 @@ object DatabaseModule {
     @Provides
     fun provideVideoIdMappingDao(database: ZuneDatabase): VideoIdMappingDao =
         database.videoIdMappingDao()
+
+    @Provides
+    fun providePodcastDao(database: ZuneDatabase): PodcastDao = database.podcastDao()
 }

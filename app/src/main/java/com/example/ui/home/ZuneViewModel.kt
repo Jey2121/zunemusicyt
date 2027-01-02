@@ -103,6 +103,7 @@ import javax.inject.Inject
 enum class HomeTab {
     MUSIC,
     MOMENTOS,
+    PODCASTS,
     PLAYLISTS,
     LOCAL
 }
@@ -131,6 +132,7 @@ enum class HeroSuggestionType {
  */
 @Immutable
 data class ZuneThemePrefs(
+    val skin: com.example.ui.skins.ZuneSkin = com.example.ui.skins.ZuneSkin.CLASSIC,
     val themeMode: ZuneThemeMode = ZuneThemeMode.AMOLED,
     val accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
     val animationsEnabled: Boolean = true,
@@ -222,7 +224,8 @@ data class PlaybackUiState(
     val activeOutputLabel: String? = null,
     val playbackContextType: String? = null,
     val playbackContextId: String? = null,
-    val playbackContextTitle: String? = null
+    val playbackContextTitle: String? = null,
+    val playbackSpeed: Float = 1.0f
 ) {
     val progress: Float
         get() = if (durationMs > 0L) {
@@ -584,6 +587,7 @@ class ZuneViewModel @Inject constructor(
         .filterNotNull()
         .map { prefs ->
             ZuneThemePrefs(
+                skin = prefs.skin,
                 themeMode = prefs.themeMode,
                 accentColor = prefs.accentColor,
                 animationsEnabled = prefs.animationsEnabled,
@@ -2756,6 +2760,40 @@ class ZuneViewModel @Inject constructor(
         }
     }
 
+    fun updatePlaylistDetails(
+        playlist: HybridPlaylist,
+        name: String,
+        description: String
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty() || playlist.id <= 0L) return
+        val cleanDescription = description.trim()
+        viewModelScope.launch {
+            repository.updatePlaylistDetails(
+                playlistId = playlist.id,
+                name = cleanName,
+                description = cleanDescription,
+                isSyncedWithAccount = playlist.isSyncedWithAccount
+            )
+            _uiState.update { state ->
+                state.copy(
+                    onlinePlaylists = state.onlinePlaylists.map { candidate ->
+                        if (candidate.id == playlist.id) {
+                            candidate.copy(
+                                name = cleanName,
+                                description = cleanDescription,
+                                updatedAtEpochMs = System.currentTimeMillis()
+                            )
+                        } else {
+                            candidate
+                        }
+                    },
+                    statusMessage = "Lista \"$cleanName\" actualizada"
+                )
+            }
+        }
+    }
+
     fun deletePlaylist(playlist: HybridPlaylist) {
         viewModelScope.launch {
             if (playlist.id > 0L) {
@@ -3886,6 +3924,26 @@ class ZuneViewModel @Inject constructor(
         playerController.skipToNext()
     }
 
+    fun skipBackward15s() {
+        playerController.seekBy(-15_000L)
+    }
+
+    fun skipForward30s() {
+        playerController.seekBy(30_000L)
+    }
+
+    fun cyclePlaybackSpeed() {
+        val currentSpeed = _uiState.value.playback.playbackSpeed
+        val steps = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+        val currentIdx = steps.indexOfFirst { kotlin.math.abs(it - currentSpeed) < 0.05f }
+        val nextSpeed = if (currentIdx == -1 || currentIdx == steps.lastIndex) {
+            steps.first()
+        } else {
+            steps[currentIdx + 1]
+        }
+        playerController.setPlaybackSpeed(nextSpeed)
+    }
+
     fun skipToPrevious() {
         playerController.skipToPrevious()
     }
@@ -4139,6 +4197,10 @@ class ZuneViewModel @Inject constructor(
 
     fun setOfflineMode(enabled: Boolean) {
         viewModelScope.launch { preferencesDataStore.setOfflineMode(enabled) }
+    }
+
+    fun setSkin(skin: com.example.ui.skins.ZuneSkin) {
+        viewModelScope.launch { preferencesDataStore.setSkin(skin) }
     }
 
     fun setThemeMode(mode: ZuneThemeMode) {

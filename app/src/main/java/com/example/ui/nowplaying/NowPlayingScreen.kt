@@ -58,11 +58,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Forward30
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -200,6 +202,9 @@ fun NowPlayingScreen(
     onSelectOutputDevice: (AudioOutputDeviceInfo) -> Unit = {},
     onSelectCastRoute: (String) -> Unit = {},
     onDisconnectCast: () -> Unit = {},
+    onSkipBackward15s: () -> Unit = { onSeekTo((playback.positionMs - 15_000L).coerceAtLeast(0L)) },
+    onSkipForward30s: () -> Unit = { onSeekTo(playback.positionMs + 30_000L) },
+    onCyclePlaybackSpeed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val track = playback.currentTrack ?: return
@@ -950,17 +955,28 @@ fun NowPlayingScreen(
                         onSeekTo = onSeekTo
                     )
 
-                    // Controles de transporte principales
-                    NowPlayingTransportControls(
-                        playWhenReady = playback.playWhenReady,
-                        isShuffleEnabled = playback.isShuffleEnabled,
-                        repeatMode = playback.repeatMode,
-                        onToggleShuffle = onToggleShuffle,
-                        onSkipPrevious = triggerSkipPrevious,
-                        onTogglePlayPause = onTogglePlayPause,
-                        onSkipNext = triggerSkipNext,
-                        onCycleRepeatMode = onCycleRepeatMode
-                    )
+                    // Controles de transporte principales (música o podcast)
+                    if (track.isPodcastEpisode) {
+                        PodcastTransportControls(
+                            playWhenReady = playback.playWhenReady,
+                            playbackSpeed = playback.playbackSpeed,
+                            onSkipBackward15s = onSkipBackward15s,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSkipForward30s = onSkipForward30s,
+                            onCycleSpeed = onCyclePlaybackSpeed
+                        )
+                    } else {
+                        NowPlayingTransportControls(
+                            playWhenReady = playback.playWhenReady,
+                            isShuffleEnabled = playback.isShuffleEnabled,
+                            repeatMode = playback.repeatMode,
+                            onToggleShuffle = onToggleShuffle,
+                            onSkipPrevious = triggerSkipPrevious,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSkipNext = triggerSkipNext,
+                            onCycleRepeatMode = onCycleRepeatMode
+                        )
+                    }
 
                     // Fila inferior simétrica de 3 botones circulares: Salida de audio (Izq) · Letras (Centro) · Cola (Der)
                     val bottomActionSurfaceColor = if (zuneColors.isDark) {
@@ -1403,6 +1419,130 @@ private fun NowPlayingTransportControls(
                 modifier = Modifier.size(22.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun PodcastTransportControls(
+    playWhenReady: Boolean,
+    playbackSpeed: Float,
+    onSkipBackward15s: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipForward30s: () -> Unit,
+    onCycleSpeed: () -> Unit
+) {
+    val zuneColors = ZuneTheme.colors
+    val activeTint = if (zuneColors.isDark) Color(0xFFFF79B8) else ZunePalette.DeepMagenta
+    val formattedSpeed = if (playbackSpeed % 1f == 0f) {
+        "${playbackSpeed.toInt()}x"
+    } else {
+        "${String.format(java.util.Locale.US, "%.2f", playbackSpeed).trimEnd('0').trimEnd('.')}x"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("now_playing_podcast_transport_row"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Velocidad de reproducción (1x a 2x)
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(if (playbackSpeed > 1.01f) zuneColors.softPink else Color.Transparent)
+                .clickable(onClick = onCycleSpeed)
+                .testTag("now_playing_podcast_speed_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = formattedSpeed,
+                fontFamily = ZuneMonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                color = if (playbackSpeed > 1.01f) activeTint else MaterialTheme.colorScheme.onBackground
+            )
+        }
+
+        // Retroceder 15 s
+        IconButton(
+            onClick = onSkipBackward15s,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("now_playing_replay_15_button")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Replay,
+                    contentDescription = stringResource(R.string.content_desc_replay_15),
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(32.dp)
+                )
+                Text(
+                    text = "15",
+                    fontFamily = ZuneMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 8.5.sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+        }
+
+        // Botón central circular grande Play/Pausa con gradiente Zune
+        Box(
+            modifier = Modifier
+                .size(74.dp)
+                .shadow(
+                    elevation = 16.dp,
+                    shape = CircleShape,
+                    ambientColor = ZunePalette.Magenta.copy(alpha = 0.55f),
+                    spotColor = ZunePalette.Orange.copy(alpha = 0.55f)
+                )
+                .clip(CircleShape)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFFD60A7B),
+                            ZunePalette.Magenta,
+                            ZunePalette.Orange
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(190f, 210f)
+                    )
+                )
+                .clickable(onClick = onTogglePlayPause)
+                .testTag("now_playing_play_pause_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (playWhenReady) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = stringResource(
+                    if (playWhenReady) R.string.content_desc_pause else R.string.content_desc_play
+                ),
+                tint = Color.White,
+                modifier = Modifier.size(34.dp)
+            )
+        }
+
+        // Adelantar 30 s
+        IconButton(
+            onClick = onSkipForward30s,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("now_playing_forward_30_button")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Forward30,
+                contentDescription = stringResource(R.string.content_desc_forward_30),
+                tint = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+
+        // Espaciador simétrico para mantener Play/Pausa perfectamente centrado
+        Spacer(modifier = Modifier.size(48.dp))
     }
 }
 

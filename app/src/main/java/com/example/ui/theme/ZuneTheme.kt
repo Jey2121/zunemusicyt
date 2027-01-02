@@ -45,6 +45,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.example.R
+import com.example.ui.skins.LocalZuneSkin
+import com.example.ui.skins.NocheVerdeColorScheme
+import com.example.ui.skins.ZuneSkin
+import com.example.ui.skins.buildNocheVerdeExtendedColors
 
 /**
  * Modos visuales oficiales de la estética editorial Zune.
@@ -613,26 +617,35 @@ object ZuneTheme {
 
 @Composable
 fun ZuneTheme(
+    skin: ZuneSkin = ZuneSkin.CLASSIC,
     themeMode: ZuneThemeMode = ZuneThemeMode.AMOLED,
     accentColor: ZuneAccentColor = ZuneAccentColor.MAGENTA,
     animationsEnabled: Boolean = true,
     animationSpeedMultiplier: Float = 1.0f,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = remember(themeMode, accentColor) {
-        val baseScheme = when (themeMode) {
-            ZuneThemeMode.LIGHT -> ZuneLightColorScheme
-            ZuneThemeMode.SLATE -> ZuneSlateColorScheme
-            ZuneThemeMode.AMOLED -> ZuneAmoledColorScheme
+    val colorScheme = remember(skin, themeMode, accentColor) {
+        if (skin == ZuneSkin.NOCHE_VERDE) {
+            NocheVerdeColorScheme
+        } else {
+            val baseScheme = when (themeMode) {
+                ZuneThemeMode.LIGHT -> ZuneLightColorScheme
+                ZuneThemeMode.SLATE -> ZuneSlateColorScheme
+                ZuneThemeMode.AMOLED -> ZuneAmoledColorScheme
+            }
+            baseScheme.copy(
+                primary = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else accentColor.primaryColor,
+                primaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.softContainerLight else accentColor.softContainerDark,
+                onPrimaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else Color.White
+            )
         }
-        baseScheme.copy(
-            primary = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else accentColor.primaryColor,
-            primaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.softContainerLight else accentColor.softContainerDark,
-            onPrimaryContainer = if (themeMode == ZuneThemeMode.LIGHT) accentColor.deepColor else Color.White
-        )
     }
-    val extendedColors = remember(themeMode, accentColor) {
-        buildExtendedColors(themeMode, accentColor)
+    val extendedColors = remember(skin, themeMode, accentColor) {
+        if (skin == ZuneSkin.NOCHE_VERDE) {
+            buildNocheVerdeExtendedColors(themeMode, accentColor)
+        } else {
+            buildExtendedColors(themeMode, accentColor)
+        }
     }
     val animationConfig = remember(animationsEnabled, animationSpeedMultiplier) {
         ZuneAnimationConfig(
@@ -655,6 +668,7 @@ fun ZuneTheme(
     }
 
     CompositionLocalProvider(
+        LocalZuneSkin provides skin,
         LocalZuneColors provides extendedColors,
         LocalAnimationConfig provides animationConfig
     ) {

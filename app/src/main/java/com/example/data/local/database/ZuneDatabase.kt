@@ -649,6 +649,82 @@ interface VideoIdMappingDao {
     }
 }
 
+/**
+ * Programa de podcast seguido por el usuario (compartido entre skins, persistido sin borrar datos).
+ */
+@Entity(
+    tableName = "followed_podcasts",
+    primaryKeys = ["accountKey", "browseId"]
+)
+data class FollowedPodcastEntity(
+    val browseId: String,
+    val accountKey: String,
+    val title: String,
+    val author: String = "",
+    val description: String = "",
+    val artworkUrl: String? = null,
+    val episodeCountText: String = "",
+    val followedAt: Long
+)
+
+/**
+ * Posición guardada de cada episodio de podcast para continuar escuchando donde quedó.
+ */
+@Entity(tableName = "podcast_episode_progress")
+data class PodcastEpisodeProgressEntity(
+    @PrimaryKey val episodeId: String,
+    val showBrowseId: String = "",
+    val showTitle: String = "",
+    val title: String,
+    val artworkUrl: String? = null,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L,
+    val isCompleted: Boolean = false
+)
+
+@Dao
+interface PodcastDao {
+    @Query("SELECT * FROM followed_podcasts WHERE accountKey = :accountKey ORDER BY followedAt DESC")
+    fun observeFollowedPodcasts(accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY): Flow<List<FollowedPodcastEntity>>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM followed_podcasts WHERE accountKey = :accountKey AND browseId = :browseId)")
+    fun observeIsFollowed(
+        browseId: String,
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    ): Flow<Boolean>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM followed_podcasts WHERE accountKey = :accountKey AND browseId = :browseId)")
+    suspend fun isFollowedOnce(
+        browseId: String,
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    ): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFollowedPodcast(entity: FollowedPodcastEntity)
+
+    @Query("DELETE FROM followed_podcasts WHERE accountKey = :accountKey AND browseId = :browseId")
+    suspend fun deleteFollowedPodcast(
+        browseId: String,
+        accountKey: String = ZuneDatabase.SHARED_ACCOUNT_KEY
+    )
+
+    @Query("SELECT * FROM podcast_episode_progress WHERE isCompleted = 0 AND positionMs > 0 ORDER BY updatedAtEpochMs DESC LIMIT :limit")
+    fun observeContinueListening(limit: Int = 25): Flow<List<PodcastEpisodeProgressEntity>>
+
+    @Query("SELECT * FROM podcast_episode_progress ORDER BY updatedAtEpochMs DESC")
+    fun observeAllEpisodeProgress(): Flow<List<PodcastEpisodeProgressEntity>>
+
+    @Query("SELECT * FROM podcast_episode_progress WHERE episodeId = :episodeId LIMIT 1")
+    suspend fun getEpisodeProgress(episodeId: String): PodcastEpisodeProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEpisodeProgress(entity: PodcastEpisodeProgressEntity)
+
+    @Query("DELETE FROM podcast_episode_progress WHERE episodeId = :episodeId")
+    suspend fun deleteEpisodeProgress(episodeId: String)
+}
+
 @Database(
     entities = [
         PlaylistEntity::class,
@@ -657,9 +733,11 @@ interface VideoIdMappingDao {
         RecentlyPlayedEntity::class,
         LyricsCacheEntity::class,
         FollowedArtistEntity::class,
-        VideoIdMappingEntity::class
+        VideoIdMappingEntity::class,
+        FollowedPodcastEntity::class,
+        PodcastEpisodeProgressEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class ZuneDatabase : RoomDatabase() {
@@ -669,6 +747,7 @@ abstract class ZuneDatabase : RoomDatabase() {
     abstract fun lyricsCacheDao(): LyricsCacheDao
     abstract fun followedArtistDao(): FollowedArtistDao
     abstract fun videoIdMappingDao(): VideoIdMappingDao
+    abstract fun podcastDao(): PodcastDao
 
     companion object {
         const val SHARED_ACCOUNT_KEY = "shared"
@@ -713,6 +792,42 @@ abstract class ZuneDatabase : RoomDatabase() {
                         `videoId` TEXT NOT NULL,
                         `lastUsedAt` INTEGER NOT NULL,
                         PRIMARY KEY(`key`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `followed_podcasts` (
+                        `browseId` TEXT NOT NULL,
+                        `accountKey` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT NOT NULL DEFAULT '',
+                        `description` TEXT NOT NULL DEFAULT '',
+                        `artworkUrl` TEXT,
+                        `episodeCountText` TEXT NOT NULL DEFAULT '',
+                        `followedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`accountKey`, `browseId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `podcast_episode_progress` (
+                        `episodeId` TEXT NOT NULL,
+                        `showBrowseId` TEXT NOT NULL DEFAULT '',
+                        `showTitle` TEXT NOT NULL DEFAULT '',
+                        `title` TEXT NOT NULL,
+                        `artworkUrl` TEXT,
+                        `positionMs` INTEGER NOT NULL DEFAULT 0,
+                        `durationMs` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAtEpochMs` INTEGER NOT NULL DEFAULT 0,
+                        `isCompleted` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`episodeId`)
                     )
                     """.trimIndent()
                 )
